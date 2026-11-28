@@ -34,9 +34,9 @@ resource was touched.
 
 ## Real Reality + Hysteria2 protocol lab
 
-Exact implementation HEAD `21f85f7d2b43c982d80760772c1f972e55edd891`, workflow
-`UM-LT real-protocol traffic lab` run `46184697467` (also `46184691575`):
-**SUCCESS**.
+Exact implementation HEAD `c184886a682c74348a97e04b8584156030ae9877`, workflow
+`UM-LT real-protocol traffic lab` run `46190482138` (push) and `46190476636`
+(PR): **SUCCESS**.
 
 - Pinned real sing-box `1.14.5` linux-amd64, official SHA-256
   `ca57e405be6b7dc79a0efa91823a0cc4d81138cbe4a9aacbfd749c65e6fca3b2`.
@@ -128,8 +128,8 @@ with a recording systemctl mock: install -> upgrade candidate ladder ->
 rollback matrix -> uninstall, plus the frozen least-privilege assertions. It
 passed on **both** required distribution containers on the implementation code:
 
-- Ubuntu 24.04 container: run `46187929856` (and `46187926505`) SUCCESS.
-- Debian 12 container: same run matrix SUCCESS (Debian 12 / Python 3.11.2;
+- Ubuntu 24.04 container: runs `46190482202` / `46190476766` SUCCESS.
+- Debian 12 container: same exact-head run matrix SUCCESS (Debian 12 / Python 3.11.2;
   `acl`, `jq`, `ss`, `journalctl`, `sudo` and the other deploy prerequisites
   installed in the container).
 - This is a real container install/upgrade/rollback/uninstall test, but it is
@@ -157,15 +157,21 @@ fixes are in this branch:
    `ReadWritePaths` entries. The export test suite is now a monitor-regression
    CI step.
 4. **Freshness bound (P2)** — the agent computes fresh iff
-   `age <= max(2*cadence,120)` from the signed center cadence; the center
-   validator uses the effective config cadence, with a default 15 s compatibility
-   wrapper for legacy unit tests. A test covers age 300 accepted at cadence 300,
-   rejected at cadence 30/default.
-5. **Owner/group/mode checks (P2)** — the Linux agent now enforces optional
-   operator-configured owner uid, group gid and exact POSIX mode on the actual
-   opened export file (fail-closed to unavailable); flags/environment are local
-   only and never center-supplied. Unit tests cover each mismatch; the real lab
-   passes the actual owner/uid/gid/mode.
+   `age <= max(2*cadence,120)` from the signed center cadence; the center passes
+   the effective config cadence into BOTH the first contract snapshot validation
+   and normalization, with a default 15 s compatibility wrapper for legacy
+   option-less callers. Tests cover agent age 300 at cadence 300 rejected at
+   cadence 30/default, and a center-ingest age-30/cadence-60 accepted report.
+5. **Owner/group/mode checks (P2)** — the Linux agent enforces operator-
+   configured owner uid, group gid and exact POSIX mode on the actual opened
+   export file (fail-closed to unavailable); flags/environment are local only and
+   never center-supplied. Unit tests cover each mismatch; the real lab passes the
+   actual owner/uid/gid/mode. The systemd unit and installer env template now
+   document the required `UM_AGENT_MONITOR_EXPORT_{OWNER_UID,GROUP_GID,MODE}`
+   values when the optional export is enabled. Leaving them unset preserves a
+   backward-compatible no-check mode for non-standard deployments; this is
+   recorded as a documented integration follow-up, not a waiver of the monitor-
+   side read-only permission model.
 6. **Bucket nulls (P2)** — a bucket where both samples have a null counter now
    preserves null instead of coercing to zero.
 7. **Allow-list drop (P2)** — a valid export whose tag set is a superset of the
