@@ -1,8 +1,13 @@
 # UM-LT — Compatibility and rollback matrix (rev-7 additive source)
 
-Status: **CANDIDATE compatibility contract for the rev-7 package — docs-only,
-pending independent review/CI and the Owner's conditional merge authorization.
-NOT published/frozen, NOT merged, NOT implemented.** Normative protocol text:
+Status: **PUBLISHED / FROZEN compatibility contract for the rev-7 package on
+`main`** (merged via PR #135 ordinary Merge Commit
+`8a3759ba1e9b830dc0cf7f93c25b69b9096fc3e3` on 2026-11-28, reviewed contract HEAD
+`f24cc3d15ce87fa0ca746e199d3a3a5fef34b0ce`, tree
+`834d99610b93a1e2a1ba7918debe7420f8731043`). Implementation and runtime
+verification evidence are tracked in Implementation PR #136
+(`um/docs/um-lt-implementation-evidence.md`) and Issue #127. Normative protocol
+text:
 [`um-a/04-node-protocol-v1.rev7.md`](um-a/04-node-protocol-v1.rev7.md).
 
 The rev-7 source is additive and default-disabled. Nothing in this matrix

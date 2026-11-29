@@ -1,11 +1,15 @@
 # UM-LT — Scope and acceptance-gate matrix
 
-Status: **CANDIDATE acceptance boundary for the rev-7 contract package —
-docs-only, pending independent review/CI and the Owner's conditional merge
-authorization. NOT published/frozen, NOT merged, NOT implemented. No gate below
-is claimed PASS by this contract PR.** Gate labels H-LT-01… are restated from the
-UM-LT goal brief; if the goal uses different labels, the lead maps them to this
-matrix without changing the content.
+Status: **PUBLISHED / FROZEN acceptance boundary for the rev-7 contract package
+on `main`** (merged via PR #135 ordinary Merge Commit
+`8a3759ba1e9b830dc0cf7f93c25b69b9096fc3e3` on 2026-11-28, reviewed contract HEAD
+`f24cc3d15ce87fa0ca746e199d3a3a5fef34b0ce`, tree
+`834d99610b93a1e2a1ba7918debe7420f8731043`). Contract PR #135 proved only the
+contract/schema-stage gates; implementation and runtime acceptance evidence are
+tracked separately in Implementation PR #136
+(`um/docs/um-lt-implementation-evidence.md`) and Issue #127. Gate labels
+H-LT-01… are restated from the UM-LT goal brief; if the goal uses different
+labels, the lead maps them to this matrix without changing the content.
 
 ## 1. Scope of the contract PR (this package)
 
@@ -37,7 +41,7 @@ claimed; **N/A** = not this PR's scope.
 
 | Gate | Requirement | Contract PR proves | Implementation PR must prove | Status / owner boundary |
 | --- | --- | --- | --- | --- |
-| **H-LT-01** Contract overlay | Formal minimal additive rev-7 overlay exists, standalone, no rev-5/6 weakening | schemas/fixtures/vectors + normative overlay + this matrix; report/config/export schemas compile and positive fixtures validate; all `json_schema`-stage vectors executed (test-only Go conformance); reviewed-head Unified Go run `46156909313` green | full runner for semantic/platform/config vectors; conformance mapping | contract: **EXECUTED** (schema stage); independent review/CI/owner merge pending |
+| **H-LT-01** Contract overlay | Formal minimal additive rev-7 overlay exists, standalone, no rev-5/6 weakening | schemas/fixtures/vectors + normative overlay + this matrix; report/config/export schemas compile and positive fixtures validate; all `json_schema`-stage vectors executed (test-only Go conformance); reviewed contract HEAD `f24cc3d1` exact-head CI 30/30 SUCCESS (`46177462500` et al.) and post-merge `main` `8a3759ba` CI all SUCCESS (`46178501631` et al.) | full runner for semantic/platform/config vectors; conformance mapping | contract: **PUBLISHED / FROZEN** (PR #135, `8a3759ba`) |
 | **H-LT-02** Frozen baseline preserved | rev-5/rev-6 files byte-unchanged; B1–B4/UM-C guarantees intact; no production code touched | git diff shows only new `docs/um/**` plus two test-only `rev7_*_test.go` files; no edits to existing schemas/examples/vectors/docs 04 rev5/rev6; no production code | regression suite unchanged + byte diff on rev-5/6 contract files | contract: **EXISTS** (diff verified); implementation: must keep |
 | **H-LT-03** Monitor read-only export | Non-root monitor writes restricted, sanitized, atomic JSON export; no new credential/listener; minimal ACL (`/run/singbox-monitor-export/`, monitor owner, group `sboxmon-export` with only the agent user, no ACL) | export schema + fixtures + export negative vectors executed to schema stage; file shape/ACL/atomic-replace/privacy rules normative; audit v1 | real writer + ACL/symlink/atomicity/privacy/tmpfs-reboot tests on Linux; monitor release carries it | contract: **EXECUTED** (schema stage); implementation/lab: **NOT RUN** |
 | **H-LT-04** Agent read + report | Linux agent reads export read-only, maps/allow-lists, signs/queues rev-7 snapshot under unchanged rev-5 transport | report schema, mapping/coherence rules, sentinel/status-only forms, failure modes | real agent file-read/ACL/EACCES tests; rev-7 snapshots accepted by real center; spool/replay regression | contract: **EXISTS**; implementation/lab: **NOT RUN** |
@@ -47,7 +51,7 @@ claimed; **N/A** = not this PR's scope.
 | **H-LT-08** Compatibility/rollback | Old/new agent/center matrix; disabled/unsupported/queued payload/mixed fleet/rollback; `CFG-REV7` agent-version gate (minimum `1.1.0`, key omitted entirely for unknown/older, effective next pull); rev-5 agent 7-key config rejection (immediate config retry, no backoff, no new snapshots); queued rev-7 quarantine without rewriting report_id/body; drain rules | [`um-lt-compatibility.md`](um-lt-compatibility.md) matrix + rules | real A5/A7/C5/C7 matrix tests, direct C5 rev-7 rejection, `CFG-REV7-01..05` real config-generation tests, downgrade quarantine/drain test, DB schema fail-closed rollback test | contract: **EXISTS**; implementation/lab: **NOT RUN** |
 | **H-LT-09** Privacy allow-list | No raw IP/IDs/UUIDs/names/destinations/secrets/URLs/YAML/free text in export/report/storage/logs/backups; `kind` from operator `TAG:KIND` only | allow-list normative in overlay/audit/data semantics; fixtures synthetic only | sentinel/privacy scan over writer+agent+center+query+backups; negative examples | contract: **EXISTS** (rules); implementation/lab: **NOT RUN** |
 | **H-LT-10** Capacity | Parameterized estimates inside 150 nodes / 100 per event / 30 d / 30–300 s / 8 inbounds / 5 GiB active / 10 GiB overlap; formula/index plan; bucket policy B∈[300,900]s; no full-body retention; sentinel rows create no buckets | [`um-lt-capacity.md`](um-lt-capacity.md) estimates + requirement | measured rows/byte ratio/p95; accelerated retention/load; disk-pressure/backup interplay | contract: **EXISTS**; implementation measurement **NOT RUN**; production capacity acceptance = **UM-E** |
-| **H-LT-11** Evidence/review/merge gate | Evidence template, exact-head CI, independent review, conditional owner merge authorization, no self-merge, no publication claim pre-merge | [`um-lt-evidence.md`](um-lt-evidence.md) with executed schema-stage runner and reviewed-head Unified Go run `46156909313`; [`um-lt-owner-decisions.md`](um-lt-owner-decisions.md); candidate status stated everywhere | exact-head CI + evidence for the implementation PR; independent review; separate merge authorization | contract: evidence + schema-stage **EXECUTED**, review/merge **PENDING**; author does not merge |
+| **H-LT-11** Evidence/review/merge gate | Evidence template, exact-head CI, independent review, conditional owner merge authorization, no self-merge, no publication claim pre-merge | [`um-lt-evidence.md`](um-lt-evidence.md) with PR #135 merge `8a3759ba`, reviewed HEAD `f24cc3d1`, exact-head CI 30/30 SUCCESS, post-merge `main` CI all SUCCESS, independent delta review CLEAN, Codex Review 0 findings; [`um-lt-owner-decisions.md`](um-lt-owner-decisions.md) | exact-head CI + evidence for Implementation PR #136; independent review; separate conditional merge authorization | contract: **PUBLISHED / FROZEN** (PR #135 `8a3759ba`); implementation: tracked in PR #136 |
 | **H-LT-12** No production/unauthorized resources | No production, no real R1, no Cloudflare/DNS/certificates/VPS/SSH/paid resources, no `singbox_api`, PRODUCTION HOLD/R1 HOLD/UM-F DEFERRED | scope statements, no code/resources in diff | labs must remain synthetic/local; no production execution | contract: **EXISTS** (boundary); any deployment needs separate authorization |
 
 ## 3. Inherited gates that must stay green (no weakening)
@@ -79,8 +83,10 @@ claimed; **N/A** = not this PR's scope.
 - no center migration/storage/query execution;
 - no capacity measurement, no 30-day/150-node load, no UM-E acceptance;
 - no real Reality/Hysteria2 inbound acceptance (Issue #127 blocker);
-- no independent review/CI/merge/publication; rev-7 is a **candidate** until the
-  normal merge gates complete.
+- Contract PR #135 did not prove implementation-runtime behavior; rev-7 is
+  **PUBLISHED / FROZEN** on `main` (`8a3759ba`), while runtime implementation
+  and lab acceptance evidence are tracked in Implementation PR #136
+  (`um/docs/um-lt-implementation-evidence.md`) and Issue #127.
 
 ## 5. Owner boundaries
 
