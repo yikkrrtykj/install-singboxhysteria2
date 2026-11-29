@@ -79,3 +79,39 @@
 - 本 PR 为 docs-only；#126 rev-5 的 schema/向量验证结果为：10 个 schema 有效、10 个正例通过、7 个 schema 负例被拒绝、2 个 runtime-only 负例 schema 有效；report/Windows-terminal/enroll/rotate/config 签名向量全部验证通过；45→67 个 behavioural cases（22 个 rev-5 新增）；历史向量可追溯。
 - 本 PR 的 JSON 用例、链接、编码与敏感值检查在本地完成；CI 只运行仓库既有回归检查（现有 workflow 不读取 `docs/um/`）。
 - rev-6 有限 Owner 决策已记录；其余 owner 决策仍 PENDING。rev-6 需独立 review/CI/merge；B3 #131 仍需 Owner 单独合并授权。
+
+## 8. Amendment index — PostgreSQL Center database (2026-11-29)
+
+**Baseline:** this worktree, branch `docs/um-127-postgresql-architecture`, a git
+worktree of `yikkrrtykj/install-singboxhysteria2` at `main` **`52939169`**.
+**Authority:** the formal Owner directive of **2026-11-29** (recorded in
+[12](12-postgresql-owner-decisions.md)) superseding `02` ADR-UM-004 (L94–118) and
+`05` §5 (L157–169) as the Center-database plan.
+**Status:** `ACCEPTED-BY-OWNER-DIRECTIVE-2026-11-29` for the architecture; every
+implementation, migration, capacity, backup, security and cutover item remains
+`NOT-RUN` / `OWNER-DECISION-REQUIRED`. No merge, deployment or production
+authorization is implied.
+
+| File | Contents |
+| --- | --- |
+| [11-postgresql-architecture-adr.md](11-postgresql-architecture-adr.md) | **ADR-UM-005: PostgreSQL as the Center database** — context/decision/status, the exact superseded statements with file+line cites and their "Center database only" boundary, scope, technology baseline (PG 17, pgx/v5, pgxpool, migrations, single instance), explicit non-introductions, durability floor, unchanged retention/quota, role/SCRAM/network security model, transaction & concurrency semantics, partition strategy with the global-identity rule, Policy-B drop guard, offline migration tool contract, backup/WAL/PITR + independent ledger + signed checkpoint + latestness + quarantine, capacity-model statement (no PG capacity claim), E0–E7 summary, risks, consequences, change control |
+| [12-postgresql-owner-decisions.md](12-postgresql-owner-decisions.md) | Owner-decision register: the 2026-11-29 directive recorded **verbatim in bullet form** (status APPROVED), the exact scope it changes, the explicit **NOT approved** list (production quota increase, retention shortening, cadence change, bigger server purchase, real off-host destination, PG HA, real R1, production deployment), and the prior decisions that remain **PENDING** (Q-RET, Q-SIZE, Q-HOST, Q-BACKUP, Q-LEDGER, Q-HA, OD-P5, OD-P7) |
+| [13-postgresql-storage-and-transaction-semantics.md](13-postgresql-storage-and-transaction-semantics.md) | Storage/transaction contract: type mapping (`BIGINT` for wire integers; `BIGINT` epoch seconds canonical, `TIMESTAMPTZ` only for non-contract operator metadata; `BYTEA` for signed payload bytes; `JSONB` projections only and never signed-payload identity), `NULL` vs zero, immutable history tables, trigger/enforcement strategy for append-only route mappings, the exact transaction boundaries and lock ordering, idempotence protocol, retry/timeouts/cancellation, ambiguous-commit recovery, pool sizing and workload isolation, maintenance policy (`VACUUM FULL` only in an approved window), disk-pressure behaviour mapping |
+| [14-postgresql-migration-and-acceptance-matrix.md](14-postgresql-migration-and-acceptance-matrix.md) | SQLite schema v17 → PostgreSQL mapping (one row per SQLite table: destination/partitioning/key changes/NULL and type notes/retention class), the migration tool CLI contract, canonical verification (row counts, PK/FK/unique re-validation, timestamp/NULL/byte/JSON equivalence, security-state equivalence incl. revoked keys/nodes, wipe/high-water non-regression, credential epoch, TOTP, recovery codes, sessions, RBAC, ledger, mapping history), rollback classes (before/after new writes), and the **E0–E7** acceptance matrix with requirement / evidence type / gate status (`IMPLEMENTED` / `VERIFIED-IN-ISOLATION` / `OWNER-DECISION-REQUIRED` / `NOT-RUN`) plus the rule that **no gate may be marked PASS without bound evidence at the exact final HEAD** |
+
+**Scope statement:** these four documents amend **only the Center database
+runtime** (engine, data path, storage/transaction semantics, migration, backup
+mechanism, roles). They do **not** amend, weaken, re-interpret or re-version the
+frozen wire protocol revisions rev-5 / rev-6 / rev-7 (`docs/um/um-a/04-node-protocol-v1*.md`),
+`docs/um/contracts/**`, `docs/um/um-lt-*.md`, or any UM-D feature; no frozen file
+under those paths is edited by this amendment. Durability, report identity,
+dedupe, high-water, ACK-after-commit, RBAC/auth/TOTP/session/CSRF, purge
+confirmation, retention values, quotas and the **5 GiB active / 10 GiB overlap**
+planning basis all remain in force unchanged.
+
+**Known defect recorded here:** `docs/um/um-a/02-technology-selection-adr.md` L120
+already assigns the identifier `ADR-UM-005` to *Deployment: systemd on the center
+VPS*. The directive fixes the new document's title as `ADR-UM-005: PostgreSQL as
+the Center database`, so one identifier currently names two decisions; cite the
+new one as **`ADR-UM-005-DB`** until an authorized amendment renumbers it
+([11](11-postgresql-architecture-adr.md) §Identifier note).
