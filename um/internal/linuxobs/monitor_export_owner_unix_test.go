@@ -255,22 +255,22 @@ func TestMonitorExportOwnerGroupModeChecks(t *testing.T) {
 
 	t.Run("matching owner group mode directory passes", func(t *testing.T) {
 		col, _, _, _ := newFakeCollector(t)
-		path := setAuthorizedMonitorExport(t, col, validMonitorExport(testCollectedAt-2, 3, "eh"))
-		// Run the same closed diagnostic first so a failure reports the exact
-		// rejected invariant instead of a generic unavailable observation.
-		diag := diagnoseMonitorExportWithIdentity(path, col.MonitorExportOwnerUID,
-			col.MonitorExportGroupGID, col.MonitorExportMode,
-			col.monitorExportGroupFile, col.monitorExportPasswdFile)
-		if diag.Code != MonitorExportDiagOK {
-			if _, err := readMonitorExportFileWithIdentity(path, col.MonitorExportOwnerUID,
+		setAuthorizedMonitorExport(t, col, validMonitorExport(testCollectedAt-2, 3, "eh"))
+		rc := reportContext([]string{sourceMonitorExport}, testExpectedTags())
+		observation, stage := col.trafficObservationDetailed(rc)
+		if stage != "" {
+			path := col.MonitorExportFile
+			diag := diagnoseMonitorExportWithIdentity(path, col.MonitorExportOwnerUID,
 				col.MonitorExportGroupGID, col.MonitorExportMode,
-				col.monitorExportGroupFile, col.monitorExportPasswdFile); err != nil {
-				t.Fatalf("authorized export rejected by diagnosis code=%q reader error=%v", diag.Code, err)
+				col.monitorExportGroupFile, col.monitorExportPasswdFile)
+			dirMode := "-"
+			if info, err := os.Stat(filepath.Dir(path)); err == nil {
+				dirMode = info.Mode().String()
 			}
+			t.Fatalf("authorized export rejected at stage %q (diagnosis=%q dirMode=%s)", stage, diag.Code, dirMode)
 		}
-		obs := snapshotTraffic(t, col)
-		if obs.Freshness != "fresh" || obs.Availability != "ok" {
-			t.Fatalf("authorized export rejected: %+v", obs)
+		if observation.Freshness != "fresh" || observation.Availability != "ok" {
+			t.Fatalf("authorized export observation is %s/%s", observation.Freshness, observation.Availability)
 		}
 	})
 }

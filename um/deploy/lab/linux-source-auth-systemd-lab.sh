@@ -260,10 +260,12 @@ else:
 }
 
 set_expected() {
-  EXP_PATH="${1:-$EXPORT_FILE}"
-  EXP_OWNER="${2:-$MONITOR_UID}"
-  EXP_GROUP_GID="${3:-$EXPORT_GID}"
-  EXP_MODE="${4:-0640}"
+  # Use `-` (not `:-`) so an explicitly empty path can be expressed for the
+  # "export disabled" case; missing arguments still fall back to the defaults.
+  EXP_PATH="${1-$EXPORT_FILE}"
+  EXP_OWNER="${2-$MONITOR_UID}"
+  EXP_GROUP_GID="${3-$EXPORT_GID}"
+  EXP_MODE="${4-0640}"
 }
 
 expect_code() {
@@ -297,9 +299,9 @@ set_expected "$EXPORT_FILE" "$MONITOR_UID" "$EXPORT_GID" 0660; expect_code auth_
 set_expected "$EXPORT_FILE" "$MONITOR_UID" "$EXPORT_GID" 0644; expect_code auth_config_invalid "world-read mode 0644"
 
 set_expected "$EXPORT_FILE" "$((MONITOR_UID + 1))" "$EXPORT_GID" 0640
-expect_code not_regular "wrong owner uid"
+expect_code dir_invalid "wrong owner uid"
 set_expected "$EXPORT_FILE" "$MONITOR_UID" "$((EXPORT_GID + 1))" 0640
-expect_code not_regular "wrong group gid"
+expect_code dir_invalid "wrong group gid"
 
 publish_export 2 11000 22000 "$EXP_EPOCH"
 chmod 0660 "$EXPORT_FILE"; set_expected; expect_code not_regular "file group-write 0660"

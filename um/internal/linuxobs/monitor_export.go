@@ -468,10 +468,19 @@ func validateMonitorRateWindow(window *float64) error {
 // and never fails the snapshot: any missing/invalid/stale/replayed data degrades
 // to an honest unavailable/partial observation with null counters.
 func (c *Collector) trafficObservation(rc agent.ReportContext) *trafficObservationBody {
+	observation, _ := c.trafficObservationDetailed(rc)
+	return observation
+}
+
+// trafficObservationDetailed is trafficObservation plus a closed rejection stage
+// ("", "disabled", "read", "parse", "age", "last_success", "allowlist",
+// "sequence"). The stage is package-internal diagnostics only: it is never
+// serialized into a report and never carries file content, paths or free text.
+func (c *Collector) trafficObservationDetailed(rc agent.ReportContext) (*trafficObservationBody, string) {
 	collectedAt := rc.CollectedAt
 	unavailable := unavailableTrafficObservation(collectedAt)
 	if c.MonitorExportFile == "" {
-		return unavailable
+		return unavailable, "disabled"
 	}
 	raw, err := readMonitorExportFileWithIdentity(
 		c.MonitorExportFile,
@@ -482,28 +491,28 @@ func (c *Collector) trafficObservation(rc agent.ReportContext) *trafficObservati
 		c.monitorExportPasswdFile,
 	)
 	if err != nil {
-		return unavailable
+		return unavailable, "read"
 	}
 	export, err := parseMonitorExport(raw)
 	if err != nil {
-		return unavailable
+		return unavailable, "parse"
 	}
 	// The export must describe the same time window as the snapshot. An export
 	// observed in the future beyond the skew tolerance, or older than the
 	// maximum age, is unusable rather than "fresh".
 	age := collectedAt - export.ObservedAt
 	if age < -monitorFutureToleranceSeconds || age > monitorMaxAgeSeconds {
-		return unavailable
+		return unavailable, "age"
 	}
 	if age < 0 {
 		age = 0
 	}
 	if export.MonitorLastSuccessAt != nil && *export.MonitorLastSuccessAt > collectedAt+monitorFutureToleranceSeconds {
-		return unavailable
+		return unavailable, "last_success"
 	}
 	expected := authorizedInboundTags(rc.Config.ExpectedTags)
 	if len(expected) == 0 {
-		return unavailable
+		return unavailable, "allowlist"
 	}
 	byTag := make(map[string]*monitorTrafficInbound, len(export.Inbounds))
 	for index := range export.Inbounds {
@@ -525,7 +534,7 @@ func (c *Collector) trafficObservation(rc agent.ReportContext) *trafficObservati
 	// cycle with a false sequence regression. A stale file or a sequence
 	// regression is never reused as fresh.
 	if !c.monitorExport.accept(export) {
-		return unavailable
+		return unavailable, "sequence"
 	}
 	observation := &trafficObservationBody{
 		Source:            monitorExportSourceToken,
@@ -615,7 +624,7 @@ func (c *Collector) trafficObservation(rc agent.ReportContext) *trafficObservati
 		observation.Freshness = "fresh"
 		observation.Availability = availabilityOK
 	}
-	return observation
+	return observation, ""
 }
 
 // accept reports whether export advances the in-memory epoch/sequence guard and,

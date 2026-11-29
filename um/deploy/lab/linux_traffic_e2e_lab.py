@@ -1153,6 +1153,16 @@ class Lab:
         })
         return report
 
+    def restore_export_dir_mode(self) -> None:
+        """Re-apply the rev-7 §4.1 2750 export-directory mode.
+
+        lab.write_json/ensure_dir resets the parent directory to 0700, so every
+        lab-side direct export write must restore the audited directory mode
+        before the agent is asked to read it again.
+        """
+        if os.name == "posix":
+            os.chmod(self.monitor_export_dir, 0o2750)
+
     def save_export(self, note: str, normalized=None) -> dict:
         normalized = normalized or lab.wait_for_export(self.export_path, 20)
         raw = normalized.get("raw_bytes", b"")
@@ -1843,6 +1853,7 @@ class Lab:
         # monitor must remove it at startup and publish a new epoch.
         lab.write_json(self.export_path, old["raw"])
         os.chmod(self.export_path, 0o640)
+        self.restore_export_dir_mode()
         self.monitor_start()
         fresh = lab.wait_for_export(
             self.export_path, 45,
@@ -1978,6 +1989,8 @@ class Lab:
         # (a) truncated export -> honest unavailable observation, no crash.
         with open(self.export_path, "wb") as handle:
             handle.write(b'{"schema":"singbox-monitor-traffic-export","schema_ver')
+        os.chmod(self.export_path, 0o640)
+        self.restore_export_dir_mode()
         report = self.run_agent_once("export-truncated")
         parsed = lab.validate_rev7_snapshot_report(report)
         self.check_eq(parsed["freshness"], "unavailable",
@@ -2007,6 +2020,7 @@ class Lab:
             row["observed_at"] = now - 3600
         lab.write_json(self.export_path, old_document)
         os.chmod(self.export_path, 0o640)
+        self.restore_export_dir_mode()
         report = self.run_agent_once("export-old")
         parsed = lab.validate_rev7_snapshot_report(report)
         self.check_eq(parsed["freshness"], "stale",
