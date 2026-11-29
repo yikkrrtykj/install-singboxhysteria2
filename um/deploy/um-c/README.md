@@ -14,12 +14,65 @@ certificate or production resource may be created under this milestone.
 ## Host layout
 
 ```text
-/etc/um-center/master.key          # protected master key, outside SQLite/backups
-/etc/um-center/admin-auth.json     # optional B4 local bearer auth (separate plane)
-/var/lib/um-center/center.db       # single existing SQLite DB, v13 additive
-/opt/um-center/web/dist            # built Vue assets (npm run build)
-/etc/cloudflared/um-c-tunnel.json  # Owner-managed tunnel credential (never commit)
+/etc/um-center/master.key            # protected master key, outside the DB/backups
+/etc/um-center/admin-auth.json       # optional B4 local bearer auth (separate plane)
+/etc/um-center/center.env            # 0600: UM_CENTER_DB=postgres://... (never argv)
+/var/lib/um-center/security-ledger.jsonl     # independent append-only ledger
+/var/lib/um-center/security-ledger.checkpoint.json  # signed head (Ed25519)
+/opt/um-center/web/dist              # built Vue assets (npm run build)
+/etc/cloudflared/um-c-tunnel.json    # Owner-managed tunnel credential (never commit)
 ```
+
+The Center database is **PostgreSQL**. The SQLite path below is retained only for
+the offline migration tool; a production Center started on a file path is refused
+unless `UM_CENTER_ALLOW_SQLITE_RUNTIME=1` is set for local recovery work.
+
+### PostgreSQL requirements
+
+- PostgreSQL 17 (or newer supported major), local instance, **not** published to
+  the internet; listen on loopback or a private interface only.
+- Durability MUST stay at the server defaults the Center verifies at startup:
+  `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, `wal_level>=replica`.
+  The Center **refuses to start** otherwise, because a non-durable cluster would
+  break the "ACK only after a committed transaction" contract.
+- Three least-privilege roles (never run the Center as a superuser):
+  - `um_migrator` — owns the schema and runs migrations only;
+  - `um_runtime` — the service account: `CONNECT` + table DML, no DDL;
+  - `um_backup` — `pg_dump`/base-backup only.
+
+```sql
+CREATE ROLE um_migrator LOGIN PASSWORD '...';       -- rotate via protected file
+CREATE ROLE um_runtime  LOGIN PASSWORD '...';
+CREATE ROLE um_backup   LOGIN PASSWORD '...';
+CREATE DATABASE um_center OWNER um_migrator;
+REVOKE ALL ON DATABASE um_center FROM PUBLIC;
+GRANT CONNECT ON DATABASE um_center TO um_runtime, um_backup;
+-- after migration, as um_migrator:
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO um_runtime;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO um_runtime;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO um_runtime;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO um_runtime;
+```
+
+The DSN lives only in `/etc/um-center/center.env` (mode 0600, `UM_CENTER_DB`), so
+it never appears in `argv`, `ps`, journald or a unit dump.
+
+### Security ledger (independent, outside the database)
+
+The Center verifies the entire ledger hash chain at startup and refuses to serve
+if it is broken or missing. It is deliberately **outside** PostgreSQL so a
+database restore/PITR cannot rewind a key/node revocation or an event purge.
+
+- Append ordering is `ledger write + fsync` → database commit → response. A crash
+  between those steps leaves a ledger record without the DB mutation; the retry
+  is idempotent and the ledger remains the authority on the security fact.
+- `security-ledger.checkpoint.json` is an Ed25519-signed head. Keep a copy off the
+  Center host: a valid-but-**older** ledger must be treated as stale and the
+  restored Center must stay quarantined until the newest ledger is reconciled.
+- Never delete or rewrite ledger lines. Rotation/sealing is an operator procedure
+  in the UM-E runbook, and the pre-seal chain must be archived with its checkpoint.
 
 ## First boot sequence (lab)
 
@@ -37,7 +90,7 @@ um-center auth init-key --path /etc/um-center/master.key
 #    This initializes the DB master-key sentinel before creating the account. For
 #    an upgraded database with existing accounts but no sentinel use:
 #    um-center auth key-init --db ... --master-key ...
-um-center auth bootstrap --db /var/lib/um-center/center.db \
+um-center auth bootstrap --db "$UM_CENTER_DB" \
   --master-key /etc/um-center/master.key --username <admin>
 
 # 3. Start center with the Web listener behind the synthetic/local Access test edge.
