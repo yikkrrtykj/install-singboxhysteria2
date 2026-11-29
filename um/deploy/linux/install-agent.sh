@@ -206,6 +206,15 @@ ENV_CONTENT="# UM-B3 Draft environment (no secrets; token is never stored here)
 UM_AGENT_STATE_DIR=$STATE_DIR
 UM_AGENT_NODE_CLASS=linux_vps
 UM_AGENT_CENTER_URL=$CENTER_URL
+# Optional revision-7 read-only monitor-v2 traffic export (default disabled).
+# Operator-local fixed absolute path; ALL FOUR variables below are REQUIRED
+# together (fail-closed: missing, zero/root, negative, malformed or non-0640
+# values disable monitor export collection without affecting system/services;
+# there is no no-check bypass). Verify with audit-monitor-export.sh.
+# UM_AGENT_MONITOR_EXPORT_FILE=/run/singbox-monitor-export/traffic.json
+# UM_AGENT_MONITOR_EXPORT_OWNER_UID=<non-root monitor uid>
+# UM_AGENT_MONITOR_EXPORT_GROUP_GID=<dedicated sboxmon-export gid>
+# UM_AGENT_MONITOR_EXPORT_MODE=0640
 "
 if [ "$APPLY" -eq 1 ]; then
   TMP_ENV="$(mktemp)"

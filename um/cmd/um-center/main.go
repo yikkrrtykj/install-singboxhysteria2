@@ -74,9 +74,10 @@ func run() error {
 		accessAudienceience = flag.String("access-audience", envOr("UM_CENTER_ACCESS_AUDIENCE", ""), "Cloudflare Access audience")
 		accessJWKS          = flag.String("access-jwks", envOr("UM_CENTER_ACCESS_JWKS", ""), "trusted Cloudflare Access JWKS URL")
 
-		machineTLS  = flag.String("machine-tls", envOr("UM_CENTER_MACHINE_TLS_ADDR", ""), "optional independent machine TLS listener")
-		machineCert = flag.String("machine-tls-cert", envOr("UM_CENTER_MACHINE_TLS_CERT", ""), "machine listener TLS certificate")
-		machineKey  = flag.String("machine-tls-key", envOr("UM_CENTER_MACHINE_TLS_KEY", ""), "machine listener TLS private key")
+		machineTLS         = flag.String("machine-tls", envOr("UM_CENTER_MACHINE_TLS_ADDR", ""), "optional independent machine TLS listener")
+		machineCert        = flag.String("machine-tls-cert", envOr("UM_CENTER_MACHINE_TLS_CERT", ""), "machine listener TLS certificate")
+		machineKey         = flag.String("machine-tls-key", envOr("UM_CENTER_MACHINE_TLS_KEY", ""), "machine listener TLS private key")
+		monitorExportAudit = flag.String("monitor-export-source-audit", envOr("UM_CENTER_MONITOR_EXPORT_SOURCE_AUDIT", ""), "versioned rev-7 source-authorization audit id (UM-LT-SOURCE-AUDIT-v1 required to emit monitor_export)")
 	)
 	flag.Parse()
 
@@ -157,7 +158,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	svc, err := center.NewService(center.ServiceConfig{Store: st, Schemas: schemas})
+	svc, err := center.NewService(center.ServiceConfig{
+		Store:                           st,
+		Schemas:                         schemas,
+		MonitorExportSourceAuditVersion: *monitorExportAudit,
+	})
 	if err != nil {
 		return err
 	}

@@ -10,16 +10,23 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/agent"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/linuxobs"
 )
 
-const version = "1.0.0"
+// version is the reported agent.version. 1.1.0 is the first revision that
+// understands the optional rev-7 collect.monitor_export switch; the center only
+// emits that switch to agents reporting >= center.MinMonitorExportAgentVersion
+// (OD-LT-14), so this constant and the minimum must move together.
+const version = "1.1.0"
 
 func envOr(name, fallback string) string {
 	if v := os.Getenv(name); v != "" {
@@ -32,12 +39,33 @@ type commonFlags struct {
 	stateDir  string
 	centerURL string
 	nodeClass string
+	// monitorExportFile is the operator-local fixed absolute path of the optional
+	// monitor-v2 read-only traffic export. It is never accepted from center
+	// config; empty disables the local read path even when the center source is
+	// enabled (the report then carries an honest unavailable observation).
+	monitorExportFile string
+	// The expected POSIX owner/group/mode of the export are local operator
+	// flags, never center-supplied. When monitorExportFile is set, ALL THREE
+	// must be present and valid (non-root owner UID > 0, dedicated export group
+	// GID > 0, exact octal mode 0640); missing or malformed values fail closed
+	// so the export source is not collected (no no-check compatibility bypass).
+	monitorExportOwnerUIDText string
+	monitorExportGroupGIDText string
+	monitorExportModeText     string
 }
 
 func addCommon(fs *flag.FlagSet, c *commonFlags) {
 	fs.StringVar(&c.stateDir, "state-dir", envOr("UM_AGENT_STATE_DIR", ""), "owner-only agent state directory")
 	fs.StringVar(&c.centerURL, "center", envOr("UM_AGENT_CENTER_URL", ""), "center ingest base URL")
 	fs.StringVar(&c.nodeClass, "node-class", envOr("UM_AGENT_NODE_CLASS", ""), "linux_vps or windows_terminal")
+	fs.StringVar(&c.monitorExportFile, "monitor-export-file", envOr("UM_AGENT_MONITOR_EXPORT_FILE", ""),
+		"optional fixed absolute path of the monitor-v2 read-only traffic export (linux_vps only; empty disables)")
+	fs.StringVar(&c.monitorExportOwnerUIDText, "monitor-export-owner-uid", envOr("UM_AGENT_MONITOR_EXPORT_OWNER_UID", ""),
+		"required non-root numeric owner uid of the export when monitor-export-file is set (fail-closed if missing/invalid)")
+	fs.StringVar(&c.monitorExportGroupGIDText, "monitor-export-group-gid", envOr("UM_AGENT_MONITOR_EXPORT_GROUP_GID", ""),
+		"required dedicated numeric export group gid when monitor-export-file is set (fail-closed if missing/invalid)")
+	fs.StringVar(&c.monitorExportModeText, "monitor-export-mode", envOr("UM_AGENT_MONITOR_EXPORT_MODE", ""),
+		"required exact octal POSIX mode of the export when monitor-export-file is set (must be 0640; fail-closed if missing/invalid)")
 }
 
 func (c commonFlags) validate() error {
@@ -51,6 +79,60 @@ func (c commonFlags) validate() error {
 		return errors.New("--node-class must be linux_vps or windows_terminal")
 	}
 	return nil
+}
+
+// resolveMonitorExportAuth parses and validates the required local POSIX source
+// authorization config when monitor-export-file is set. It never falls back to
+// a skip-check zero value on empty, negative, zero (root), overflow, non-octal
+// or non-0640 input.
+func (c commonFlags) resolveMonitorExportAuth() (ownerUID, groupGID int, mode uint32, err error) {
+	uid, err := parsePositivePOSIXID(c.monitorExportOwnerUIDText)
+	if err != nil {
+		return 0, 0, 0, errors.New("invalid or missing monitor export owner uid")
+	}
+	gid, err := parsePositivePOSIXID(c.monitorExportGroupGIDText)
+	if err != nil {
+		return 0, 0, 0, errors.New("invalid or missing monitor export group gid")
+	}
+	parsedMode, err := parseMonitorExportMode(c.monitorExportModeText)
+	if err != nil {
+		return 0, 0, 0, errors.New("invalid or missing monitor export mode (must be 0640)")
+	}
+	return int(uid), int(gid), parsedMode, nil
+}
+
+func parsePositivePOSIXID(raw string) (uint32, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, errors.New("missing")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, errors.New("non-decimal")
+		}
+	}
+	v, err := strconv.ParseUint(s, 10, 32)
+	if err != nil || v == 0 || v > math.MaxUint32 {
+		return 0, errors.New("out of range")
+	}
+	return uint32(v), nil
+}
+
+func parseMonitorExportMode(raw string) (uint32, error) {
+	s := strings.TrimSpace(raw)
+	if len(s) < 3 || len(s) > 4 {
+		return 0, errors.New("invalid length")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '7' {
+			return 0, errors.New("non-octal")
+		}
+	}
+	v, err := strconv.ParseUint(s, 8, 32)
+	if err != nil || v != 0o640 {
+		return 0, errors.New("mode must be 0640")
+	}
+	return uint32(v), nil
 }
 
 func newRuntime(c commonFlags, once bool) (*agent.Runtime, error) {
@@ -79,6 +161,8 @@ func main() {
 		os.Exit(runRotate(os.Args[2:]))
 	case "status":
 		os.Exit(runStatus(os.Args[2:]))
+	case "diagnose-export":
+		os.Exit(runDiagnoseExport(os.Args[2:]))
 	case "service":
 		os.Exit(runService(os.Args[2:]))
 	case "r1-provision":
@@ -92,7 +176,40 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: um-agent <enroll|run|rotate|status|service|r1-provision|version> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: um-agent <enroll|run|rotate|status|diagnose-export|service|r1-provision|version> [flags]")
+}
+
+// runDiagnoseExport reports a closed, payload-free diagnosis of the optional
+// rev-7 monitor-v2 export using the same fail-closed local source-authorization
+// pipeline as snapshot collection. It prints one JSON object and emits no file
+// contents, paths, group names or secrets. Exit 0 = ok/disabled; 2 = rejected.
+func runDiagnoseExport(args []string) int {
+	fs := flag.NewFlagSet("diagnose-export", flag.ContinueOnError)
+	var c commonFlags
+	addCommon(fs, &c)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	diagnosis := linuxobs.MonitorExportDiagnosis{Code: linuxobs.MonitorExportDiagDisabled}
+	if err := linuxobs.ValidateMonitorExportPath(c.monitorExportFile); err != nil {
+		diagnosis.Code = linuxobs.MonitorExportDiagPathInvalid
+	} else if c.monitorExportFile != "" {
+		ownerUID, groupGID, mode, authErr := c.resolveMonitorExportAuth()
+		if authErr != nil {
+			diagnosis.Code = linuxobs.MonitorExportDiagAuthInvalid
+		} else {
+			diagnosis = linuxobs.DiagnoseMonitorExport(c.monitorExportFile, ownerUID, groupGID, mode)
+		}
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(diagnosis); err != nil {
+		return 2
+	}
+	if diagnosis.Code == linuxobs.MonitorExportDiagOK || diagnosis.Code == linuxobs.MonitorExportDiagDisabled {
+		return 0
+	}
+	return 2
 }
 
 func runEnroll(args []string) int {
