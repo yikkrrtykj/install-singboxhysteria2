@@ -207,10 +207,12 @@ the end of this document.
 ## D-F2 — historical observation + A/B mapping time semantics — FIXED / VERIFIED
 
 - New bounded store reads: `MonitoringSnapshotAsOf`,
-  `MonitoringLatestSnapshotsAsOf` and `MonitoringCounterEpochs`; schema stays
-  **v15** (the additive monitoring index migration already provides the per-node
-  `idx_snapshots_node_collected` used by the bounded as-of lookup; no new
-  migration/data rewrite).
+  `MonitoringLatestSnapshotsAsOf` and `MonitoringCounterEpochs`. Schema v15
+  provides the additive monitoring indexes (including the per-node
+  `idx_snapshots_node_collected` used by the bounded as-of lookup); schema **v16**
+  adds a view-only migration (`DROP`/`CREATE traffic_history_view`) exposing the
+  producer's real `rate_window_seconds` (NULL for older 900 s bucket rows instead
+  of a fabricated value). No table data rewrite and no storage semantics change.
 - Historical pages never fall back to a later/current snapshot:
   `NodeDetail`, `WindowsWall` and `Topology` accept `at`; snapshots are selected
   at-or-before the requested instant; nodes that did not exist / were revoked at
@@ -429,15 +431,44 @@ timeouts occurred. No unbounded queue, duplicate request storm, chart leak
   - evidence overstated rename/create/30 s-resolution claims → browser tests
     added and D-F6 table now states served steps/points; TOTP setup page no
     longer screenshotted.
-- Post-fix re-verification: full Go suite, 141 Vitest tests, 32/32 Playwright,
-  CI matrix on the final head (recorded in the archive).
+- A second independent re-review found two remaining historical-overview traffic
+  defects (both genuine and CI-screenshot visible) that the first fix round had
+  missed; the review was **not passed** until they were fixed:
+  - G1: the historical overview requested `step_seconds=4320`, above the API cap
+    of 3600, so every historical overview rendered HTTP 400 `invalid_step_seconds`.
+    Now the panel uses a bounded 24 h window and clamps
+    `step = min(3600, max(60, ceil(span/600)))`; the browser test requires the
+    historical overview to show the T1 value `512 B/s`, no current `2.00 KiB/s`,
+    no `invalid_step_seconds`, and no error alert.
+  - G2: history responses carry points but no observation objects, so the
+    overview summarized fresh historical data as `unknown/unavailable` with null
+    rates and never aggregated. Both traffic panels now synthesize observation
+    state from bounded history points; unit tests assert `ok`, non-null rates and
+    aggregation eligibility when the window is known and compatible.
+  - G3 (second review round): the first G2 fix hard-coded a 60 s window that is
+    not part of the rev-7 contract (real windows are producer-configured, e.g.
+    2 s/5 s/300 s). The traffic-history view (additive schema v16: DROP/CREATE
+    VIEW only) now exposes the real per-row `rate_window_seconds`; raw rows use
+    it, older 900 s bucket rows are `null` (unknown) and are shown as
+    “窗口未知” with cross-node aggregation explicitly blocked. Unit tests cover
+    5 s, 60 s and unknown windows; no fabricated window remains.
+  - Remaining P3 bounds are documented, not hidden: the event node page is
+    capped at 500 nodes (as-of snapshot projection follows that bound with no
+    silent >500 claim), Linux-side topology nodes do not carry `existed_at`
+    (Windows terminals do), and historical aggregation still refuses mixed
+    windows/quality (by design).
+- Post-fix re-verification: full Go suite (all packages), 34 traffic/query
+  frontend unit tests (141 Vitest total), 32/32 Playwright, CI matrix on the
+  final head (recorded in the archive).
+
+<!-- FINAL_REVIEW_VERDICT -->
 
 ### Automated quality loop (final head)
 
 - `go test ./...`, `go build ./...`, `go vet ./...`: pass.
 - `go mod verify`, `govulncheck`: CI.
 - Linux race/native, Windows native, install matrix, existing labs: CI.
-- Frontend `typecheck`, `lint`, `npm test` (141 unit tests), `npm audit`
+- Frontend `typecheck`, `lint`, `npm test` (143 unit tests), `npm audit`
   (CI), production build: pass.
 - Full Playwright suite (auth + monitoring): 32/32 locally on the final working
   tree before CI.

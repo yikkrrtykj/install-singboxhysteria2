@@ -40,6 +40,7 @@ function point(overrides: Partial<TrafficPoint>): TrafficPoint {
     downlink_observed_lower_bound_bytes: 2000,
     uplink_observed_rate_bps: 10,
     downlink_observed_rate_bps: 20,
+    rate_window_seconds: 60,
     gap_before_seconds: null,
     ...overrides,
   }
@@ -310,6 +311,7 @@ describe('traffic coverage and aggregation compatibility', () => {
       downlink_observed_lower_bound_bytes: 200,
       uplink_observed_rate_bps: 1024,
       downlink_observed_rate_bps: 2048,
+      rate_window_seconds: 60,
       gap_before_seconds: null,
       ...overrides,
     }

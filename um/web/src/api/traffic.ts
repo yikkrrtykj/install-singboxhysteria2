@@ -28,6 +28,8 @@ export interface TrafficPoint {
   downlink_observed_lower_bound_bytes: number | null
   uplink_observed_rate_bps: number | null
   downlink_observed_rate_bps: number | null
+  /** Producer's real rate window; null for older bucket rows that never stored it. */
+  rate_window_seconds: number | null
   gap_before_seconds: number | null
 }
 

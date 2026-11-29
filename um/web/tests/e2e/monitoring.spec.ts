@@ -485,6 +485,8 @@ test('historical UI mode renders as-of observations, never current data', async 
   await expect(adminPage.getByText('历史模式：以下入站卡片').first()).toBeVisible()
   await expect(adminPage.locator('.inbound-card.is-selected')).toContainText('512 B/s')
   await expect(adminPage.locator('.inbound-card.is-selected')).not.toContainText('2.00 KiB/s')
+  // The real producer rate window is surfaced from the history row, not invented.
+  await expect(adminPage.locator('.inbound-card.is-selected')).toContainText('窗口 60s')
   // Historical event overview traffic panel is time-bound and labelled.
   await adminPage.goto(`${BASE_URL}/?event=${state.events.a.id}&from=${t1 - 60}&to=${t1}`)
   await expect(adminPage.getByText(/历史截至/).first()).toBeVisible({ timeout: 20_000 })

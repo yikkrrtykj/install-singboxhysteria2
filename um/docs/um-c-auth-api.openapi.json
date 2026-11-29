@@ -2194,6 +2194,12 @@
             "minimum": 0,
             "nullable": true,
             "description": "History only: observed_at gap from the previous row of the same series and epoch; null for series start/epoch change/latest."
+          },
+          "rate_window_seconds": {
+            "type": [
+              "number",
+              "null"
+            ]
           }
         }
       },

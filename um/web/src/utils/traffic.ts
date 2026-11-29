@@ -234,13 +234,7 @@ export function trafficState(point: TrafficPoint | null, state: TrafficObservati
  * historical panel can label freshness/quality and aggregate honestly instead of
  * degrading fresh rows to "unknown".
  */
-export function observationStateFromPoints(
-  points: TrafficPoint[],
-  // History rows do not carry rate_window_seconds. The frozen rev-7 consumer
-  // contract defines the daemon rate export window as 60 s; use that documented
-  // value rather than leaving historical aggregation permanently blocked.
-  rateWindowSeconds: number | null = 60,
-): TrafficObservationState[] {
+export function observationStateFromPoints(points: TrafficPoint[]): TrafficObservationState[] {
   return [...latestPerSeries(points).values()].map((point) => ({
     event_id: point.event_id,
     node_id: point.node_id,
@@ -251,7 +245,10 @@ export function observationStateFromPoints(
     availability: point.availability,
     freshness: point.freshness,
     active_connections: point.active_connections,
-    rate_window_seconds: rateWindowSeconds,
+    // No fabricated window: raw rows carry the producer's real value; older
+    // bucket rows are genuinely unknown (null) and aggregation is blocked with
+    // an explicit reason.
+    rate_window_seconds: point.rate_window_seconds,
     counter_scope: point.counter_scope,
     exactness: point.exactness,
   }))
@@ -433,7 +430,11 @@ export function aggregateEventTraffic(
     }
     const windows = new Set(list.map((item) => states.get(item.nodeId)?.rate_window_seconds ?? null))
     if (windows.size !== 1 || windows.has(null)) {
-      result.aggregateBlocked.push(`${kind}/${inboundTag}: 采样窗口不一致`)
+      result.aggregateBlocked.push(
+        windows.has(null)
+          ? `${kind}/${inboundTag}: 采样窗口未知（历史行未提供），不做跨节点合计`
+          : `${kind}/${inboundTag}: 采样窗口不一致`,
+      )
       continue
     }
     const observedAts = list.map((item) => item.observedAt ?? 0)

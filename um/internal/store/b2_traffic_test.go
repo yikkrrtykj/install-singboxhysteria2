@@ -241,6 +241,11 @@ func TestTrafficQueryHistoryGapEpochAndTruncation(t *testing.T) {
 	if truncated || len(points) != 3 {
 		t.Fatalf("history rows=%d truncated=%v", len(points), truncated)
 	}
+	// The history API must expose the producer's real rate window instead of
+	// letting consumers invent one.
+	if points[0].RateWindowSeconds == nil || *points[0].RateWindowSeconds != 60 {
+		t.Fatalf("history rate_window_seconds = %v", points[0].RateWindowSeconds)
+	}
 	for index, point := range points {
 		if point.ObservedAt != now-int64(300-60*index) {
 			t.Fatalf("history order row %d = %d", index, point.ObservedAt)

@@ -149,20 +149,25 @@ const selectedPoints = computed<TrafficPoint[]>(() => {
   )
 })
 
-const chartStepSeconds = computed(() => {
+const chartStepSeconds = computed<number | undefined>(() => {
+  if (props.historical) {
+    // History rows carry their real production cadence/bucket resolution in
+    // observed_at spacing; let the series derive it instead of inventing 60 s.
+    return undefined
+  }
   const windows = (trafficLatest.data.value?.observations ?? [])
     .map((item) => item.rate_window_seconds)
     .filter((value): value is number => typeof value === 'number' && value > 0)
   if (windows.length > 0) return Math.max(...windows)
-  // Historical rows carry no current rate-window; use the 60 s rev-7 window the
-  // contract guarantees for daemon rate export rather than guessing from deltas.
   return 60
 })
 const rateSeries = computed(() =>
-  buildTrafficSeries(selectedPoints.value, 'uplink_rate', { stepSeconds: chartStepSeconds.value }),
+  buildTrafficSeries(selectedPoints.value, 'uplink_rate',
+    chartStepSeconds.value ? { stepSeconds: chartStepSeconds.value } : {}),
 )
 const downlinkSeries = computed(() =>
-  buildTrafficSeries(selectedPoints.value, 'downlink_rate', { stepSeconds: chartStepSeconds.value }),
+  buildTrafficSeries(selectedPoints.value, 'downlink_rate',
+    chartStepSeconds.value ? { stepSeconds: chartStepSeconds.value } : {}),
 )
 const cumulativeSeries = computed(() => buildTrafficSeries(selectedPoints.value, 'uplink_lower_bound'))
 
@@ -278,7 +283,7 @@ const lastUpdated = computed(() => trafficLatest.lastUpdatedAt.value)
           </div>
           <div class="tiny muted">
             观测 {{ formatEpoch(summary.observedAt, { utc, withSeconds: true }) }}（{{ formatAge(summary.ageSeconds) }}）
-            <span v-if="summary.rateWindowSeconds"> · 窗口 {{ summary.rateWindowSeconds }}s</span>
+            <span v-if="summary.rateWindowSeconds"> · 窗口 {{ summary.rateWindowSeconds === null ? '未知' : `${summary.rateWindowSeconds}s` }}</span>
           </div>
           <div class="tiny faint mono">
             累计下界 {{ formatLowerBoundBytes(summary.uplinkLowerBoundBytes) }} /
