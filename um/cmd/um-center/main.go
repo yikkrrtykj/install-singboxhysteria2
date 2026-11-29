@@ -21,6 +21,7 @@ import (
 
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/center"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/fileguard"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/ledger"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/management"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/store"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/umcauth"
@@ -70,6 +71,7 @@ func run() error {
 		webTLSKey           = flag.String("web-tls-key", envOr("UM_CENTER_WEB_TLS_KEY", ""), "Web TLS private key")
 		webOrigin           = flag.String("web-origin", envOr("UM_CENTER_WEB_ORIGIN", ""), "comma-separated allowed https Web origins")
 		masterKeyFile       = flag.String("master-key", envOr("UM_CENTER_MASTER_KEY", ""), "protected UM-C master-key file")
+		ledgerPath          = flag.String("ledger", envOr("UM_CENTER_LEDGER", ""), "independent append-only security ledger path (outside the database; required to start)")
 		accessIssuer        = flag.String("access-issuer", envOr("UM_CENTER_ACCESS_ISSUER", ""), "Cloudflare Access issuer")
 		accessAudienceience = flag.String("access-audience", envOr("UM_CENTER_ACCESS_AUDIENCE", ""), "Cloudflare Access audience")
 		accessJWKS          = flag.String("access-jwks", envOr("UM_CENTER_ACCESS_JWKS", ""), "trusted Cloudflare Access JWKS URL")
@@ -81,8 +83,10 @@ func run() error {
 	)
 	flag.Parse()
 
-	if *dbPath == "" || *contractDir == "" {
-		return errors.New("-db and -contracts are required (or UM_CENTER_DB / UM_CENTER_CONTRACTS)")
+	if *dbPath == "" || *contractDir == "" || *ledgerPath == "" {
+		// The security ledger is not optional: starting without it would mean
+		// running the Center with an unverifiable security history.
+		return errors.New("-db, -contracts and -ledger are required (or UM_CENTER_DB / UM_CENTER_CONTRACTS / UM_CENTER_LEDGER)")
 	}
 	// The Center's production database is PostgreSQL. A non-postgres DSN is
 	// refused unless the operator explicitly opts into the retired SQLite runtime
@@ -99,6 +103,17 @@ func run() error {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer st.Close()
+	// The independent security ledger is loaded and fully verified BEFORE the
+	// service starts serving: a tampered or unreadable ledger must fail closed,
+	// never degrade into "audit disabled". The ledger lives outside the database
+	// precisely so a database restore cannot rewind revocations/purges.
+	securityLedger, err := ledger.Open(*ledgerPath)
+	if err != nil {
+		return fmt.Errorf("open security ledger: %w", err)
+	}
+	ledgerSeq, ledgerHead := securityLedger.Head()
+	log.Printf("um-center: security ledger verified seq=%d head=%s engine=%s",
+		ledgerSeq, ledgerHead[:16], st.RuntimeDialect())
 	if *ingestAddr == "" || *adminAddr == "" {
 		return errors.New("-ingest and -admin are required (or UM_CENTER_INGEST_ADDR / UM_CENTER_ADMIN_ADDR)")
 	}

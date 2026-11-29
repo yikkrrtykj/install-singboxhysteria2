@@ -39,6 +39,7 @@ func TestCenterCommandProcessStartStop(t *testing.T) {
 		"-admin", "127.0.0.1:0",
 		"-db", db,
 		"-contracts", contracts,
+		"-ledger", filepath.Join(t.TempDir(), "private", "security-ledger.jsonl"),
 	)
 	// This compatibility test exercises the legacy SQLite opener through the real
 	// process. The production Center requires a postgres:// DSN; opting in here is
