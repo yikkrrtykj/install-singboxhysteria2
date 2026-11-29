@@ -407,7 +407,7 @@ func (s *Store) ArchiveEvent(ctx context.Context, eventID string, now int64) err
 
 // deleteBatched deletes at most RetentionBatchRows per transaction. The helper is
 // resumable and idempotent; the optional hook is a test-only fault injection point.
-func deleteBatched(ctx context.Context, db *sql.DB, hook func(string) error, table, where string, args ...any) (int64, error) {
+func deleteBatched(ctx context.Context, db *sql.DB, d dialect, hook func(string) error, table, where string, args ...any) (int64, error) {
 	var total int64
 	for {
 		tx, err := db.BeginTx(ctx, nil)
@@ -420,8 +420,7 @@ func deleteBatched(ctx context.Context, db *sql.DB, hook func(string) error, tab
 				return total, err
 			}
 		}
-		query := fmt.Sprintf(`DELETE FROM %s WHERE rowid IN (SELECT rowid FROM %s WHERE %s ORDER BY rowid LIMIT %d)`,
-			table, table, where, RetentionBatchRows)
+		query := batchDeleteSQL(d, table, where, RetentionBatchRows)
 		res, err := tx.ExecContext(ctx, query, args...)
 		if err != nil {
 			_ = tx.Rollback()
@@ -587,7 +586,7 @@ func (s *Store) RunRetentionB2PolicyB(ctx context.Context, now int64) (map[strin
 
 	// seq_dedupe: delete all old generation rows and keep 256 current rows.
 	cutoffSQL := func() (int64, error) {
-		return deleteBatched(ctx, s.db, hook, "seq_dedupe",
+		return deleteBatched(ctx, s.db, s.dialect, hook, "seq_dedupe",
 			`NOT EXISTS (SELECT 1 FROM node_boot b WHERE b.node_id=seq_dedupe.node_id AND b.highest_gen=seq_dedupe.boot_gen AND b.boot_id=seq_dedupe.boot_id)`)
 	}
 	if n, err := cutoffSQL(); err != nil {
@@ -595,7 +594,7 @@ func (s *Store) RunRetentionB2PolicyB(ctx context.Context, now int64) (map[strin
 	} else {
 		deleted["seq_dedupe_old_generations"] = n
 	}
-	if n, err := deleteBatched(ctx, s.db, hook, "seq_dedupe", `
+	if n, err := deleteBatched(ctx, s.db, s.dialect, hook, "seq_dedupe", `
 		EXISTS (SELECT 1 FROM node_boot b WHERE b.node_id=seq_dedupe.node_id AND b.highest_gen=seq_dedupe.boot_gen AND b.boot_id=seq_dedupe.boot_id)
 		AND (SELECT COUNT(*) FROM seq_dedupe d2
 		     WHERE d2.node_id=seq_dedupe.node_id AND d2.boot_gen=seq_dedupe.boot_gen
@@ -605,7 +604,7 @@ func (s *Store) RunRetentionB2PolicyB(ctx context.Context, now int64) (map[strin
 		deleted["seq_dedupe"] = n
 	}
 	// boot_registry: last 8 generations per node.
-	if n, err := deleteBatched(ctx, s.db, hook, "boot_registry", `
+	if n, err := deleteBatched(ctx, s.db, s.dialect, hook, "boot_registry", `
 		(SELECT COUNT(*) FROM boot_registry r2
 		 WHERE r2.node_id=boot_registry.node_id AND r2.boot_gen >= boot_registry.boot_gen) > 8`); err != nil {
 		return fail("boot_registry", err)
@@ -623,7 +622,7 @@ func (s *Store) RunRetentionB2PolicyB(ctx context.Context, now int64) (map[strin
 		{"report_dedupe", "report_dedupe", "COALESCE(last_received_at,first_received_at,0) < ?", now - 8*24*60*60},
 		{"report_activity", "report_activity", "received_at < ?", now - 30*24*60*60},
 	} {
-		if n, err := deleteBatched(ctx, s.db, hook, spec.table, spec.where, spec.arg); err != nil {
+		if n, err := deleteBatched(ctx, s.db, s.dialect, hook, spec.table, spec.where, spec.arg); err != nil {
 			return fail(spec.name, err)
 		} else {
 			deleted[spec.name] = n
@@ -688,7 +687,7 @@ func (s *Store) RunRetentionB2PolicyB(ctx context.Context, now int64) (map[strin
 				return fail("active_event_latest", err)
 			}
 			for _, table := range []string{"traffic_observation_buckets", "traffic_observation_reports", "snapshots", "report_metrics", "report_events", "report_event_reports"} {
-				if n, err := deleteBatched(ctx, s.db, hook, table, "event_id=? AND collected_at < ?", e.id, cutoff); err != nil {
+				if n, err := deleteBatched(ctx, s.db, s.dialect, hook, table, "event_id=? AND collected_at < ?", e.id, cutoff); err != nil {
 					return fail("active_event:"+table, err)
 				} else {
 					deleted["event:"+table] += n
@@ -704,7 +703,7 @@ func (s *Store) RunRetentionB2PolicyB(ctx context.Context, now int64) (map[strin
 				return fail("archived_event_latest", err)
 			}
 			for _, table := range []string{"traffic_observation_buckets", "traffic_observation_reports", "snapshots", "report_metrics", "report_events", "report_event_reports"} {
-				if n, err := deleteBatched(ctx, s.db, hook, table, "event_id=?", e.id); err != nil {
+				if n, err := deleteBatched(ctx, s.db, s.dialect, hook, table, "event_id=?", e.id); err != nil {
 					return fail("archived_event:"+table, err)
 				} else {
 					deleted["event:"+table] += n
@@ -725,7 +724,7 @@ func (s *Store) RunRetentionB2PolicyB(ctx context.Context, now int64) (map[strin
 			return fail("archive_tail_latest", err)
 		}
 		for _, table := range []string{"traffic_observation_buckets", "traffic_observation_reports", "snapshots", "report_metrics", "report_events", "report_event_reports"} {
-			if n, err := deleteBatched(ctx, s.db, hook, table, "event_id=? AND collected_at < ?", e.id, cutoff); err != nil {
+			if n, err := deleteBatched(ctx, s.db, s.dialect, hook, table, "event_id=? AND collected_at < ?", e.id, cutoff); err != nil {
 				return fail("archive_tail:"+table, err)
 			} else {
 				deleted["event:"+table] += n
@@ -735,7 +734,7 @@ func (s *Store) RunRetentionB2PolicyB(ctx context.Context, now int64) (map[strin
 	// Latest state removal: 30d after last update, or 30d after node retire.
 	latestSQL := `(updated_at < ?) OR (node_id IN (SELECT node_id FROM nodes WHERE retired_at IS NOT NULL AND retired_at < ?))`
 	// node_latest has updated_at, not collected_at.
-	if n, err := deleteBatched(ctx, s.db, hook, "node_latest", latestSQL, now-PolicyBActiveRetentionSeconds, now-PolicyBActiveRetentionSeconds); err != nil {
+	if n, err := deleteBatched(ctx, s.db, s.dialect, hook, "node_latest", latestSQL, now-PolicyBActiveRetentionSeconds, now-PolicyBActiveRetentionSeconds); err != nil {
 		return fail("node_latest", err)
 	} else {
 		deleted["node_latest"] = n
@@ -743,25 +742,25 @@ func (s *Store) RunRetentionB2PolicyB(ctx context.Context, now int64) (map[strin
 	// UM-B4 admin audit is a formal 180d security-audit class. Age is the only
 	// deletion criterion: archived/purged event audits remain until their own
 	// 180d boundary, and the independent security ledger is never touched here.
-	if n, err := deleteBatched(ctx, s.db, hook, "admin_audit", "at < ?", now-SecurityRetentionSeconds); err != nil {
+	if n, err := deleteBatched(ctx, s.db, s.dialect, hook, "admin_audit", "at < ?", now-SecurityRetentionSeconds); err != nil {
 		return fail("admin_audit", err)
 	} else {
 		deleted["admin_audit"] = n
 	}
 	// Retention runs and purge tombstones are themselves bounded.
-	if n, err := deleteBatched(ctx, s.db, hook, "retention_runs", `id NOT IN (SELECT id FROM retention_runs ORDER BY id DESC LIMIT ?)`, RetentionRunsKeep-1); err != nil {
+	if n, err := deleteBatched(ctx, s.db, s.dialect, hook, "retention_runs", `id NOT IN (SELECT id FROM retention_runs ORDER BY id DESC LIMIT ?)`, RetentionRunsKeep-1); err != nil {
 		return fail("retention_runs", err)
 	} else {
 		deleted["retention_runs"] = n
 	}
-	if n, err := deleteBatched(ctx, s.db, hook, "purge_tombstones", "retain_until < ?", now); err != nil {
+	if n, err := deleteBatched(ctx, s.db, s.dialect, hook, "purge_tombstones", "retain_until < ?", now); err != nil {
 		return fail("purge_tombstones", err)
 	} else {
 		deleted["purge_tombstones"] = n
 	}
 	// Short-lived purge preview receipts are authorization metadata, not audit;
 	// expired rows are safe to prune in the same bounded maintenance path.
-	if n, err := deleteBatched(ctx, s.db, hook, "purge_confirmations", "expires_at < ?", now); err != nil {
+	if n, err := deleteBatched(ctx, s.db, s.dialect, hook, "purge_confirmations", "expires_at < ?", now); err != nil {
 		return fail("purge_confirmations", err)
 	} else {
 		deleted["purge_confirmations"] = n

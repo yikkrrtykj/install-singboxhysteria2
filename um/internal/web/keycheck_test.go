@@ -14,7 +14,7 @@ import (
 
 func TestUMCMasterKeySentinelAndExplicitUpgrade(t *testing.T) {
 	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, "private", "center.db"))
+	st, err := store.OpenSQLite(filepath.Join(dir, "private", "center.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestUMCMasterKeySentinelAndExplicitUpgrade(t *testing.T) {
 
 	// Simulate an upgraded v12 database with encrypted TOTP state but no sentinel:
 	// recreate a clean DB/auth state and avoid calling VerifyMasterKey.
-	st2, err := store.Open(filepath.Join(dir, "private", "upgrade.db"))
+	st2, err := store.OpenSQLite(filepath.Join(dir, "private", "upgrade.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestUMCMasterKeySentinelAndExplicitUpgrade(t *testing.T) {
 
 func TestUMCMasterKeyRefusesAutomaticBindingForExistingAccounts(t *testing.T) {
 	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, "private", "center.db"))
+	st, err := store.OpenSQLite(filepath.Join(dir, "private", "center.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

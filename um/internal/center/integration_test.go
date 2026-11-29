@@ -82,7 +82,7 @@ type testCenter struct {
 
 func startTestCenterAt(t *testing.T, dbPath string) *testCenter {
 	t.Helper()
-	st, err := store.Open(dbPath)
+	st, err := store.OpenSQLite(dbPath)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

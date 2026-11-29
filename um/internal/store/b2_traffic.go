@@ -260,30 +260,53 @@ func (t *Tx) insertTrafficObservationTx(ctx context.Context, rec SnapshotRecord,
 	if err := validateTrafficObservationRecord(rec, obs); err != nil {
 		return err
 	}
-	res, err := t.tx.ExecContext(ctx,
-		`INSERT OR IGNORE INTO traffic_observation_reports(
-			node_id,event_id,report_id,snapshot_id,source,source_epoch,sequence,
-			observed_at,collected_at,received_at,availability,freshness,
-			active_connections,rate_window_seconds,counter_scope,exactness,bytes_estimate)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	reportArgs := []any{
 		rec.NodeID, rec.EventID, rec.ReportID, snapshotID, obs.Source, obs.SourceEpoch, obs.Sequence,
 		obs.ObservedAt, obs.CollectedAt, obs.ReceivedAt, obs.Availability, obs.Freshness,
 		nullableInt64(obs.ActiveConnections), nullableFloat64(obs.RateWindowSeconds),
-		obs.CounterScope, obs.Exactness, obs.BytesEstimate)
-	if err != nil {
-		return fmt.Errorf("store: insert traffic observation report: %w", err)
+		obs.CounterScope, obs.Exactness, obs.BytesEstimate,
 	}
-	inserted, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("store: read traffic observation insert: %w", err)
+	var reportRowID int64
+	inserted := int64(1)
+	if t.dialect == dialectPostgres {
+		// ON CONFLICT DO NOTHING ... RETURNING yields no row when the report was
+		// already stored, which is exactly the SQLite RowsAffected()==0 signal.
+		err := t.tx.QueryRowContext(ctx,
+			`INSERT INTO traffic_observation_reports(
+			node_id,event_id,report_id,snapshot_id,source,source_epoch,sequence,
+			observed_at,collected_at,received_at,availability,freshness,
+			active_connections,rate_window_seconds,counter_scope,exactness,bytes_estimate)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		 ON CONFLICT (node_id, report_id) DO NOTHING
+		 RETURNING report_row_id`, reportArgs...).Scan(&reportRowID)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			inserted = 0
+		case err != nil:
+			return fmt.Errorf("store: insert traffic observation report: %w", err)
+		}
+	} else {
+		res, err := t.tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO traffic_observation_reports(
+			node_id,event_id,report_id,snapshot_id,source,source_epoch,sequence,
+			observed_at,collected_at,received_at,availability,freshness,
+			active_connections,rate_window_seconds,counter_scope,exactness,bytes_estimate)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, reportArgs...)
+		if err != nil {
+			return fmt.Errorf("store: insert traffic observation report: %w", err)
+		}
+		if inserted, err = res.RowsAffected(); err != nil {
+			return fmt.Errorf("store: read traffic observation insert: %w", err)
+		}
+		if inserted > 0 {
+			if reportRowID, err = res.LastInsertId(); err != nil {
+				return fmt.Errorf("store: read traffic observation row id: %w", err)
+			}
+		}
 	}
 	if inserted == 0 {
 		// Same (node, report) already stored: do not duplicate per-inbound rows.
 		return nil
-	}
-	reportRowID, err := res.LastInsertId()
-	if err != nil {
-		return fmt.Errorf("store: read traffic observation row id: %w", err)
 	}
 	for _, inbound := range obs.Inbounds {
 		if _, err := t.tx.ExecContext(ctx,
@@ -338,12 +361,7 @@ func (t *Tx) insertTrafficObservationTx(ctx context.Context, rec SnapshotRecord,
 		// trafficMaxEpochsPerBucket epoch samples for this exact bucket window.
 		// Retained rows keep their own source_epoch; nothing is merged/differenced.
 		if _, err := t.tx.ExecContext(ctx,
-			`DELETE FROM traffic_observation_buckets
-			 WHERE node_id=? AND inbound_tag=? AND bucket_start=?
-			   AND rowid NOT IN (
-				SELECT rowid FROM traffic_observation_buckets
-				WHERE node_id=? AND inbound_tag=? AND bucket_start=?
-				ORDER BY observed_at DESC, sequence DESC, rowid DESC LIMIT ?)`,
+			bucketEpochCapSQL(t.dialect),
 			rec.NodeID, inbound.InboundTag, bucketStart,
 			rec.NodeID, inbound.InboundTag, bucketStart, trafficMaxEpochsPerBucket); err != nil {
 			return fmt.Errorf("store: bound traffic bucket epochs: %w", err)
@@ -861,16 +879,13 @@ func (s *Store) SeedTrafficObservationForTest(ctx context.Context, rec SnapshotR
 	if payload == nil {
 		payload = []byte("{}")
 	}
-	res, err := tx.ExecContext(ctx,
+	var snapshotID int64
+	if err := tx.QueryRowContext(ctx,
 		`INSERT INTO snapshots(node_id,event_id,node_class,report_id,collected_at,received_at,body_sha256,payload_json)
-		 VALUES(?,?,?,?,?,?,?,?)`,
-		rec.NodeID, rec.EventID, "linux_vps", rec.ReportID, rec.CollectedAt, rec.ReceivedAt, rec.BodySHA256, payload)
-	if err != nil {
+		 VALUES(?,?,?,?,?,?,?,?) RETURNING id`,
+		rec.NodeID, rec.EventID, "linux_vps", rec.ReportID, rec.CollectedAt, rec.ReceivedAt,
+		rec.BodySHA256, payload).Scan(&snapshotID); err != nil {
 		return fmt.Errorf("store: seed snapshot: %w", err)
-	}
-	snapshotID, err := res.LastInsertId()
-	if err != nil {
-		return err
 	}
 	t := &Tx{tx: tx}
 	if err := t.insertTrafficObservationTx(ctx, rec, snapshotID); err != nil {

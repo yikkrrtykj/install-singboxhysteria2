@@ -109,7 +109,7 @@ func newTestWebWithPasswordHook(t *testing.T, hook func()) *testWeb {
 func newTestWebWithHooks(t *testing.T, managementHook, passwordHook func()) *testWeb {
 	t.Helper()
 	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, "private", "center.db"))
+	st, err := store.OpenSQLite(filepath.Join(dir, "private", "center.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

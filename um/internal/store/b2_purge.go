@@ -478,8 +478,11 @@ func (s *Store) purgeEvent(ctx context.Context, eventID, actor string, confirm b
 		}
 		counts := fmt.Sprintf(`{"deleted_rows":%d,"phase":"completed"}`, actualDeleted)
 		if _, err := tx.ExecContext(ctx,
-			`INSERT OR REPLACE INTO purge_tombstones(event_id,actor,purged_at,counts_json,retain_until)
-			 VALUES(?,?,?,?,?)`, eventID, actor, now, counts, now+PurgeTombstoneSeconds); err != nil {
+			`INSERT INTO purge_tombstones(event_id,actor,purged_at,counts_json,retain_until)
+			 VALUES(?,?,?,?,?)
+			 ON CONFLICT (event_id) DO UPDATE SET
+			     actor=EXCLUDED.actor, purged_at=EXCLUDED.purged_at,
+			     counts_json=EXCLUDED.counts_json, retain_until=EXCLUDED.retain_until`, eventID, actor, now, counts, now+PurgeTombstoneSeconds); err != nil {
 			return fmt.Errorf("store: purge tombstone: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx,
@@ -504,7 +507,7 @@ func (s *Store) purgeEvent(ctx context.Context, eventID, actor string, confirm b
 	return nil
 }
 
-func purgeDeleteBatched(ctx context.Context, db *sql.DB, hook func(string) error, table, where string, args ...any) (int64, error) {
+func purgeDeleteBatched(ctx context.Context, db *sql.DB, d dialect, hook func(string) error, table, where string, args ...any) (int64, error) {
 	var total int64
 	for {
 		tx, err := db.BeginTx(ctx, nil)
@@ -517,8 +520,7 @@ func purgeDeleteBatched(ctx context.Context, db *sql.DB, hook func(string) error
 				return total, err
 			}
 		}
-		query := fmt.Sprintf(`DELETE FROM %s WHERE rowid IN (SELECT rowid FROM %s WHERE %s ORDER BY rowid LIMIT %d)`,
-			table, table, where, RetentionBatchRows)
+		query := batchDeleteSQL(d, table, where, RetentionBatchRows)
 		res, err := tx.ExecContext(ctx, query, args...)
 		if err != nil {
 			_ = tx.Rollback()

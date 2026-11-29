@@ -231,7 +231,8 @@ type execQuerier interface {
 // bounded/validated operations. Methods never start their own transaction and
 // must only be used with the transaction from WithTx/ApplyTransport.
 type Tx struct {
-	tx *sql.Tx
+	tx      *sql.Tx
+	dialect dialect
 }
 
 // WithTx runs fn inside one SQLite transaction. On any error the transaction is
@@ -249,7 +250,7 @@ func (s *Store) WithTx(ctx context.Context, fn func(*Tx) error) error {
 			_ = tx.Rollback()
 		}
 	}()
-	if err := fn(&Tx{tx: tx}); err != nil {
+	if err := fn(&Tx{tx: tx, dialect: s.dialect}); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

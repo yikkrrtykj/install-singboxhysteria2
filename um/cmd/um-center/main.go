@@ -60,7 +60,7 @@ func run() error {
 	var (
 		ingestAddr          = flag.String("ingest", envOr("UM_CENTER_INGEST_ADDR", ""), "machine-ingest listen address (required; loopback preferred)")
 		adminAddr           = flag.String("admin", envOr("UM_CENTER_ADMIN_ADDR", ""), "isolated admin listen address (required)")
-		dbPath              = flag.String("db", envOr("UM_CENTER_DB", ""), "SQLite database path (required)")
+		dbPath              = flag.String("db", envOr("UM_CENTER_DB", ""), "Center database: postgres:// DSN (production). A plain path selects the retired SQLite runtime and requires UM_CENTER_ALLOW_SQLITE_RUNTIME=1")
 		contractDir         = flag.String("contracts", envOr("UM_CENTER_CONTRACTS", ""), "explicit trusted path to docs/um/contracts/v1 (required)")
 		adminAuthFile       = flag.String("admin-auth-file", envOr("UM_CENTER_ADMIN_AUTH_FILE", ""), "protected 0600 local admin auth JSON; enables /api/v1 management API")
 		webAddr             = flag.String("web", envOr("UM_CENTER_WEB_ADDR", ""), "UM-C web listener (loopback only; Access + local session)")
@@ -83,6 +83,16 @@ func run() error {
 
 	if *dbPath == "" || *contractDir == "" {
 		return errors.New("-db and -contracts are required (or UM_CENTER_DB / UM_CENTER_CONTRACTS)")
+	}
+	// The Center's production database is PostgreSQL. A non-postgres DSN is
+	// refused unless the operator explicitly opts into the retired SQLite runtime
+	// (local recovery CLI / one-shot compatibility runs). There is no silent
+	// fallback in either direction.
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(*dbPath)), "postgres://") &&
+		!strings.HasPrefix(strings.ToLower(strings.TrimSpace(*dbPath)), "postgresql://") &&
+		!store.SQLiteRuntimeAllowed() {
+		return errors.New("-db must be a postgres:// DSN: the SQLite Center runtime is retired. " +
+			"Set UM_CENTER_ALLOW_SQLITE_RUNTIME=1 only for local migration/recovery work")
 	}
 	st, err := store.Open(*dbPath)
 	if err != nil {

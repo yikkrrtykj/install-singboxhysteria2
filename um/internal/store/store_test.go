@@ -35,9 +35,9 @@ func tempStorePath(t *testing.T) string {
 
 func openTestStore(t *testing.T, path string) *Store {
 	t.Helper()
-	s, err := Open(path)
+	s, err := OpenSQLite(path)
 	if err != nil {
-		t.Fatalf("Open(%q): %v", path, err)
+		t.Fatalf("OpenSQLite(%q): %v", path, err)
 	}
 	t.Cleanup(func() {
 		if err := s.Close(); err != nil {
@@ -738,7 +738,7 @@ func TestDedupeNonceAndReport(t *testing.T) {
 func TestRestartPersistence(t *testing.T) {
 	path := tempStorePath(t)
 	ctx := testContext()
-	s, err := Open(path)
+	s, err := OpenSQLite(path)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -757,7 +757,7 @@ func TestRestartPersistence(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	reopened, err := Open(path)
+	reopened, err := OpenSQLite(path)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}

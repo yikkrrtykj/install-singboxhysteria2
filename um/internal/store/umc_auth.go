@@ -1020,12 +1020,16 @@ func (s *Store) CleanupAuthState(ctx context.Context, now int64) (map[string]int
 		{"sessions", "umc_sessions", "absolute_expires_at < ? OR (revoked_at IS NOT NULL AND revoked_at < ?-86400)", now},
 		{"totp_counters", "umc_totp_counters", "used_at < ?", now - 180*24*60*60},
 	} {
-		q := `DELETE FROM ` + spec.table + ` WHERE rowid IN (SELECT rowid FROM ` + spec.table + ` WHERE ` + spec.where + ` LIMIT ?)`
+		q := boundedDeleteSQL(s.dialect, spec.table, spec.where)
 		var n int64
 		for {
 			var args []any
 			if spec.name == "sessions" {
-				args = []any{now, now, RetentionBatchRows}
+				if s.dialect == dialectPostgres {
+					args = []any{now, now, RetentionBatchRows}
+				} else {
+					args = []any{now, now, RetentionBatchRows}
+				}
 			} else {
 				args = []any{spec.arg, RetentionBatchRows}
 			}

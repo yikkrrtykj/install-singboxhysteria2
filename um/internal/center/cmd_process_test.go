@@ -40,6 +40,10 @@ func TestCenterCommandProcessStartStop(t *testing.T) {
 		"-db", db,
 		"-contracts", contracts,
 	)
+	// This compatibility test exercises the legacy SQLite opener through the real
+	// process. The production Center requires a postgres:// DSN; opting in here is
+	// explicit so the retirement guard stays effective everywhere else.
+	cmd.Env = append(os.Environ(), "UM_CENTER_ALLOW_SQLITE_RUNTIME=1")
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		t.Fatalf("stderr pipe: %v", err)

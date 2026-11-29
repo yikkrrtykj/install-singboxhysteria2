@@ -122,7 +122,7 @@ func b2CloseCenter(t *testing.T, tc *testCenter) {
 
 func b2FaultService(t *testing.T, dbPath string, failOnce bool) (*testCenter, *center.Server) {
 	t.Helper()
-	st, err := store.Open(dbPath)
+	st, err := store.OpenSQLite(dbPath)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

@@ -61,7 +61,7 @@ func countLedgerKind(t *testing.T, s *Store, kind string) int64 {
 func TestB4MigrationReopenKeepsManagementState(t *testing.T) {
 	path := tempStorePath(t)
 	ctx := testContext()
-	s, err := Open(path)
+	s, err := OpenSQLite(path)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestB4MigrationReopenKeepsManagementState(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	reopened, err := Open(path)
+	reopened, err := OpenSQLite(path)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}

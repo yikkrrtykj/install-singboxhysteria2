@@ -56,9 +56,22 @@ const (
 // than by assuming a single physical connection lives forever; Open verifies the
 // actual PRAGMA values and every new pooled connection is initialised by the
 // driver with the same DSN pragmas.
+type dialect int
+
+const (
+	dialectSQLite dialect = iota
+	dialectPostgres
+)
+
 type Store struct {
 	db   *sql.DB
 	path string
+	// dialect selects the storage engine. SQLite is retained only for the
+	// offline migration tool and compatibility/oracle tests; the production
+	// Center runtime always opens PostgreSQL.
+	dialect      dialect
+	pgConfig     PGConfig
+	pgDurability PGDurability
 	// retentionHook is a test-only fault injection point for bounded retention.
 	retentionHook func(string) error
 	// ingestHook is a test-only fault injection point inside the authenticated
@@ -942,7 +955,7 @@ var migrations = []migration{
 // applies the durability/isolation PRAGMAs through the driver's per-connection
 // DSN initialisation, verifies the actual PRAGMA values and migrates the schema
 // to SchemaVersion. Calling Open again on the same path is idempotent.
-func Open(path string) (*Store, error) {
+func OpenSQLite(path string) (*Store, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, &InvalidArgumentError{Field: "path", Detail: "must not be empty"}
 	}
@@ -1046,7 +1059,11 @@ func (s *Store) verifyPragmas(ctx context.Context) error {
 // has never been migrated reports version 0.
 func (s *Store) SchemaVersion(ctx context.Context) (int, error) {
 	var version int
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&version)
+	table := "schema_migrations"
+	if s.dialect == dialectPostgres {
+		table = "pg_schema_migrations"
+	}
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM `+table).Scan(&version)
 	if err != nil {
 		// Only reachable for a raw connection that bypassed Open; Open always
 		// creates the table. Report "unmigrated" rather than an opaque error.
@@ -1122,8 +1139,4 @@ func (s *Store) applyMigration(ctx context.Context, m migration) error {
 
 func isNoSuchTable(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "no such table")
-}
-
-func isUniqueViolation(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
 }

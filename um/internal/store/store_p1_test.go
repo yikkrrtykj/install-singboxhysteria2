@@ -175,7 +175,7 @@ func TestMigrationNewerThanSupportedFailsClosed(t *testing.T) {
 	if err := raw.Close(); err != nil {
 		t.Fatalf("close raw: %v", err)
 	}
-	if s, err := Open(path); err == nil {
+	if s, err := OpenSQLite(path); err == nil {
 		_ = s.Close()
 		t.Fatal("Open accepted a database with a newer schema version")
 	} else if !strings.Contains(err.Error(), "newer than supported") {
@@ -217,7 +217,7 @@ func TestLegacyV1DatabaseIsMigratedWithoutSilentLoss(t *testing.T) {
 		t.Fatalf("close raw: %v", err)
 	}
 
-	s, err := Open(path)
+	s, err := OpenSQLite(path)
 	if err != nil {
 		t.Fatalf("Open legacy v1: %v", err)
 	}
@@ -288,7 +288,7 @@ func TestConnectionReplacementKeepsPragmas(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}
-	reopened, err := Open(path)
+	reopened, err := OpenSQLite(path)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}

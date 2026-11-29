@@ -1263,19 +1263,29 @@ func (t *Tx) StoreSnapshotTx(ctx context.Context, rec SnapshotRecord) (ReportDis
 	if latestCollected.Valid && rec.CollectedAt <= latestCollected.Int64 {
 		disposition = DispositionStaleIgnored
 	}
-	res, err := t.tx.ExecContext(ctx,
-		`INSERT INTO snapshots(node_id,event_id,node_class,report_id,collected_at,received_at,body_sha256,payload_json)
-		 VALUES(?,?,?,?,?,?,?,?)`,
-		rec.NodeID, rec.EventID, rec.NodeClass, rec.ReportID, rec.CollectedAt, rec.ReceivedAt, rec.BodySHA256, rec.Payload)
+	var id int64
+	insertSQL := `INSERT INTO snapshots(node_id,event_id,node_class,report_id,collected_at,received_at,body_sha256,payload_json)
+		 VALUES(?,?,?,?,?,?,?,?)`
+	if t.dialect == dialectPostgres {
+		// PostgreSQL has no last_insert_rowid(); the identity is returned by the
+		// same statement, inside the same transaction.
+		err = t.tx.QueryRowContext(ctx, insertSQL+" RETURNING id",
+			rec.NodeID, rec.EventID, rec.NodeClass, rec.ReportID, rec.CollectedAt, rec.ReceivedAt,
+			rec.BodySHA256, rec.Payload).Scan(&id)
+	} else {
+		var res sql.Result
+		res, err = t.tx.ExecContext(ctx, insertSQL,
+			rec.NodeID, rec.EventID, rec.NodeClass, rec.ReportID, rec.CollectedAt, rec.ReceivedAt,
+			rec.BodySHA256, rec.Payload)
+		if err == nil {
+			id, err = res.LastInsertId()
+		}
+	}
 	if err != nil {
 		if isUniqueViolation(err) {
 			return DispositionDuplicate, nil
 		}
 		return "", fmt.Errorf("store: insert snapshot: %w", err)
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return "", err
 	}
 	// Record the latest authenticated snapshot agent.version evidence. This is
 	// capability metadata only (never authorization on its own): the center uses

@@ -1,0 +1,715 @@
+//go:build linux || windows || darwin
+
+package store
+
+// PostgreSQL Center runtime (UM-E E0).
+//
+// The Center is moving from SQLite to PostgreSQL as its single production
+// database. The frozen wire protocol, signed payloads, dedupe/high-water logic,
+// durable-ACK ordering and every security invariant are unchanged: only the
+// storage engine underneath them changes.
+//
+// Design notes (see docs/um/um-127/11-postgresql-architecture-adr.md):
+//
+//   - The driver is pgx/v5 through its database/sql adapter. The pool is an
+//     explicitly bounded database/sql pool (MaxOpen/MaxIdle/ConnMaxLifetime +
+//     acquire/statement/lock/transaction timeouts). Using database/sql keeps
+//     the transaction logic byte-identical to the audited SQLite implementation
+//     instead of rewriting ~1.2k call sites onto pgx native APIs; pgxpool is not
+//     used because the store's transaction surface is database/sql-based. This
+//     deviation is recorded in the ADR and in the acceptance matrix.
+//   - SQLite-flavoured SQL is translated at the driver boundary by a connector
+//     wrapper, so no call site can accidentally bypass translation:
+//     positional `?` -> `$n`, `INSERT OR IGNORE` -> `ON CONFLICT DO NOTHING`,
+//     `json_extract(x,'$.k')` -> `(x::jsonb->>'k')`.
+//     Everything else that is genuinely SQLite-only (rowid paging, LastInsertId,
+//     typeof() CHECKs) is rewritten explicitly in the few call sites that used it.
+//   - Durability is verified, not assumed: fsync, synchronous_commit,
+//     full_page_writes and WAL are checked fail-closed at startup.
+//   - The SQLite Open() path is retained only for the offline migration tool and
+//     the oracle/compatibility tests; the normal Center runtime never opens it.
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"embed"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+)
+
+// PostgresSchemaVersion is the highest PostgreSQL schema migration applied by
+// this build. It is an independent namespace from the SQLite v17 version.
+//
+// 1 = tables/indexes/view generated from SQLite v17, plus the UM-D monitoring
+// reads. PostgreSQL never replays SQLite migrations: it materialises the target
+// schema directly and records the correspondence in
+// docs/um/um-127/14-postgresql-migration-and-acceptance-matrix.md.
+const PostgresSchemaVersion = 1
+
+//go:embed schema_postgres.sql
+var postgresSchemaFS embed.FS
+
+// PGConfig bounds one Center database pool.
+type PGConfig struct {
+	// DSN is the operator-supplied connection string. Credentials must come from
+	// the environment or a protected file, never from a command line or the repo.
+	DSN string
+	// MaxConns bounds concurrent database work. Ingest, management, auth,
+	// monitoring and maintenance share it, so it is deliberately small.
+	MaxConns int
+	// MinIdle keeps a few warm connections for ingest latency.
+	MinIdle int
+	// ConnMaxLifetime recycles connections (credential rotation, failover).
+	ConnMaxLifetime time.Duration
+	// AcquireTimeout bounds waiting for a pooled connection.
+	AcquireTimeout time.Duration
+	// StatementTimeout bounds any single statement.
+	StatementTimeout time.Duration
+	// LockTimeout bounds row lock waits.
+	LockTimeout time.Duration
+	// TransactionTimeout bounds an idle-in-transaction session.
+	TransactionTimeout time.Duration
+	// ApplicationName is recorded in pg_stat_activity for operator forensics.
+	ApplicationName string
+}
+
+// normalized fills defaults without ever making the pool unbounded.
+func (c PGConfig) normalized() PGConfig {
+	if c.MaxConns <= 0 {
+		c.MaxConns = 12
+	}
+	if c.MinIdle < 0 {
+		c.MinIdle = 0
+	}
+	if c.MinIdle > c.MaxConns {
+		c.MinIdle = c.MaxConns
+	}
+	if c.ConnMaxLifetime <= 0 {
+		c.ConnMaxLifetime = 30 * time.Minute
+	}
+	if c.AcquireTimeout <= 0 {
+		c.AcquireTimeout = 5 * time.Second
+	}
+	if c.StatementTimeout <= 0 {
+		c.StatementTimeout = 20 * time.Second
+	}
+	if c.LockTimeout <= 0 {
+		c.LockTimeout = 5 * time.Second
+	}
+	if c.TransactionTimeout <= 0 {
+		c.TransactionTimeout = 60 * time.Second
+	}
+	if c.ApplicationName == "" {
+		c.ApplicationName = "um-center"
+	}
+	return c
+}
+
+// PGDurability is the verified server durability/xid configuration reported by
+// self-monitoring. It is evidence, never an assumption.
+type PGDurability struct {
+	ServerVersionNum  int
+	ServerVersion     string
+	Fsync             string
+	SynchronousCommit string
+	FullPageWrites    string
+	WalLevel          string
+	MaxConnections    int
+	DatabaseSize      int64
+}
+
+// OpenPostgres opens the Center database on PostgreSQL, verifies durability and
+// applies the PostgreSQL schema. It is the only entry point the production
+// Center service uses; a failure is fail-closed (the service must not start).
+func OpenPostgres(ctx context.Context, cfg PGConfig) (*Store, error) {
+	cfg = cfg.normalized()
+	if strings.TrimSpace(cfg.DSN) == "" {
+		return nil, errors.New("store: postgres dsn must not be empty")
+	}
+	connConfig, err := pgx.ParseConfig(cfg.DSN)
+	if err != nil {
+		return nil, fmt.Errorf("store: parse postgres dsn: %w", err)
+	}
+	connConfig.RuntimeParams["application_name"] = cfg.ApplicationName
+	connConfig.RuntimeParams["statement_timeout"] = strconv.FormatInt(cfg.StatementTimeout.Milliseconds(), 10)
+	connConfig.RuntimeParams["lock_timeout"] = strconv.FormatInt(cfg.LockTimeout.Milliseconds(), 10)
+	connConfig.RuntimeParams["idle_in_transaction_session_timeout"] = strconv.FormatInt(cfg.TransactionTimeout.Milliseconds(), 10)
+	connConfig.RuntimeParams["timezone"] = "UTC"
+	connConfig.RuntimeParams["default_transaction_isolation"] = "read committed"
+
+	connector := rewriteConnector{base: stdlib.GetConnector(*connConfig)}
+	db := sql.OpenDB(connector)
+	db.SetMaxOpenConns(cfg.MaxConns)
+	db.SetMaxIdleConns(cfg.MaxConns)
+	db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
+	db.SetConnMaxIdleTime(cfg.ConnMaxLifetime / 2)
+
+	store := &Store{
+		db: db, path: "", dialect: dialectPostgres, pgConfig: cfg,
+	}
+	// Bound the whole startup (connect + durability check + schema) so a broken
+	// database cannot hang the service indefinitely.
+	startCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	// database/sql opens lazily; force one connection so a bad DSN or bad
+	// credentials fail here rather than on the first ingest.
+	pingCtx, cancelPing := context.WithTimeout(startCtx, cfg.AcquireTimeout)
+	defer cancelPing()
+	if err := db.PingContext(pingCtx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("store: connect postgres: %w", err)
+	}
+	durability, err := store.verifyPostgresDurability(startCtx)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	store.pgDurability = durability
+	if err := store.applyPostgresMigrations(startCtx); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return store, nil
+}
+
+// verifyPostgresDurability fails closed unless the server really is durable:
+// an unsafe cluster (fsync off, synchronous_commit off, full_page_writes off)
+// would silently break the "ACK only after a durable commit" contract.
+func (s *Store) verifyPostgresDurability(ctx context.Context) (PGDurability, error) {
+	var d PGDurability
+	rows := []struct {
+		dst    *string
+		query  string
+		field  string
+		accept func(string) bool
+	}{
+		{&d.ServerVersion, "SHOW server_version", "server_version", func(string) bool { return true }},
+		{&d.Fsync, "SHOW fsync", "fsync", func(v string) bool { return isOn(v) }},
+		{&d.SynchronousCommit, "SHOW synchronous_commit", "synchronous_commit", func(v string) bool {
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "on", "remote_apply", "remote_write", "local":
+				return true
+			}
+			return false
+		}},
+		{&d.FullPageWrites, "SHOW full_page_writes", "full_page_writes", func(v string) bool { return isOn(v) }},
+		{&d.WalLevel, "SHOW wal_level", "wal_level", func(v string) bool {
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "minimal", "replica", "logical":
+				return true
+			}
+			return false
+		}},
+	}
+	for _, row := range rows {
+		if err := s.db.QueryRowContext(ctx, row.query).Scan(row.dst); err != nil {
+			return d, fmt.Errorf("store: verify postgres %s: %w", row.field, err)
+		}
+		if !row.accept(*row.dst) {
+			return d, fmt.Errorf("store: postgres %s=%q violates the durability contract (fsync/synchronous_commit/full_page_writes must stay enabled)", row.field, *row.dst)
+		}
+	}
+	var versionNum string
+	if err := s.db.QueryRowContext(ctx, "SHOW server_version_num").Scan(&versionNum); err != nil {
+		return d, fmt.Errorf("store: verify postgres server_version_num: %w", err)
+	}
+	d.ServerVersionNum, _ = strconv.Atoi(strings.TrimSpace(versionNum))
+	var maxConns string
+	if err := s.db.QueryRowContext(ctx, "SHOW max_connections").Scan(&maxConns); err == nil {
+		d.MaxConnections, _ = strconv.Atoi(strings.TrimSpace(maxConns))
+	}
+	if d.ServerVersionNum/10000 < 17 {
+		return d, fmt.Errorf("store: postgres server %s is older than the supported major 17", d.ServerVersion)
+	}
+	return d, nil
+}
+
+func isOn(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "on", "true", "yes", "1":
+		return true
+	}
+	return false
+}
+
+// applyPostgresMigrations creates the PostgreSQL bookkeeping table and applies
+// every embedded schema version newer than the recorded one. Each version runs
+// in its own transaction; a failure rolls back and leaves the database at the
+// previous version (no partially applied schema).
+func (s *Store) applyPostgresMigrations(ctx context.Context) error {
+	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS pg_schema_migrations (
+		version     BIGINT PRIMARY KEY,
+		applied_at  BIGINT NOT NULL,
+		description TEXT NOT NULL
+	)`); err != nil {
+		return fmt.Errorf("store: create pg_schema_migrations: %w", err)
+	}
+	var current int
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM pg_schema_migrations`).Scan(&current)
+	if err != nil {
+		return fmt.Errorf("store: read postgres schema version: %w", err)
+	}
+	if current > PostgresSchemaVersion {
+		return fmt.Errorf("store: postgres schema version %d is newer than supported version %d", current, PostgresSchemaVersion)
+	}
+	for version := current + 1; version <= PostgresSchemaVersion; version++ {
+		statements, err := postgresMigrationStatements(version)
+		if err != nil {
+			return err
+		}
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return fmt.Errorf("store: begin postgres migration %d: %w", version, err)
+		}
+		for _, statement := range statements {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				_ = tx.Rollback()
+				return fmt.Errorf("store: postgres migration %d failed: %w", version, err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO pg_schema_migrations(version, applied_at, description) VALUES($1, $2, $3)`,
+			version, time.Now().Unix(), postgresMigrationDescription(version)); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("store: record postgres migration %d: %w", version, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("store: commit postgres migration %d: %w", version, err)
+		}
+	}
+	return nil
+}
+
+func postgresMigrationDescription(version int) string {
+	if version == 1 {
+		return "center schema generated from SQLite v17"
+	}
+	return fmt.Sprintf("postgres migration %d", version)
+}
+
+// postgresMigrationStatements returns the statements for one schema version.
+// Version 1 is the embedded full schema; later versions are separate files so a
+// diff is always reviewable as a real migration.
+func postgresMigrationStatements(version int) ([]string, error) {
+	if version != 1 {
+		return nil, fmt.Errorf("store: unknown postgres migration version %d", version)
+	}
+	raw, err := postgresSchemaFS.ReadFile("schema_postgres.sql")
+	if err != nil {
+		return nil, fmt.Errorf("store: read embedded postgres schema: %w", err)
+	}
+	statements := splitSQLStatements(string(raw))
+	if len(statements) == 0 {
+		return nil, errors.New("store: embedded postgres schema is empty")
+	}
+	return statements, nil
+}
+
+// splitSQLStatements splits a SQL script into executable statements, honouring
+// single-quoted literals, dollar-quoted function bodies ($$ ... $$), line
+// comments and block comments. Embedding this in the store (instead of a string
+// split) keeps dollar-quoted PL/pgSQL bodies intact.
+func splitSQLStatements(script string) []string {
+	var out []string
+	var current strings.Builder
+	i := 0
+	for i < len(script) {
+		c := script[i]
+		switch {
+		case c == '-' && i+1 < len(script) && script[i+1] == '-':
+			for i < len(script) && script[i] != '\n' {
+				i++
+			}
+		case c == '/' && i+1 < len(script) && script[i+1] == '*':
+			i += 2
+			for i+1 < len(script) && !(script[i] == '*' && script[i+1] == '/') {
+				i++
+			}
+			i += 2
+		case c == '\'':
+			// Single-quoted literal; '' is an escaped quote.
+			current.WriteByte(c)
+			i++
+			for i < len(script) {
+				current.WriteByte(script[i])
+				if script[i] == '\'' {
+					if i+1 < len(script) && script[i+1] == '\'' {
+						current.WriteByte(script[i+1])
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+		case c == '$':
+			// Dollar-quoted body: $$ ... $$ or $tag$ ... $tag$.
+			tag, next, ok := dollarTag(script, i)
+			if !ok {
+				current.WriteByte(c)
+				i++
+				continue
+			}
+			end := strings.Index(script[next:], tag)
+			if end < 0 {
+				current.WriteString(script[i:])
+				i = len(script)
+				continue
+			}
+			stop := next + end + len(tag)
+			current.WriteString(script[i:stop])
+			i = stop
+		case c == ';':
+			statement := strings.TrimSpace(current.String())
+			if statement != "" {
+				out = append(out, statement)
+			}
+			current.Reset()
+			i++
+		default:
+			current.WriteByte(c)
+			i++
+		}
+	}
+	if statement := strings.TrimSpace(current.String()); statement != "" {
+		out = append(out, statement)
+	}
+	return out
+}
+
+func dollarTag(script string, start int) (string, int, bool) {
+	j := start + 1
+	for j < len(script) {
+		c := script[j]
+		if c == '$' {
+			return script[start : j+1], j + 1, true
+		}
+		if !(c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+			return "", 0, false
+		}
+		j++
+	}
+	return "", 0, false
+}
+
+// ---------------------------------------------------------------------------
+// Driver-boundary SQL translation
+// ---------------------------------------------------------------------------
+
+// rewriteConnector installs the translator in front of the pgx stdlib connector
+// so every statement (prepared or directly executed) is translated exactly once.
+type rewriteConnector struct {
+	base driver.Connector
+}
+
+func (c rewriteConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.base.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &rewriteConn{Conn: conn}, nil
+}
+
+func (c rewriteConnector) Driver() driver.Driver { return rewriteDriver{base: c.base.Driver()} }
+
+type rewriteDriver struct{ base driver.Driver }
+
+func (d rewriteDriver) Open(name string) (driver.Conn, error) {
+	conn, err := d.base.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &rewriteConn{Conn: conn}, nil
+}
+
+type rewriteConn struct {
+	driver.Conn
+}
+
+func (c *rewriteConn) Prepare(query string) (driver.Stmt, error) {
+	stmt, err := c.Conn.Prepare(rewriteSQL(query))
+	if err != nil {
+		return nil, err
+	}
+	return stmt, nil
+}
+
+func (c *rewriteConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
+	if pc, ok := c.Conn.(driver.ConnPrepareContext); ok {
+		return pc.PrepareContext(ctx, rewriteSQL(query))
+	}
+	return c.Prepare(query)
+}
+
+func (c *rewriteConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if ec, ok := c.Conn.(driver.ExecerContext); ok {
+		return ec.ExecContext(ctx, rewriteSQL(query), args)
+	}
+	stmt, err := c.PrepareContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer stmt.Close()
+	values, err := namedValueToValue(args)
+	if err != nil {
+		return nil, err
+	}
+	return stmt.Exec(values) //nolint:staticcheck // fallback for drivers without ExecerContext
+}
+
+func (c *rewriteConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if qc, ok := c.Conn.(driver.QueryerContext); ok {
+		return qc.QueryContext(ctx, rewriteSQL(query), args)
+	}
+	stmt, err := c.PrepareContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer stmt.Close()
+	values, err := namedValueToValue(args)
+	if err != nil {
+		return nil, err
+	}
+	return stmt.Query(values) //nolint:staticcheck // fallback for drivers without QueryerContext
+}
+
+// namedValueToValue mirrors database/sql's own conversion for the
+// prepare+exec fallback path (drivers that do not implement the context
+// exec/query interfaces).
+func namedValueToValue(named []driver.NamedValue) ([]driver.Value, error) {
+	values := make([]driver.Value, len(named))
+	for i, param := range named {
+		if param.Name != "" {
+			return nil, fmt.Errorf("store: postgres driver does not accept named parameter %q", param.Name)
+		}
+		values[i] = param.Value
+	}
+	return values, nil
+}
+
+// jsonExtractRe matches SQLite json_extract(<expr>, '$.<key>') with a simple
+// key path. Only this shape is used by the Center; anything else is left alone
+// so a future complex path fails loudly instead of being silently mangled.
+var jsonExtractRe = regexp.MustCompile(`json_extract\(\s*([A-Za-z0-9_.]+)\s*,\s*'\$\.([A-Za-z0-9_]+)'\s*\)`)
+
+// rewriteSQL translates the SQLite dialect used by the frozen query set into
+// PostgreSQL. It is deliberately conservative: only the constructs that the
+// store actually emits are translated, and everything else is passed through
+// (where it either is valid PostgreSQL or fails loudly at the server).
+func rewriteSQL(query string) string {
+	out := query
+	if strings.Contains(out, "json_extract(") {
+		out = jsonExtractRe.ReplaceAllString(out, "($1::jsonb->>'$2')")
+	}
+	if strings.Contains(out, "INSERT OR IGNORE INTO") {
+		out = strings.ReplaceAll(out, "INSERT OR IGNORE INTO", "INSERT INTO")
+		out = appendConflictClause(out, "ON CONFLICT DO NOTHING")
+	}
+	if strings.Contains(out, "INSERT OR REPLACE INTO") {
+		// The only INSERT OR REPLACE site is the purge tombstone (PK event_id);
+		// it is rewritten explicitly rather than guessed here.
+		out = strings.ReplaceAll(out, "INSERT OR REPLACE INTO", "INSERT INTO")
+	}
+	return rewritePlaceholders(out)
+}
+
+// appendConflictClause adds a trailing ON CONFLICT clause before a final
+// RETURNING clause if one is present.
+func appendConflictClause(query, clause string) string {
+	trimmed := strings.TrimRight(query, " \n\t")
+	if idx := strings.LastIndex(trimmed, "RETURNING"); idx >= 0 {
+		return trimmed[:idx] + clause + " " + trimmed[idx:]
+	}
+	return trimmed + " " + clause
+}
+
+// rewritePlaceholders converts positional `?` parameters to PostgreSQL `$n`,
+// skipping single-quoted literals, dollar-quoted bodies, line comments and block
+// comments (where a `?` is data, not a parameter).
+func rewritePlaceholders(query string) string {
+	if !strings.Contains(query, "?") {
+		return query
+	}
+	var out strings.Builder
+	out.Grow(len(query) + 8)
+	n := 0
+	i := 0
+	for i < len(query) {
+		c := query[i]
+		switch {
+		case c == '-' && i+1 < len(query) && query[i+1] == '-':
+			end := strings.IndexByte(query[i:], '\n')
+			if end < 0 {
+				out.WriteString(query[i:])
+				i = len(query)
+				continue
+			}
+			out.WriteString(query[i : i+end+1])
+			i += end + 1
+		case c == '/' && i+1 < len(query) && query[i+1] == '*':
+			end := strings.Index(query[i+2:], "*/")
+			if end < 0 {
+				out.WriteString(query[i:])
+				i = len(query)
+				continue
+			}
+			out.WriteString(query[i : i+2+end+2])
+			i += 2 + end + 2
+		case c == '\'':
+			start := i
+			i++
+			for i < len(query) {
+				if query[i] == '\'' {
+					if i+1 < len(query) && query[i+1] == '\'' {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			out.WriteString(query[start:i])
+		case c == '$':
+			tag, next, ok := dollarTag(query, i)
+			if !ok {
+				out.WriteByte(c)
+				i++
+				continue
+			}
+			end := strings.Index(query[next:], tag)
+			if end < 0 {
+				out.WriteString(query[i:])
+				i = len(query)
+				continue
+			}
+			stop := next + end + len(tag)
+			out.WriteString(query[i:stop])
+			i = stop
+		case c == '?':
+			n++
+			out.WriteString("$")
+			out.WriteString(strconv.Itoa(n))
+			i++
+		default:
+			out.WriteByte(c)
+			i++
+		}
+	}
+	return out.String()
+}
+
+// DBForTest exposes the underlying handle to in-tree tests that must assert on
+// raw PostgreSQL state (row counts, constraint enforcement). It is deliberately
+// named so it cannot be mistaken for a production dependency-injection point.
+func (s *Store) DBForTest() *sql.DB { return s.db }
+
+// ---------------------------------------------------------------------------
+// PostgreSQL maintenance helpers
+// ---------------------------------------------------------------------------
+
+// PGHealthSnapshot is the bounded, cheap self-monitoring projection surfaced on
+// the System page. Every query is O(1) or catalog-bounded; it never scans data.
+type PGHealthSnapshot struct {
+	ServerVersion   string
+	DatabaseSize    int64
+	ActiveConns     int
+	IdleInTxn       int
+	WaitingLocks    int
+	DeadlocksTotal  int64
+	LongestQueryMS  int64
+	DeadTuples      int64
+	AutovacuumCount int
+	SchemaVersion   int
+	PoolMax         int
+	PoolOpen        int
+	PoolInUse       int
+	PoolWaitCount   int64
+}
+
+// PGHealth collects the bounded PostgreSQL health projection.
+func (s *Store) PGHealth(ctx context.Context) (PGHealthSnapshot, error) {
+	if s.dialect != dialectPostgres {
+		return PGHealthSnapshot{}, errors.New("store: PGHealth requires the postgres runtime")
+	}
+	var h PGHealthSnapshot
+	h.ServerVersion = s.pgDurability.ServerVersion
+	h.PoolMax = s.pgConfig.MaxConns
+	stats := s.db.Stats()
+	h.PoolOpen = stats.OpenConnections
+	h.PoolInUse = stats.InUse
+	h.PoolWaitCount = stats.WaitCount
+	if err := s.db.QueryRowContext(ctx, `SELECT pg_database_size(current_database())`).Scan(&h.DatabaseSize); err != nil {
+		return h, fmt.Errorf("store: pg database size: %w", err)
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND state = 'active'`).Scan(&h.ActiveConns); err != nil {
+		return h, fmt.Errorf("store: pg active connections: %w", err)
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND state LIKE 'idle in transaction%'`).Scan(&h.IdleInTxn); err != nil {
+		return h, fmt.Errorf("store: pg idle-in-transaction: %w", err)
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM pg_locks WHERE NOT granted`).Scan(&h.WaitingLocks); err != nil {
+		return h, fmt.Errorf("store: pg waiting locks: %w", err)
+	}
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COALESCE(deadlocks, 0) FROM pg_stat_database WHERE datname = current_database()`).Scan(&h.DeadlocksTotal); err != nil {
+		return h, fmt.Errorf("store: pg deadlocks: %w", err)
+	}
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COALESCE(EXTRACT(EPOCH FROM (now() - query_start)) * 1000, 0)::bigint
+		 FROM pg_stat_activity
+		 WHERE datname = current_database() AND state = 'active' AND query_start IS NOT NULL
+		 ORDER BY query_start ASC LIMIT 1`).Scan(&h.LongestQueryMS); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return h, fmt.Errorf("store: pg longest query: %w", err)
+	}
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(n_dead_tup), 0) FROM pg_stat_user_tables`).Scan(&h.DeadTuples); err != nil {
+		return h, fmt.Errorf("store: pg dead tuples: %w", err)
+	}
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND query ILIKE 'autovacuum:%'`).Scan(&h.AutovacuumCount); err != nil {
+		return h, fmt.Errorf("store: pg autovacuum count: %w", err)
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM pg_schema_migrations`).Scan(&h.SchemaVersion); err != nil {
+		return h, fmt.Errorf("store: pg schema version: %w", err)
+	}
+	return h, nil
+}
+
+// TableSizes returns the physical heap+index size per Center table for capacity
+// evidence. It is a catalog read, not a data scan.
+func (s *Store) TableSizes(ctx context.Context) (map[string]int64, error) {
+	if s.dialect != dialectPostgres {
+		return nil, errors.New("store: TableSizes requires the postgres runtime")
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT relname, pg_total_relation_size(relid)
+		FROM pg_catalog.pg_statio_user_tables
+		ORDER BY relname`)
+	if err != nil {
+		return nil, fmt.Errorf("store: pg table sizes: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var name string
+		var size int64
+		if err := rows.Scan(&name, &size); err != nil {
+			return nil, fmt.Errorf("store: scan table size: %w", err)
+		}
+		out[name] = size
+	}
+	return out, rows.Err()
+}
+
+var _ = sync.Mutex{}

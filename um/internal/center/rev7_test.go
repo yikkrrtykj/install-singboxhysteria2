@@ -24,7 +24,7 @@ func startRev7TestCenter(t *testing.T) (*testCenter, string) {
 func startRev7TestCenterWithAudit(t *testing.T, auditVersion string) (*testCenter, string) {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "private", "center.db")
-	st, err := store.Open(dbPath)
+	st, err := store.OpenSQLite(dbPath)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

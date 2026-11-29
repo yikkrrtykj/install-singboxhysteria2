@@ -426,7 +426,7 @@ func TestUMCAuthTOTPHighWaterSurvivesCounterCleanupAndRestart(t *testing.T) {
 		t.Fatalf("newer counter after cleanup: %v", err)
 	}
 	_ = s.Close()
-	reopened, err := Open(path)
+	reopened, err := OpenSQLite(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -601,7 +601,7 @@ func TestUMCAuthV12DatabaseUpgradesToEpochSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = raw.Close()
-	s, err := Open(path)
+	s, err := OpenSQLite(path)
 	if err != nil {
 		t.Fatalf("v12 upgrade: %v", err)
 	}

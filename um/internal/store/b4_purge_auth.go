@@ -119,8 +119,7 @@ func (s *Store) IssuePurgeConfirmation(ctx context.Context, eventID, actor, expe
 	// Bounded best-effort cleanup of already-expired receipts. The table is
 	// intentionally small; every row is single-use authorization metadata.
 	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM purge_confirmations WHERE rowid IN (
-		   SELECT rowid FROM purge_confirmations WHERE expires_at < ? ORDER BY rowid LIMIT ?)`,
+		boundedDeleteSQL(s.dialect, "purge_confirmations", "expires_at < ?"),
 		now, RetentionBatchRows); err != nil {
 		return PurgeConfirmation{}, fmt.Errorf("store: prune purge confirmations: %w", err)
 	}

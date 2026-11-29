@@ -335,7 +335,7 @@ func runRECProtocol(t *testing.T, c recCase) {
 
 func newCenter(t *testing.T, setup recSetup) *store.Store {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "private", "center.db"))
+	st, err := store.OpenSQLite(filepath.Join(t.TempDir(), "private", "center.db"))
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -388,7 +388,7 @@ func runREC14(t *testing.T, c recCase) {
 	if err := st.Close(); err != nil {
 		t.Fatalf("close center: %v", err)
 	}
-	st, err := store.Open(path)
+	st, err := store.OpenSQLite(path)
 	if err != nil {
 		t.Fatalf("reopen center: %v", err)
 	}
@@ -437,7 +437,7 @@ func runREC28(t *testing.T, c recCase) {
 	if err := st.Close(); err != nil {
 		t.Fatalf("close center: %v", err)
 	}
-	st, err := store.Open(path)
+	st, err := store.OpenSQLite(path)
 	if err != nil {
 		t.Fatalf("reopen center: %v", err)
 	}
@@ -512,7 +512,7 @@ func runREC28(t *testing.T, c recCase) {
 	if err := st.Close(); err != nil {
 		t.Fatalf("close center: %v", err)
 	}
-	st, err = store.Open(path)
+	st, err = store.OpenSQLite(path)
 	if err != nil {
 		t.Fatalf("final reopen: %v", err)
 	}

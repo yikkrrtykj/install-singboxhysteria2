@@ -53,7 +53,7 @@ func startB4Center(t *testing.T) *b4Center {
 	t.Helper()
 	dir := t.TempDir()
 	db := filepath.Join(dir, "private", "center.db")
-	st, err := store.Open(db)
+	st, err := store.OpenSQLite(db)
 	if err != nil {
 		t.Fatal(err)
 	}
