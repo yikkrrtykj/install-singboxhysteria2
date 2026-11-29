@@ -23,6 +23,20 @@ type labMonitoringFixtures struct {
 	WindowsBound       string `json:"windows_bound"`
 	WindowsMismatch    string `json:"windows_mismatch"`
 	WindowsUnavailable string `json:"windows_unavailable"`
+	// Protocol traffic fixture metadata (rev-7 observations).
+	RealityInbound    string `json:"reality_inbound"`
+	HysteriaInbound   string `json:"hysteria_inbound"`
+	RealityRateBps    int64  `json:"reality_rate_bps"`
+	HysteriaRateBps   int64  `json:"hysteria_rate_bps"`
+	TrafficEpochOne   string `json:"traffic_epoch_one"`
+	TrafficEpochTwo   string `json:"traffic_epoch_two"`
+	TrafficObservedAt int64  `json:"traffic_observed_at"`
+	// Historical observation/mapping fixture (T1-T4 browser regression).
+	HistoryWindows string `json:"history_windows"`
+	HistoryLinux   string `json:"history_linux"`
+	HistoryT1      int64  `json:"history_t1"`
+	HistoryT2      int64  `json:"history_t2"`
+	HistoryT3      int64  `json:"history_t3"`
 }
 
 func seedMonitoringFixtures(ctx context.Context, st *store.Store, now int64, eventID string) (*labMonitoringFixtures, error) {
@@ -137,9 +151,9 @@ func seedMonitoringFixtures(ctx context.Context, st *store.Store, now int64, eve
 		return nil, fmt.Errorf("store stale snapshot: %w", err)
 	}
 
-	windowsPayload := func(reportID string, selection, active map[string]any) ([]byte, error) {
+	windowsPayload := func(reportID string, collectedAt int64, selection, active map[string]any) ([]byte, error) {
 		return json.Marshal(map[string]any{
-			"v": 1, "type": "snapshot", "report_id": reportID, "collected_at": now - 10,
+			"v": 1, "type": "snapshot", "report_id": reportID, "collected_at": collectedAt,
 			"agent": map[string]any{"version": "1.1.0", "uptime_s": 7200},
 			"host":  map[string]any{"os": "windows", "kernel": "10.0.26100", "arch": "amd64"},
 			"availability": map[string]string{"system": "ok", "services": "unavailable", "protocols": "unavailable",
@@ -160,7 +174,7 @@ func seedMonitoringFixtures(ctx context.Context, st *store.Store, now int64, eve
 		"route": "a_reality", "reason_code": nil}
 	activeOK := map[string]any{"availability": "ok", "sampled_at": now - 10, "total": 3,
 		"by_route": map[string]any{"a_reality": 3, "a_hy2": 0, "b_reality": 0, "b_hy2": 0, "direct": 0, "unknown": 0}}
-	boundPayload, err := windowsPayload("e2e10004-2222-4222-8222-e2e000000014", selectionOK, activeOK)
+	boundPayload, err := windowsPayload("e2e10004-2222-4222-8222-e2e000000014", now-10, selectionOK, activeOK)
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +187,7 @@ func seedMonitoringFixtures(ctx context.Context, st *store.Store, now int64, eve
 		"route": "b_hy2", "reason_code": nil}
 	activeMismatch := map[string]any{"availability": "ok", "sampled_at": now - 10, "total": 2,
 		"by_route": map[string]any{"a_reality": 2, "a_hy2": 0, "b_reality": 0, "b_hy2": 0, "direct": 0, "unknown": 0}}
-	mismatchPayload, err := windowsPayload("e2e10005-2222-4222-8222-e2e000000015", selectionMismatch, activeMismatch)
+	mismatchPayload, err := windowsPayload("e2e10005-2222-4222-8222-e2e000000015", now-10, selectionMismatch, activeMismatch)
 	if err != nil {
 		return nil, err
 	}
@@ -275,20 +289,176 @@ func seedMonitoringFixtures(ctx context.Context, st *store.Store, now int64, eve
 	active := int64(2)
 	if err := st.SeedTrafficObservationForTest(ctx, store.SnapshotRecord{
 		NodeID: fixtures.LinuxOnline, EventID: eventID, ReportID: "e2e40000-1111-4111-8111-e2e000000031",
-		CollectedAt: now - 5, ReceivedAt: now - 4, BodySHA256: "sha-e2e-traffic", Payload: []byte("{}"),
+		CollectedAt: now - 240, ReceivedAt: now - 239, BodySHA256: "sha-e2e-traffic", Payload: linuxOK,
 		TrafficObservation: &store.TrafficObservationRecord{
 			Source: "monitor_readonly_export", SourceEpoch: strings.Repeat("ab", 16), Sequence: 5,
-			ObservedAt: now - 6, CollectedAt: now - 5, ReceivedAt: now - 4, Availability: "ok",
+			ObservedAt: now - 241, CollectedAt: now - 240, ReceivedAt: now - 239, Availability: "ok",
 			Freshness: "fresh", ActiveConnections: &active, RateWindowSeconds: &window,
 			CounterScope: "observation_epoch", Exactness: "lower_bound", BytesEstimate: 512,
 			Inbounds: []store.TrafficInboundRecord{{
-				InboundTag: "vless-in", Kind: "reality", ObservedAt: now - 6, Availability: "ok",
+				InboundTag: "vless-in", Kind: "reality", ObservedAt: now - 241, Availability: "ok",
 				Quality: "lower_bound", UplinkObservedLowerBoundBytes: &uplink,
 				DownlinkObservedLowerBoundBytes: &downlink, UplinkObservedRateBps: &rate, ActiveConnections: 2,
 			}},
 		},
 	}); err != nil {
 		return nil, fmt.Errorf("seed traffic: %w", err)
+	}
+
+	// ---- Protocol traffic fixtures (Reality + Hysteria2, epochs + stale) ----
+	fixtures.RealityInbound = "vless-in"
+	fixtures.HysteriaInbound = "hy2-in"
+	fixtures.RealityRateBps = 2048
+	fixtures.HysteriaRateBps = 4096
+	fixtures.TrafficEpochOne = strings.Repeat("ab", 16)
+	fixtures.TrafficEpochTwo = strings.Repeat("cd", 16)
+	fixtures.TrafficObservedAt = now - 30
+	seedTraffic := func(nodeID, reportID, tag, kind, epoch string, observedAt, sequence, upRate, downRate int64) error {
+		uplink := int64(10000 + observedAt%1000)
+		downlink := int64(20000 + observedAt%1000)
+		rate := float64(upRate)
+		downRateValue := float64(downRate)
+		windowSeconds := 60.0
+		active := int64(3)
+		return st.SeedTrafficObservationForTest(ctx, store.SnapshotRecord{
+			NodeID: nodeID, EventID: eventID, ReportID: reportID, CollectedAt: observedAt + 1,
+			ReceivedAt: observedAt + 2, BodySHA256: "sha-" + reportID, Payload: linuxOK,
+			TrafficObservation: &store.TrafficObservationRecord{
+				Source: "monitor_readonly_export", SourceEpoch: epoch, Sequence: sequence,
+				ObservedAt: observedAt, CollectedAt: observedAt + 1, ReceivedAt: observedAt + 2,
+				Availability: "ok", Freshness: "fresh", ActiveConnections: &active,
+				RateWindowSeconds: &windowSeconds, CounterScope: "observation_epoch",
+				Exactness: "lower_bound", BytesEstimate: 512,
+				Inbounds: []store.TrafficInboundRecord{{
+					InboundTag: tag, Kind: kind, ObservedAt: observedAt, Availability: "ok",
+					Quality: "lower_bound", UplinkObservedLowerBoundBytes: &uplink,
+					DownlinkObservedLowerBoundBytes: &downlink,
+					UplinkObservedRateBps:           &rate, DownlinkObservedRateBps: &downRateValue,
+					ActiveConnections: 3,
+				}},
+			},
+		})
+	}
+	// Reality: two rows in the first epoch, then a third row in a new epoch so the
+	// chart must break the line and the UI must show an epoch marker.
+	for index, observedAt := range []int64{now - 180, now - 120} {
+		if err := seedTraffic(fixtures.LinuxOnline, fmt.Sprintf("e2e40001-1111-4111-8111-e2e%011d", index+1),
+			fixtures.RealityInbound, "reality", fixtures.TrafficEpochOne, observedAt, int64(index+10),
+			1024+int64(index)*1024, 2048+int64(index)*2048); err != nil {
+			return nil, fmt.Errorf("seed reality traffic: %w", err)
+		}
+	}
+	if err := seedTraffic(fixtures.LinuxOnline, "e2e40001-1111-4111-8111-e2e000000003",
+		fixtures.RealityInbound, "reality", fixtures.TrafficEpochTwo, now-60, 20, fixtures.RealityRateBps, 8192); err != nil {
+		return nil, fmt.Errorf("seed reality epoch traffic: %w", err)
+	}
+	// Hysteria2 on a second node with its own inbound tag.
+	if err := seedTraffic(fixtures.LinuxStale, "e2e40002-1111-4111-8111-e2e000000001",
+		fixtures.HysteriaInbound, "hysteria2", fixtures.TrafficEpochOne, now-45, 1, fixtures.HysteriaRateBps, 16384); err != nil {
+		return nil, fmt.Errorf("seed hysteria2 traffic: %w", err)
+	}
+
+	// ---- Historical snapshot/mapping fixtures for the T1-T4 browser lab ----
+	fixtures.HistoryWindows = "e2e00007-2222-4222-8222-e2e000000007"
+	fixtures.HistoryLinux = fixtures.LinuxOnline
+	fixtures.HistoryT1 = now - 7200
+	fixtures.HistoryT2 = now - 3600
+	fixtures.HistoryT3 = now - 1800
+	historyNode := store.Node{NodeID: fixtures.HistoryWindows, EventID: eventID,
+		NodeClass: store.NodeClassWindowsTerminal, State: store.NodeActive, CreatedAt: now - 86400,
+		LastSeenAt: &recent}
+	if err := st.CreateNode(ctx, historyNode); err != nil {
+		return nil, fmt.Errorf("seed history node: %w", err)
+	}
+	if err := st.SeedNodeConfigForTest(ctx, historyNode.NodeID, historyNode.CreatedAt); err != nil {
+		return nil, fmt.Errorf("seed history node config: %w", err)
+	}
+	historicalWindows := func(reportID string, collectedAt int64, selectionRoute string, selectionSampledAt int64,
+		activeToken string, activeSampledAt int64) ([]byte, error) {
+		return windowsPayload(reportID, collectedAt, map[string]any{
+			"availability": "ok", "sampled_at": selectionSampledAt, "route": selectionRoute, "reason_code": nil,
+		}, map[string]any{
+			"availability": "ok", "sampled_at": activeSampledAt, "total": 2,
+			"by_route": map[string]any{"a_reality": nil, "a_hy2": nil, "b_reality": nil, "b_hy2": nil,
+				"direct": nil, "unknown": nil, activeToken: 2},
+		})
+	}
+	historyPayloads := []struct {
+		reportID    string
+		collectedAt int64
+		selection   string
+		selectionAt int64
+		activeToken string
+		activeAt    int64
+	}{
+		{"e2e10007-2222-4222-8222-e2e000000071", fixtures.HistoryT1, "a_reality", fixtures.HistoryT1, "a_reality", fixtures.HistoryT1},
+		{"e2e10007-2222-4222-8222-e2e000000072", fixtures.HistoryT2, "b_hy2", fixtures.HistoryT2, "a_reality", fixtures.HistoryT2},
+		{"e2e10007-2222-4222-8222-e2e000000073", fixtures.HistoryT3, "a_reality", fixtures.HistoryT1, "a_reality", fixtures.HistoryT3},
+	}
+	for index, entry := range historyPayloads {
+		payload, err := historicalWindows(entry.reportID, entry.collectedAt, entry.selection, entry.selectionAt,
+			entry.activeToken, entry.activeAt)
+		if err != nil {
+			return nil, err
+		}
+		if err := storeSnapshot(store.SnapshotRecord{NodeID: historyNode.NodeID, EventID: eventID,
+			NodeClass: store.NodeClassWindowsTerminal, ReportID: entry.reportID, CollectedAt: entry.collectedAt,
+			ReceivedAt: entry.collectedAt + 1, BodySHA256: "sha-e2e-history-win-" + fmt.Sprint(index), Payload: payload}); err != nil {
+			return nil, fmt.Errorf("store history windows snapshot: %w", err)
+		}
+	}
+	currentHistoryPayload, err := historicalWindows("e2e10007-2222-4222-8222-e2e000000074", now-10,
+		"b_reality", now-10, "b_reality", now-10)
+	if err != nil {
+		return nil, err
+	}
+	if err := storeSnapshot(store.SnapshotRecord{NodeID: historyNode.NodeID, EventID: eventID,
+		NodeClass: store.NodeClassWindowsTerminal, ReportID: "e2e10007-2222-4222-8222-e2e000000074",
+		CollectedAt: now - 10, ReceivedAt: now - 9, BodySHA256: "sha-e2e-history-win-current",
+		Payload: currentHistoryPayload}); err != nil {
+		return nil, fmt.Errorf("store history current snapshot: %w", err)
+	}
+	if err := st.SeedMappingVersionForTest(ctx, eventID, fixtures.HistoryWindows, 1, fixtures.HistoryT1-600,
+		"e2e-harness", map[string]string{
+			"a_reality": fixtures.LinuxOnline, "a_hy2": fixtures.LinuxOnline,
+			"b_reality": fixtures.LinuxStale, "b_hy2": fixtures.LinuxStale,
+		}, fixtures.HistoryT1-1200); err != nil {
+		return nil, fmt.Errorf("seed history mapping v1: %w", err)
+	}
+	if err := st.SeedMappingVersionForTest(ctx, eventID, fixtures.HistoryWindows, 2, fixtures.HistoryT2,
+		"e2e-harness", map[string]string{
+			"b_reality": fixtures.LinuxStale, "b_hy2": fixtures.LinuxStale,
+		}, fixtures.HistoryT1); err != nil {
+		return nil, fmt.Errorf("seed history mapping v2: %w", err)
+	}
+	// A historical Linux snapshot with a distinct CPU value proves the node
+	// detail page does not use the current snapshot for a historical instant.
+	historyLinuxPayload, err := json.Marshal(map[string]any{
+		"v": 1, "type": "snapshot", "report_id": "e2e10008-1111-4111-8111-e2e000000081",
+		"collected_at": fixtures.HistoryT1,
+		"agent":        map[string]any{"version": "1.1.0", "uptime_s": 7200},
+		"host":         map[string]any{"os": "linux", "kernel": "6.8.0-45-generic", "arch": "amd64"},
+		"availability": map[string]string{"system": "ok", "services": "ok", "protocols": "ok",
+			"traffic": "partial", "clients": "unavailable"},
+		"counter_epoch": "1a0c2d7a91b4e6c8a3d1f9052b7e4c6a",
+		"system": map[string]any{
+			"cpu_pct": 7.5, "load1": 0.2, "mem_total_bytes": int64(4294967296),
+			"mem_used_bytes": int64(1073741824), "disk_total_bytes": int64(42949672960),
+			"disk_used_bytes": int64(10737418240), "net_rx_bytes": int64(1), "net_tx_bytes": int64(2),
+		},
+		"services":  []map[string]any{{"name": "sing-box", "state": "active"}},
+		"protocols": []map[string]any{{"kind": "reality", "inbound_tag": "vless-in", "state": "up", "reason": "ok", "observed_at": fixtures.HistoryT1}},
+		"traffic":   []any{},
+		"clients":   map[string]any{"active": nil, "tracked": nil, "summaries": []any{}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := storeSnapshot(store.SnapshotRecord{NodeID: fixtures.LinuxOnline, EventID: eventID,
+		NodeClass: store.NodeClassLinuxVPS, ReportID: "e2e10008-1111-4111-8111-e2e000000081",
+		CollectedAt: fixtures.HistoryT1, ReceivedAt: fixtures.HistoryT1 + 1,
+		BodySHA256: "sha-e2e-history-linux", Payload: historyLinuxPayload}); err != nil {
+		return nil, fmt.Errorf("store historical linux snapshot: %w", err)
 	}
 
 	_ = time.Now // keep the import explicit for future fixture timestamps

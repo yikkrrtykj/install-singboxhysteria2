@@ -471,13 +471,18 @@ watch(mappingNodeId, (nodeId) => void loadMapping(nodeId))
             <tr v-for="token in tokens" :key="token.token_id">
               <td class="mono small">{{ token.token_id }}</td>
               <td class="small">{{ token.node_class }}</td>
-              <td><StatusPill :status="token.status === 'active' ? 'online' : token.status === 'used' ? 'stale' : 'revoked'" :label="token.status" /></td>
+              <td>
+                <StatusPill
+                  :status="token.status === 'unused' || token.status === 'active' ? 'online' : token.status === 'used' || token.status === 'expired' ? 'stale' : 'revoked'"
+                  :label="token.status === 'unused' ? '未使用' : token.status === 'active' ? '未使用' : token.status === 'used' ? '已使用' : token.status === 'expired' ? '已过期' : '已撤销'"
+                />
+              </td>
               <td class="mono small">{{ formatEpoch(token.created_at ?? null, { utc: ui.utc }) }}</td>
               <td class="mono small">{{ formatEpoch(token.expires_at ?? null, { utc: ui.utc }) }}</td>
               <td class="mono small">{{ formatEpoch(token.used_at ?? null, { utc: ui.utc }) }}</td>
               <td>
                 <button
-                  v-if="canMutate && token.status === 'active'"
+                  v-if="canMutate && (token.status === 'unused' || token.status === 'active')"
                   type="button"
                   class="btn btn-ghost btn-sm"
                   :disabled="busy === 'token-revoke'"

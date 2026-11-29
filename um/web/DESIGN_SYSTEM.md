@@ -115,3 +115,26 @@ metrics for Windows v1, never sums rev-7 lower bounds into a “total traffic”
 never uses `received_at` for ordering, never claims 30-day raw 30 s history, and
 never treats archived/purged events as live data. Management actions call the
 existing B4 API only and remain server-authorized.
+
+
+## 9. Final-closure additions (UM-D D-F1–D-F5)
+
+- **Protocol traffic**: `components/traffic/NodeTrafficPanel.vue` (per-inbound
+  Reality/Hysteria2 cards, inbound selector, linked rate + cumulative
+  lower-bound charts) and `TrafficOverviewPanel.vue` (coverage, per-VPS values,
+  compatibly-aggregated lower bounds with explicit blocking reasons). Rates are
+  bytes/second; `≥` marks all cumulative lower bounds; stale is labelled stale;
+  unavailable never renders as 0.
+- **Historical vs current**: when `mode=historical` or a custom window is active,
+  monitoring pages label the observation instant and use snapshot-as-of data;
+  "当前状态" areas (derived node status, current latest snapshot) are explicitly
+  labelled and never presented as the historical state.
+- **Linked charts**: the traffic charts reuse the same linked uPlot wrapper
+  (shared crosshair/zoom), with epoch-change and gap annotations. Host NIC
+  counter epochs come from the snapshot stream; the rev-7 traffic source epoch is
+  a separate concept and is never mixed with it.
+- **Timeline**: node drilldown carries the relevant historical range; config
+  history marks the version effective at the observed instant.
+- **Token lifecycle UI**: enrollment token states are `unused/used/revoked/expired`
+  (not `active`); revoke is available for `unused` tokens and the status pill
+  maps the closed vocabulary correctly.

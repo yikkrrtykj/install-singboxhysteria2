@@ -248,6 +248,8 @@ export interface WindowsSummary {
 export interface Overview {
   event: EventRef
   generated_at: number
+  /** Observation instant used for snapshot-derived panels (window end). */
+  as_of: number
   window?: TimeWindow
   nodes: NodeTotals
   freshness: Freshness
@@ -285,6 +287,10 @@ export interface NodeDetail {
   node: NodeRow
   snapshot: SnapshotView | null
   config_history: ConfigHistoryView[]
+  as_of: number
+  observation_at: number | null
+  observation_age_seconds: number | null
+  snapshot_is_historical: boolean
 }
 
 export interface MetricPoint {
@@ -300,6 +306,13 @@ export interface MetricPoint {
   net_tx_rate_bps: number | null
   reset_before: boolean
   availability?: AvailabilityView
+  /** Host counter epoch in force for this sample (from the snapshot stream). */
+  counter_epoch?: string
+}
+
+export interface CounterEpochChange {
+  at: number
+  epoch: string
 }
 
 export interface MetricsHistory {
@@ -309,6 +322,7 @@ export interface MetricsHistory {
   step_seconds: number
   points: MetricPoint[]
   truncated: boolean
+  counter_epoch_changes: CounterEpochChange[]
 }
 
 export interface TimelineItem {
@@ -347,6 +361,10 @@ export interface WindowsNode {
   unknown_route: boolean
   route_unbound: boolean
   source_unavailable: boolean
+  observation_at: number | null
+  observation_age_seconds: number | null
+  stale_observation: boolean
+  existed_at: boolean
 }
 
 export interface WindowsWall {
@@ -355,6 +373,7 @@ export interface WindowsWall {
   limit: number
   offset: number
   summary: WindowsSummary
+  as_of: number
 }
 
 export interface TopologyWindowsNode {
@@ -370,6 +389,14 @@ export interface TopologyWindowsNode {
   unmapped_tokens: string[]
   selected_active_mismatch: boolean
   route_unbound: boolean
+  observation_at: number | null
+  observation_age_seconds: number | null
+  stale_observation: boolean
+  existed_at: boolean
+  selection_sampled_at: number | null
+  active_connections_sampled_at: number | null
+  selection_mapping_version: number
+  active_connections_mapping_version: number
 }
 
 export interface TopologyLinuxNode {
@@ -451,9 +478,17 @@ export function fetchNodes(query: NodeQuery, signal: AbortSignal): Promise<NodeL
   )
 }
 
-export function fetchNodeDetail(eventId: string, nodeId: string, signal: AbortSignal): Promise<NodeDetail> {
+export function fetchNodeDetail(
+  eventId: string,
+  nodeId: string,
+  at: number | null,
+  signal: AbortSignal,
+): Promise<NodeDetail> {
   return getJson<NodeDetail>(
-    `/web/api/monitoring/nodes/${encodeURIComponent(nodeId)}${queryString({ event_id: eventId })}`,
+    `/web/api/monitoring/nodes/${encodeURIComponent(nodeId)}${queryString({
+      event_id: eventId,
+      at: at && at > 0 ? at : undefined,
+    })}`,
     { signal },
   )
 }
@@ -477,7 +512,7 @@ export function fetchNodeMetrics(
 }
 
 export function fetchWindowsWall(
-  query: { eventId: string; status?: string; search?: string; limit?: number; offset?: number },
+  query: { eventId: string; status?: string; search?: string; limit?: number; offset?: number; at?: number | null },
   signal: AbortSignal,
 ): Promise<WindowsWall> {
   return getJson<WindowsWall>(
@@ -487,6 +522,7 @@ export function fetchWindowsWall(
       search: query.search,
       limit: query.limit,
       offset: query.offset,
+      at: query.at && query.at > 0 ? query.at : undefined,
     })}`,
     { signal },
   )

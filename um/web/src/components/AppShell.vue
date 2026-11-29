@@ -62,6 +62,15 @@ const eventOptions = computed<EventScope[]>(() => {
   return auth.allowedEvents
 })
 
+// A hard scope reset clears cached data. The event catalogue must be reloaded
+// for an event switch, but must NOT be reloaded during logout/session expiry
+// (that would issue protected requests while the session is being cleared).
+const unsubscribeCatalogReset = queryClient.onReset(() => {
+  if (auth.isAuthenticated) {
+    void catalogQuery.refetch(true)
+  }
+})
+
 const roleLabel = computed(() => {
   switch (auth.role) {
     case 'platform_admin':
@@ -111,10 +120,9 @@ const navSections = computed(() => {
 /** Resolve the event from URL first, then the store, then the catalog. */
 function reconcileEvent(preferred?: string | null): void {
   const options = eventOptions.value
-  if (options.length === 0) {
-    if (selectedEventId.value) selectedEventId.value = ''
-    return
-  }
+  // An empty catalog while the scoped catalog query is reloading must not clear
+  // the selection (that would bounce the user back to the first event).
+  if (options.length === 0) return
   const candidate = preferred || selectedEventId.value || String(route.query.event ?? '')
   const allowed = options.some((event) => event.id === candidate)
   const next = allowed ? candidate : options[0].id
@@ -197,16 +205,19 @@ function signOut(): void {
   if (signingOut.value) return
   signingOut.value = true
   leaving = true
-  void auth
-    .logout()
-    .then(() => {
+  void (async () => {
+    try {
+      await auth.logout()
+    } catch {
+      // A failed server logout must not keep protected data visible: the local
+      // session state, query cache and page state are cleared regardless.
+    } finally {
       queryClient.resetScope()
       ui.resetSessionContext()
-      void router.replace({ name: 'login' })
-    })
-    .finally(() => {
       signingOut.value = false
-    })
+      await router.replace({ name: 'login' })
+    }
+  })()
 }
 
 function closeMobileNav(): void {
@@ -224,7 +235,10 @@ function onBreakpoint(): void {
   if (!mediaQuery.matches) ui.setMobileNav(false)
 }
 onMounted(() => mediaQuery.addEventListener('change', onBreakpoint))
-onBeforeUnmount(() => mediaQuery.removeEventListener('change', onBreakpoint))
+onBeforeUnmount(() => {
+  mediaQuery.removeEventListener('change', onBreakpoint)
+  unsubscribeCatalogReset()
+})
 </script>
 
 <template>

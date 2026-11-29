@@ -193,9 +193,16 @@ function dayLabel(day: string): string {
               <RouterLink
                 v-if="itemNodeId(item)"
                 class="btn btn-ghost btn-sm"
-                :to="{ name: 'node-detail', params: { nodeId: itemNodeId(item) } }"
+                :to="{
+                  name: 'node-detail',
+                  params: { nodeId: itemNodeId(item) },
+                  query: {
+                    from: String(Math.max(0, item.at - 900)),
+                    to: String(item.at + 900),
+                  },
+                }"
               >
-                节点
+                节点（历史范围）
               </RouterLink>
             </div>
           </div>

@@ -9,6 +9,7 @@ on:
       - 'um/internal/umcauth/**'
       - 'um/internal/store/**'
       - 'um/internal/management/**'
+      - 'um/internal/monitoring/**'
       - 'um/docs/**'
       - '.github/workflows/um-c-web.yml'
   pull_request:
@@ -19,6 +20,7 @@ on:
       - 'um/internal/umcauth/**'
       - 'um/internal/store/**'
       - 'um/internal/management/**'
+      - 'um/internal/monitoring/**'
       - 'um/docs/**'
       - '.github/workflows/um-c-web.yml'
 
@@ -102,6 +104,20 @@ jobs:
           export UM_C_E2E_PASSWORD="$(printf '%s' "$READY" | jq -r '.password')"
           cd web
           npx playwright test tests/e2e --reporter=list --workers=1
+      - name: Build visual evidence integrity manifest
+        if: always()
+        working-directory: um/web
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p test-results/visual
+          if [ -d test-results/visual ]; then
+            find test-results/visual -type f ! -name 'SHA256SUMS' -print0 \
+              | sort -z \
+              | xargs -0 -r sha256sum > test-results/visual/SHA256SUMS || true
+          fi
+          printf '%s\n' "${{ github.sha }}" > test-results/visual/HEAD
+          ls -la test-results/visual | head -n 40
       - name: Upload browser evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -110,4 +126,12 @@ jobs:
           path: |
             um/web/test-results
             ${{ runner.temp }}/e2e-harness.log
+          if-no-files-found: warn
+      - name: Upload UM-D visual + performance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: um-d-browser-visual-evidence
+          path: |
+            um/web/test-results/visual
           if-no-files-found: warn

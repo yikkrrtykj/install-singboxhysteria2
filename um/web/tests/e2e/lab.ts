@@ -226,6 +226,18 @@ export interface LabMonitoringFixtures {
   windows_bound: string
   windows_mismatch: string
   windows_unavailable: string
+  reality_inbound: string
+  hysteria_inbound: string
+  reality_rate_bps: number
+  hysteria_rate_bps: number
+  traffic_epoch_one: string
+  traffic_epoch_two: string
+  traffic_observed_at: number
+  history_windows: string
+  history_linux: string
+  history_t1: number
+  history_t2: number
+  history_t3: number
 }
 
 export interface LabState {

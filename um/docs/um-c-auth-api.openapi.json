@@ -2390,6 +2390,10 @@
             "items": {
               "$ref": "#/components/schemas/MonitoringTimelineItem"
             }
+          },
+          "as_of": {
+            "type": "integer",
+            "description": "Observation instant used for snapshot-derived panels (window end); node status totals remain current-state values."
           }
         }
       },
@@ -2630,6 +2634,25 @@
             "items": {
               "type": "object"
             }
+          },
+          "as_of": {
+            "type": "integer",
+            "description": "Requested historical instant (0 = current/latest snapshot)."
+          },
+          "observation_at": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "observation_age_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "snapshot_is_historical": {
+            "type": "boolean"
           }
         }
       },
@@ -2666,6 +2689,13 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/MonitoringMetricPoint"
+            }
+          },
+          "counter_epoch_changes": {
+            "type": "array",
+            "description": "Host counter-epoch transitions derived from the snapshot stream; the chart must break the line at these instants.",
+            "items": {
+              "type": "object"
             }
           }
         }
@@ -2724,6 +2754,9 @@
           },
           "availability": {
             "type": "object"
+          },
+          "counter_epoch": {
+            "type": "string"
           }
         }
       },
@@ -2755,6 +2788,10 @@
           },
           "summary": {
             "type": "object"
+          },
+          "as_of": {
+            "type": "integer",
+            "description": "Historical observation instant (0 = current/latest state)."
           }
         }
       },
@@ -2812,6 +2849,24 @@
             "type": "boolean"
           },
           "source_unavailable": {
+            "type": "boolean"
+          },
+          "observation_at": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "observation_age_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "stale_observation": {
+            "type": "boolean"
+          },
+          "existed_at": {
             "type": "boolean"
           }
         }

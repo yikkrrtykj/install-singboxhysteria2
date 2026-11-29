@@ -101,10 +101,10 @@ func TestMonitoringPerformance(t *testing.T) {
 	linuxSnapshot := func(index int) []byte {
 		body, _ := json.Marshal(map[string]any{
 			"v": 1, "type": "snapshot", "report_id": fmt.Sprintf("eeee%04d-aaaa-4111-8111-eeeeeeeeeeee", index),
-			"collected_at": now - 10,
-			"agent":        map[string]any{"version": "1.1.0", "uptime_s": 3600},
-			"host":         map[string]any{"os": "linux", "kernel": "6.8.0", "arch": "amd64"},
-			"availability": map[string]string{"system": "ok", "services": "ok", "protocols": "ok", "traffic": "partial", "clients": "unavailable"},
+			"collected_at":  now - 10,
+			"agent":         map[string]any{"version": "1.1.0", "uptime_s": 3600},
+			"host":          map[string]any{"os": "linux", "kernel": "6.8.0", "arch": "amd64"},
+			"availability":  map[string]string{"system": "ok", "services": "ok", "protocols": "ok", "traffic": "partial", "clients": "unavailable"},
 			"counter_epoch": "5f0c2d7a91b4e6c8a3d1f9052b7e4c6a",
 			"system": map[string]any{"cpu_pct": 12.5, "load1": 0.4, "mem_total_bytes": int64(4294967296),
 				"mem_used_bytes": int64(1610612736), "disk_total_bytes": int64(42949672960), "disk_used_bytes": int64(10737418240),
@@ -122,17 +122,17 @@ func TestMonitoringPerformance(t *testing.T) {
 		route := []string{"a_reality", "b_hy2", "direct"}[index%3]
 		body, _ := json.Marshal(map[string]any{
 			"v": 1, "type": "snapshot", "report_id": fmt.Sprintf("eeee%04d-bbbb-4111-8111-eeeeeeeeeeee", index),
-			"collected_at": now - 10,
-			"agent":        map[string]any{"version": "1.1.0", "uptime_s": 3600},
-			"host":         map[string]any{"os": "windows", "kernel": "10.0.26100", "arch": "amd64"},
-			"availability": map[string]string{"system": "ok", "services": "unavailable", "protocols": "unavailable", "traffic": "unavailable", "clients": "unavailable"},
+			"collected_at":  now - 10,
+			"agent":         map[string]any{"version": "1.1.0", "uptime_s": 3600},
+			"host":          map[string]any{"os": "windows", "kernel": "10.0.26100", "arch": "amd64"},
+			"availability":  map[string]string{"system": "ok", "services": "unavailable", "protocols": "unavailable", "traffic": "unavailable", "clients": "unavailable"},
 			"counter_epoch": "9a0c2d7a91b4e6c8a3d1f9052b7e4c6a",
 			"system": map[string]any{"cpu_pct": nil, "load1": nil, "mem_total_bytes": nil, "mem_used_bytes": nil,
 				"disk_total_bytes": nil, "disk_used_bytes": nil, "net_rx_bytes": nil, "net_tx_bytes": nil},
 			"services": []any{}, "protocols": []any{}, "traffic": []any{},
 			"clients": map[string]any{"active": nil, "tracked": nil, "summaries": []any{}},
 			"terminal": map[string]any{
-				"selection":          map[string]any{"availability": "ok", "sampled_at": now - 10, "route": route, "reason_code": nil},
+				"selection": map[string]any{"availability": "ok", "sampled_at": now - 10, "route": route, "reason_code": nil},
 				"active_connections": map[string]any{"availability": "ok", "sampled_at": now - 10, "total": 2,
 					"by_route": map[string]any{"a_reality": 2, "a_hy2": 0, "b_reality": 0, "b_hy2": 0, "direct": 0, "unknown": 0}},
 			},
@@ -142,7 +142,7 @@ func TestMonitoringPerformance(t *testing.T) {
 	storeSnapshot := func(nodeID, class string, payload []byte, index int) {
 		if err := st.WithTx(ctx, func(tx *store.Tx) error {
 			_, err := tx.StoreSnapshotTx(ctx, store.SnapshotRecord{NodeID: nodeID, EventID: eventID, NodeClass: class,
-				ReportID: fmt.Sprintf("eeee%04d-9999-4111-8111-eeeeeeeeeeee", index),
+				ReportID:    fmt.Sprintf("eeee%04d-9999-4111-8111-eeeeeeeeeeee", index),
 				CollectedAt: now - 10, ReceivedAt: now - 9, BodySHA256: "sha-perf", Payload: payload})
 			return err
 		}); err != nil {
@@ -175,7 +175,7 @@ func TestMonitoringPerformance(t *testing.T) {
 					}},
 				})
 				if _, err := tx.StoreMetricsTx(ctx, store.ReportRecord{NodeID: nodeID, EventID: eventID,
-					ReportID: fmt.Sprintf("eeee%04d-cccc-4111-8111-%012d", nodeIndex, sequence),
+					ReportID:    fmt.Sprintf("eeee%04d-cccc-4111-8111-%012d", nodeIndex, sequence),
 					CollectedAt: at, ReceivedAt: at + 1, BodySHA256: "sha-perf-metrics", Payload: payload}); err != nil {
 					return err
 				}
@@ -226,7 +226,7 @@ func TestMonitoringPerformance(t *testing.T) {
 		return len(raw), nil
 	})
 	record("node-detail", func() (int, error) {
-		view, err := svc.Node(ctx, principal, eventID, linuxIDs[0])
+		view, err := svc.Node(ctx, principal, eventID, linuxIDs[0], 0)
 		if err != nil {
 			return 0, err
 		}
@@ -253,7 +253,7 @@ func TestMonitoringPerformance(t *testing.T) {
 		return len(raw), nil
 	})
 	record("windows-wall", func() (int, error) {
-		view, err := svc.WindowsWall(ctx, principal, eventID, NodeFilter{Limit: 500})
+		view, err := svc.WindowsWall(ctx, principal, eventID, 0, NodeFilter{Limit: 500})
 		if err != nil {
 			return 0, err
 		}

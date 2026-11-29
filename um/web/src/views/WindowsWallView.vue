@@ -30,10 +30,16 @@ const viewMode = ref<'wall' | 'table'>('wall')
 const fullscreen = ref(false)
 const selected = ref<WindowsNode | null>(null)
 
+const historical = computed(() => ui.mode === 'historical' || ui.timePreset === 'custom')
+// Historical wall uses the snapshot at-or-before the window end; live mode uses
+// the current node_latest observation. Current state is never substituted for a
+// missing historical observation (the API returns availability metadata).
+const observationAt = computed(() => (historical.value ? scope.to.value : null))
+
 const wallQuery = useQuery(
   () =>
     selectedEventId.value
-      ? `mon:windows:${selectedEventId.value}:${status.value}:${search.value}`
+      ? `mon:windows:${selectedEventId.value}:${status.value}:${search.value}:${observationAt.value ?? 'latest'}`
       : '',
   (signal) =>
     fetchWindowsWall(
@@ -42,6 +48,7 @@ const wallQuery = useQuery(
         status: status.value || undefined,
         search: search.value || undefined,
         limit: 500,
+        at: observationAt.value,
       },
       signal,
     ),
@@ -89,7 +96,7 @@ const selectedActive = computed(() => selected.value?.active_connections ?? null
   <div class="page">
     <PageHeader
       title="Windows 终端"
-      subtitle="Windows 终端的选中路由与活动连接观测；选中路由（selection）≠ 实际活动路径，两者分别展示。"
+      :subtitle="historical ? `历史观测时点 ${formatEpoch(scope.to.value, { utc: ui.utc })}：展示该时点之前最近的终端快照；派生状态仍标注为当前状态。` : '当前实时状态：Windows 终端的选中路由与活动连接观测；选中路由（selection）≠ 实际活动路径，两者分别展示。'"
     >
       <template #actions>
         <button type="button" class="btn btn-sm" @click="viewMode = viewMode === 'wall' ? 'table' : 'wall'">
@@ -185,8 +192,10 @@ const selectedActive = computed(() => selected.value?.active_connections ?? null
                   <span v-if="node.source_unavailable" class="badge badge--muted">数据源不可用</span>
                 </div>
                 <div class="row-between tiny muted">
-                  <span>{{ node.agent_version ? `agent ${node.agent_version}` : 'agent —' }}</span>
-                  <span class="mono">{{ formatAge(node.latest_snapshot_at ? Math.max(0, Date.now() / 1000 - node.latest_snapshot_at) : null) }}</span>
+                  <span>
+                    {{ node.existed_at === false ? '该时点未注册/已撤销' : node.observation_at ? `观测 ${formatEpoch(node.observation_at, { utc: ui.utc, withSeconds: true })}（${formatAge(node.observation_age_seconds)}）` : '无历史观测' }}
+                  </span>
+                  <span v-if="node.stale_observation" class="badge badge--muted">观测陈旧</span>
                 </div>
               </button>
             </div>
@@ -228,7 +237,10 @@ const selectedActive = computed(() => selected.value?.active_connections ?? null
                     <span v-if="node.route_unbound" class="badge">未绑定</span>
                     <span v-if="node.source_unavailable" class="badge">不可用</span>
                   </td>
-                  <td class="mono small">{{ formatEpoch(node.latest_snapshot_at, { utc: ui.utc }) }}</td>
+                  <td class="mono small">
+                    {{ node.existed_at === false ? '未注册/已撤销' : formatEpoch(node.observation_at, { utc: ui.utc, withSeconds: true }) }}
+                    <div v-if="node.observation_age_seconds !== null" class="faint">{{ formatAge(node.observation_age_seconds) }}</div>
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -263,8 +275,15 @@ const selectedActive = computed(() => selected.value?.active_connections ?? null
           <span class="badge badge--muted mono">{{ selected.node_id }}</span>
         </div>
         <dl class="facts">
-          <div class="facts__row"><dt>最近上报</dt><dd>{{ formatEpoch(selected.last_seen_at, { utc: ui.utc, withSeconds: true }) }}</dd></div>
-          <div class="facts__row"><dt>最近快照</dt><dd>{{ formatEpoch(selected.latest_snapshot_at, { utc: ui.utc, withSeconds: true }) }}</dd></div>
+          <div class="facts__row"><dt>最近上报（当前）</dt><dd>{{ formatEpoch(selected.last_seen_at, { utc: ui.utc, withSeconds: true }) }}</dd></div>
+          <div class="facts__row">
+            <dt>{{ historical ? '历史观测' : '最新快照' }}</dt>
+            <dd>
+              {{ selected.existed_at === false ? '该时点未注册/已撤销' : formatEpoch(selected.observation_at, { utc: ui.utc, withSeconds: true }) }}
+              <span v-if="selected.observation_age_seconds !== null" class="tiny faint">（{{ formatAge(selected.observation_age_seconds) }}）</span>
+            </dd>
+          </div>
+          <div class="facts__row"><dt>观测是否陈旧</dt><dd>{{ selected.stale_observation ? '是（历史观测，不作为当前正常值）' : '否' }}</dd></div>
           <div class="facts__row"><dt>Agent</dt><dd>{{ selected.agent_version ?? '—' }}</dd></div>
           <div class="facts__row"><dt>选中路由</dt><dd>{{ routeFor(selected) ? routeTokenLabel(routeFor(selected)) : '—' }}</dd></div>
           <div class="facts__row"><dt>选择可用性</dt><dd>{{ selectedSelection?.availability ?? '不可用' }}</dd></div>

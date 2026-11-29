@@ -289,6 +289,158 @@ func (s *Store) MonitoringLatestSnapshots(ctx context.Context, scope []string, e
 	return out, nil
 }
 
+// MonitoringSnapshotAsOf returns the newest stored snapshot at or before at for
+// one node. It never returns an observation later than the requested instant, so
+// a historical query cannot be polluted by current state.
+func (s *Store) MonitoringSnapshotAsOf(ctx context.Context, scope []string, eventID, nodeID string, at int64) (MonitoringSnapshotRow, error) {
+	if err := validateEventID("event_id", eventID); err != nil {
+		return MonitoringSnapshotRow{}, err
+	}
+	if err := validateNodeID("node_id", nodeID); err != nil {
+		return MonitoringSnapshotRow{}, err
+	}
+	if at <= 0 {
+		return MonitoringSnapshotRow{}, invalidArgument("at", "must be a positive epoch second")
+	}
+	scopeSQL, scopeArgs := monitoringScopeClause("s.event_id", scope)
+	query := `
+		SELECT s.node_id, s.collected_at, s.payload_json
+		FROM snapshots s
+		WHERE s.node_id = ? AND s.event_id = ? AND s.collected_at <= ?`
+	args := []any{nodeID, eventID, at}
+	if scopeSQL != "" {
+		query += " AND " + scopeSQL
+		args = append(args, scopeArgs...)
+	}
+	query += " ORDER BY s.collected_at DESC, s.id DESC LIMIT 1"
+	var row MonitoringSnapshotRow
+	if err := s.db.QueryRowContext(ctx, query, args...).Scan(&row.NodeID, &row.CollectedAt, &row.Body); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return MonitoringSnapshotRow{}, fmt.Errorf("%w: no snapshot at or before %d for node %q", ErrNotFound, at, nodeID)
+		}
+		return MonitoringSnapshotRow{}, fmt.Errorf("store: snapshot as of: %w", err)
+	}
+	if len(row.Body) > MonitoringMaxSnapshotBytes {
+		row.Body = nil
+	}
+	return row, nil
+}
+
+// MonitoringLatestSnapshotsAsOf returns, for every node of the event, the newest
+// stored snapshot at or before at (one row per node, bounded). Nodes without a
+// historical observation are simply absent; the caller reports them unavailable
+// instead of substituting current state.
+func (s *Store) MonitoringLatestSnapshotsAsOf(ctx context.Context, scope []string, eventID string, at int64, limit int) ([]MonitoringSnapshotRow, error) {
+	if err := validateEventID("event_id", eventID); err != nil {
+		return nil, err
+	}
+	if at <= 0 {
+		return nil, invalidArgument("at", "must be a positive epoch second")
+	}
+	if limit <= 0 || limit > MonitoringMaxNodes {
+		limit = MonitoringMaxNodes
+	}
+	scopeSQL, scopeArgs := monitoringScopeClause("s.event_id", scope)
+	query := `
+		WITH ranked AS (
+			SELECT s.node_id, s.collected_at, s.payload_json,
+			       ROW_NUMBER() OVER (PARTITION BY s.node_id ORDER BY s.collected_at DESC, s.id DESC) AS rn
+			FROM snapshots s
+			WHERE s.event_id = ? AND s.collected_at <= ?`
+	args := []any{eventID, at}
+	if scopeSQL != "" {
+		query += " AND " + scopeSQL
+		args = append(args, scopeArgs...)
+	}
+	query += `
+		)
+		SELECT node_id, collected_at, payload_json FROM ranked WHERE rn = 1
+		ORDER BY node_id LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: snapshots as of: %w", err)
+	}
+	defer rows.Close()
+	out := make([]MonitoringSnapshotRow, 0, 64)
+	for rows.Next() {
+		var row MonitoringSnapshotRow
+		if err := rows.Scan(&row.NodeID, &row.CollectedAt, &row.Body); err != nil {
+			return nil, fmt.Errorf("store: scan snapshot as of: %w", err)
+		}
+		if len(row.Body) > MonitoringMaxSnapshotBytes {
+			row.Body = nil
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate snapshots as of: %w", err)
+	}
+	return out, nil
+}
+
+// MonitoringEpochChange is one observed host counter_epoch transition derived
+// from the snapshot history (the metrics reports themselves do not carry the
+// epoch, so the snapshot stream is the authoritative epoch marker).
+type MonitoringEpochChange struct {
+	At    int64
+	Epoch string
+}
+
+// MonitoringCounterEpochs returns the distinct counter_epoch transitions for a
+// node inside a bounded window. The JSON extract is bounded by the window and by
+// the result limit; it never scans beyond the requested range.
+func (s *Store) MonitoringCounterEpochs(ctx context.Context, scope []string, eventID, nodeID string, from, to int64, limit int) ([]MonitoringEpochChange, error) {
+	if err := validateEventID("event_id", eventID); err != nil {
+		return nil, err
+	}
+	if err := validateNodeID("node_id", nodeID); err != nil {
+		return nil, err
+	}
+	if from < 0 || to <= from {
+		return nil, invalidArgument("range", "invalid epoch marker range")
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 200
+	}
+	scopeSQL, scopeArgs := monitoringScopeClause("event_id", scope)
+	query := `
+		WITH epochs AS (
+			SELECT collected_at,
+			       json_extract(payload_json, '$.counter_epoch') AS epoch,
+			       LAG(json_extract(payload_json, '$.counter_epoch')) OVER (ORDER BY collected_at, id) AS previous
+			FROM snapshots
+			WHERE node_id = ? AND event_id = ? AND collected_at >= ? AND collected_at <= ?`
+	args := []any{nodeID, eventID, from, to}
+	if scopeSQL != "" {
+		query += " AND " + scopeSQL
+		args = append(args, scopeArgs...)
+	}
+	query += `
+		)
+		SELECT collected_at, epoch FROM epochs
+		WHERE epoch IS NOT NULL AND epoch <> '' AND (previous IS NULL OR epoch <> previous)
+		ORDER BY collected_at ASC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: counter epochs: %w", err)
+	}
+	defer rows.Close()
+	out := make([]MonitoringEpochChange, 0, 8)
+	for rows.Next() {
+		var change MonitoringEpochChange
+		if err := rows.Scan(&change.At, &change.Epoch); err != nil {
+			return nil, fmt.Errorf("store: scan counter epoch: %w", err)
+		}
+		out = append(out, change)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate counter epochs: %w", err)
+	}
+	return out, nil
+}
+
 // MonitoringMetricHistory returns the last metrics report body per
 // `(collected_at / bucketSeconds)` bucket inside a bounded node/window. The
 // bucket size chosen by the caller must already satisfy the chart point bound;

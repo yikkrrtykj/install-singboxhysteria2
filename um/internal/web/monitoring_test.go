@@ -184,24 +184,39 @@ func seedMonitoringWorld(t *testing.T, tw *testWeb) int64 {
 		BodySHA256: "sha-linux-eb", Payload: monLinuxSnapshot(t, "dddd1111-1111-4111-8111-dddddddddddd", now-10, availabilityOK,
 			[]map[string]any{}, []map[string]any{}, 5.0)})
 
-	terminalSelection := func(route any, availability string, reason any) map[string]any {
-		return map[string]any{"availability": availability, "sampled_at": now - 10, "route": route, "reason_code": reason}
+	terminalSelection := func(route any, availability string, reason any, sampledAt int64) map[string]any {
+		return map[string]any{"availability": availability, "sampled_at": sampledAt, "route": route, "reason_code": reason}
 	}
-	terminalActive := func(total any, values map[string]any, availability string) map[string]any {
+	terminalActive := func(total any, values map[string]any, availability string, sampledAt int64) map[string]any {
 		byRoute := map[string]any{"a_reality": nil, "a_hy2": nil, "b_reality": nil, "b_hy2": nil, "direct": nil, "unknown": nil}
 		for key, value := range values {
 			byRoute[key] = value
 		}
-		return map[string]any{"availability": availability, "sampled_at": now - 10, "total": total, "by_route": byRoute}
+		return map[string]any{"availability": availability, "sampled_at": sampledAt, "total": total, "by_route": byRoute}
 	}
 	storeSnapshot(store.SnapshotRecord{NodeID: monWinA, EventID: monEventA, NodeClass: store.NodeClassWindowsTerminal,
 		ReportID: "aaaa2222-2222-4222-8222-aaaaaaaaaaaa", CollectedAt: now - 10, ReceivedAt: now - 9,
 		BodySHA256: "sha-win-a", Payload: monWindowsSnapshot(t, "aaaa2222-2222-4222-8222-aaaaaaaaaaaa", now-10,
-			terminalSelection("a_reality", "ok", nil), terminalActive(3, map[string]any{"a_reality": 3}, "ok"))})
+			terminalSelection("a_reality", "ok", nil, now-10), terminalActive(3, map[string]any{"a_reality": 3}, "ok", now-10))})
 	storeSnapshot(store.SnapshotRecord{NodeID: monWinB, EventID: monEventA, NodeClass: store.NodeClassWindowsTerminal,
 		ReportID: "bbbb2222-2222-4222-8222-bbbbbbbbbbbb", CollectedAt: now - 10, ReceivedAt: now - 9,
 		BodySHA256: "sha-win-b", Payload: monWindowsSnapshot(t, "bbbb2222-2222-4222-8222-bbbbbbbbbbbb", now-10,
-			terminalSelection("b_hy2", "ok", nil), terminalActive(2, map[string]any{"a_reality": 2}, "ok"))})
+			terminalSelection("b_hy2", "ok", nil, now-10), terminalActive(2, map[string]any{"a_reality": 2}, "ok", now-10))})
+
+	// Historical observation for the A/B mapping regression: a snapshot captured
+	// before the mapping v2 became effective. Historical queries must use this
+	// snapshot (not the current one) and the mapping effective at its sampled_at.
+	storeSnapshot(store.SnapshotRecord{NodeID: monWinA, EventID: monEventA, NodeClass: store.NodeClassWindowsTerminal,
+		ReportID: "aaaa2222-2222-4222-8222-aaaaaaaaaaab", CollectedAt: now - 2000, ReceivedAt: now - 1999,
+		BodySHA256: "sha-win-a-history", Payload: monWindowsSnapshot(t, "aaaa2222-2222-4222-8222-aaaaaaaaaaab", now-2000,
+			terminalSelection("a_reality", "ok", nil, now-2000), terminalActive(4, map[string]any{"a_reality": 4}, "ok", now-2000))})
+
+	// Host counter-epoch change inside the metrics window: the snapshot stream is
+	// the only epoch marker (metrics reports do not carry counter_epoch), so the
+	// chart/rates must break at this instant.
+	storeSnapshot(store.SnapshotRecord{NodeID: monLinuxA, EventID: monEventA, NodeClass: store.NodeClassLinuxVPS,
+		ReportID: "aaaa1111-1111-4111-8111-aaaaaaaaaaac", CollectedAt: now - 1950, ReceivedAt: now - 1949,
+		BodySHA256: "sha-linux-a-epoch2", Payload: json.RawMessage(`{"v":1,"type":"snapshot","report_id":"aaaa1111-1111-4111-8111-aaaaaaaaaaac","collected_at":` + fmt.Sprint(now-1950) + `,"agent":{"version":"1.1.0","uptime_s":10},"host":{"os":"linux","kernel":"6.8.0","arch":"amd64"},"availability":{"system":"ok","services":"ok","protocols":"ok","traffic":"partial","clients":"unavailable"},"counter_epoch":"0f0c2d7a91b4e6c8a3d1f9052b7e4c6a","system":{"cpu_pct":5.0,"load1":0.1,"mem_total_bytes":1000,"mem_used_bytes":500,"disk_total_bytes":2000,"disk_used_bytes":1000,"net_rx_bytes":1,"net_tx_bytes":2},"services":[{"name":"sing-box","state":"active"}],"protocols":[],"traffic":[],"clients":{"active":null,"tracked":null,"summaries":[]}}`)})
 
 	// Metrics for monLinuxA: four samples with increasing NIC totals, then one
 	// counter reset (decrease) to prove the line breaks instead of a fake spike.
@@ -254,7 +269,13 @@ func seedMonitoringWorld(t *testing.T, tw *testWeb) int64 {
 	active := int64(2)
 	if err := tw.store.SeedTrafficObservationForTest(ctx, store.SnapshotRecord{
 		NodeID: monLinuxA, EventID: monEventA, ReportID: "aaaa5555-5555-4555-8555-aaaaaaaaaaaa",
-		CollectedAt: now - 5, ReceivedAt: now - 4, BodySHA256: "sha-traffic-a", Payload: []byte("{}"),
+		CollectedAt: now - 5, ReceivedAt: now - 4, BodySHA256: "sha-traffic-a",
+		Payload: monLinuxSnapshot(t, "aaaa5555-5555-4555-8555-aaaaaaaaaaaa", now-5, availabilityOK,
+			[]map[string]any{{"name": "sing-box", "state": "active"}},
+			[]map[string]any{
+				{"kind": "reality", "inbound_tag": "vless-in", "state": "up", "reason": "ok", "observed_at": now - 5},
+				{"kind": "hysteria2", "inbound_tag": "hy2-in", "state": "up", "reason": "ok", "observed_at": now - 5},
+			}, 12.5),
 		TrafficObservation: &store.TrafficObservationRecord{
 			Source: "monitor_readonly_export", SourceEpoch: strings.Repeat("ab", 16), Sequence: 5,
 			ObservedAt: now - 6, CollectedAt: now - 5, ReceivedAt: now - 4, Availability: "ok", Freshness: "fresh",
@@ -464,6 +485,22 @@ func TestMonitoringNodesDetailAndMetrics(t *testing.T) {
 	if metrics["step_seconds"].(float64) != 60 {
 		t.Fatalf("step = %v", metrics["step_seconds"])
 	}
+	// Host counter-epoch transition is surfaced (from the snapshot stream) and
+	// the affected sample is marked as a reset so no cross-epoch delta is drawn.
+	epochChanges, _ := metrics["counter_epoch_changes"].([]any)
+	if len(epochChanges) == 0 {
+		t.Fatalf("counter epoch change not surfaced: %v", metrics)
+	}
+	sawEpoch := false
+	for _, entry := range points {
+		point := entry.(map[string]any)
+		if point["counter_epoch"] != nil && point["counter_epoch"] != "" {
+			sawEpoch = true
+		}
+	}
+	if !sawEpoch {
+		t.Fatalf("metric points missing counter_epoch: %v", points)
+	}
 	// A 30-day window must stay within the point cap by raising the bucket size
 	// (4320 s), not by silently dropping points; truncated=true is surfaced.
 	status, wide := monRequest(t, tw, fmt.Sprintf(
@@ -541,9 +578,38 @@ func TestMonitoringTopologyHistoricalMapping(t *testing.T) {
 	if winA == nil || winA["mapping_version"].(float64) != 1 {
 		t.Fatalf("historical mapping not resolved at v1: %v", winA)
 	}
+	if winA["selection_mapping_version"].(float64) != 1 || winA["active_connections_mapping_version"].(float64) != 1 {
+		t.Fatalf("claim-specific mapping versions = %v", winA)
+	}
+	if winA["observation_at"].(float64) != float64(now-2000) {
+		t.Fatalf("historical observation_at leaked current state: %v", winA["observation_at"])
+	}
+	if winA["selection_sampled_at"].(float64) != float64(now-2000) {
+		t.Fatalf("selection sampled_at = %v", winA["selection_sampled_at"])
+	}
 	edges, _ := historical["edges"].([]any)
 	if len(edges) != 4 {
 		t.Fatalf("historical edges = %d: %v", len(edges), edges)
+	}
+
+	// No-future-leak: the newest stored snapshot is at now-2000 (historical) and
+	// now-10 (current), so a query at now-2500 has no observation and must report
+	// unavailable instead of substituting the newer current snapshot.
+	status, before := monRequest(t, tw, fmt.Sprintf("/web/api/monitoring/topology?event_id=%s&at=%d", monEventA, now-2500))
+	if status != http.StatusOK {
+		t.Fatalf("no-future topology status=%d body=%v", status, before)
+	}
+	for _, entry := range before["windows"].([]any) {
+		node := entry.(map[string]any)
+		if node["node_id"] != monWinA {
+			continue
+		}
+		if node["selection_state"] != "unavailable" || node["observation_at"] != nil {
+			t.Fatalf("no-future topology leaked a later observation: %v", node)
+		}
+		if node["selection_mapping_version"].(float64) != 0 {
+			t.Fatalf("no-future topology resolved a mapping without observation: %v", node)
+		}
 	}
 
 	// Current topology uses v2, which only binds b_reality; the A tokens are

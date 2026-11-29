@@ -328,8 +328,11 @@ type WindowsSummary struct {
 
 // Overview is the event overview payload.
 type Overview struct {
-	Event        EventRef             `json:"event"`
-	GeneratedAt  int64                `json:"generated_at"`
+	Event       EventRef `json:"event"`
+	GeneratedAt int64    `json:"generated_at"`
+	// AsOf is the observation instant used for snapshot-derived panels (window
+	// end). Node status totals remain explicitly current-state values.
+	AsOf         int64                `json:"as_of"`
 	Window       *TimeWindow          `json:"window,omitempty"`
 	Nodes        NodeTotals           `json:"nodes"`
 	Freshness    Freshness            `json:"freshness"`
@@ -380,6 +383,11 @@ type NodeDetail struct {
 	Node          NodeRow             `json:"node"`
 	Snapshot      *SnapshotView       `json:"snapshot"`
 	ConfigHistory []ConfigHistoryView `json:"config_history"`
+	// AsOf is the requested historical instant (0 = current/latest snapshot).
+	AsOf                  int64  `json:"as_of"`
+	ObservationAt         *int64 `json:"observation_at"`
+	ObservationAgeSeconds *int64 `json:"observation_age_seconds"`
+	SnapshotIsHistorical  bool   `json:"snapshot_is_historical"`
 }
 
 // MetricPoint is one downsampled metrics sample. Rates are derived from
@@ -398,16 +406,28 @@ type MetricPoint struct {
 	NetTxRateBps      *float64          `json:"net_tx_rate_bps"`
 	ResetBefore       bool              `json:"reset_before"`
 	Availability      *AvailabilityView `json:"availability,omitempty"`
+	// CounterEpoch is the host counter epoch that was in force for this sample,
+	// derived from the snapshot stream (metrics reports do not carry it). It is
+	// never mixed with the rev-7 traffic source epoch.
+	CounterEpoch string `json:"counter_epoch,omitempty"`
+}
+
+// CounterEpochChange is one host counter-epoch transition derived from stored
+// snapshots; the chart must break the line at these instants.
+type CounterEpochChange struct {
+	At    int64  `json:"at"`
+	Epoch string `json:"epoch"`
 }
 
 // MetricsHistory is the bounded metrics chart payload.
 type MetricsHistory struct {
-	NodeID      string        `json:"node_id"`
-	From        int64         `json:"from"`
-	To          int64         `json:"to"`
-	StepSeconds int64         `json:"step_seconds"`
-	Points      []MetricPoint `json:"points"`
-	Truncated   bool          `json:"truncated"`
+	NodeID        string               `json:"node_id"`
+	From          int64                `json:"from"`
+	To            int64                `json:"to"`
+	StepSeconds   int64                `json:"step_seconds"`
+	Points        []MetricPoint        `json:"points"`
+	Truncated     bool                 `json:"truncated"`
+	CounterEpochs []CounterEpochChange `json:"counter_epoch_changes"`
 }
 
 // TimelineItem is one incident/timeline entry. `Derived` marks an entry that is
@@ -451,6 +471,14 @@ type WindowsNode struct {
 	UnknownRoute      bool                   `json:"unknown_route"`
 	RouteUnbound      bool                   `json:"route_unbound"`
 	SourceUnavailable bool                   `json:"source_unavailable"`
+	// Historical observation metadata: ObservationAt is the stored snapshot's
+	// collected_at used for this row, ExistedAt is false when the requested
+	// instant predates node registration/revocation, and StaleObservation marks
+	// an observation older than the node's cadence window at the query instant.
+	ObservationAt         *int64 `json:"observation_at"`
+	ObservationAgeSeconds *int64 `json:"observation_age_seconds"`
+	StaleObservation      bool   `json:"stale_observation"`
+	ExistedAt             bool   `json:"existed_at"`
 }
 
 // WindowsWall is the Windows monitoring wall payload.
@@ -460,6 +488,8 @@ type WindowsWall struct {
 	Limit   int            `json:"limit"`
 	Offset  int            `json:"offset"`
 	Summary WindowsSummary `json:"summary"`
+	// AsOf is the historical observation instant (0 = current/latest state).
+	AsOf int64 `json:"as_of"`
 }
 
 // TopologyWindowsNode is one Windows terminal in the logical A/B view.
@@ -476,6 +506,17 @@ type TopologyWindowsNode struct {
 	UnmappedTokens []string          `json:"unmapped_tokens"`
 	Mismatch       bool              `json:"selected_active_mismatch"`
 	RouteUnbound   bool              `json:"route_unbound"`
+	// Claim-specific observation times and mapping versions: selection and active
+	// connections may be sampled at different instants, so each claim is resolved
+	// against the route mapping effective at its own sampled_at.
+	ObservationAt           *int64 `json:"observation_at"`
+	ObservationAgeSeconds   *int64 `json:"observation_age_seconds"`
+	StaleObservation        bool   `json:"stale_observation"`
+	ExistedAt               bool   `json:"existed_at"`
+	SelectionSampledAt      *int64 `json:"selection_sampled_at"`
+	ActiveSampledAt         *int64 `json:"active_connections_sampled_at"`
+	SelectionMappingVersion int64  `json:"selection_mapping_version"`
+	ActiveMappingVersion    int64  `json:"active_connections_mapping_version"`
 }
 
 // TopologyLinuxNode is one Linux VPS node in the logical A/B view.

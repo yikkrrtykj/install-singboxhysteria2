@@ -99,9 +99,16 @@ type nodeData struct {
 	rows      []store.MonitoringNodeRow
 	snapshots map[string]*SnapshotView
 	now       int64
+	// asOf is the historical observation instant used to select snapshots; 0
+	// means "current/latest snapshot".
+	asOf int64
 }
 
-func (s *Service) loadNodeData(ctx context.Context, p management.Principal, eventID string) (*nodeData, error) {
+// loadNodeData loads the event inventory and the snapshot projection that is
+// valid at the requested instant. A positive `at` uses the newest stored
+// snapshot at or before `at`; it never falls back to a later/current snapshot,
+// so historical pages cannot be polluted by current state.
+func (s *Service) loadNodeData(ctx context.Context, p management.Principal, eventID string, at int64) (*nodeData, error) {
 	rows, err := s.store.ListMonitoringNodes(ctx, p.AllowedEvents(), eventID, store.MonitoringMaxNodes)
 	if err != nil {
 		if store.IsInvalidArgument(err) {
@@ -109,7 +116,12 @@ func (s *Service) loadNodeData(ctx context.Context, p management.Principal, even
 		}
 		return nil, ErrUnavailable
 	}
-	snapshotRows, err := s.store.MonitoringLatestSnapshots(ctx, p.AllowedEvents(), eventID, store.MonitoringMaxNodes)
+	var snapshotRows []store.MonitoringSnapshotRow
+	if at > 0 {
+		snapshotRows, err = s.store.MonitoringLatestSnapshotsAsOf(ctx, p.AllowedEvents(), eventID, at, store.MonitoringMaxNodes)
+	} else {
+		snapshotRows, err = s.store.MonitoringLatestSnapshots(ctx, p.AllowedEvents(), eventID, store.MonitoringMaxNodes)
+	}
 	if err != nil {
 		if store.IsInvalidArgument(err) {
 			return nil, ErrInvalidArgument
@@ -123,7 +135,31 @@ func (s *Service) loadNodeData(ctx context.Context, p management.Principal, even
 		}
 		snapshots[row.NodeID] = parseSnapshotBody(row.Body)
 	}
-	return &nodeData{rows: rows, snapshots: snapshots, now: s.nowSeconds()}, nil
+	return &nodeData{rows: rows, snapshots: snapshots, now: s.nowSeconds(), asOf: at}, nil
+}
+
+// observationAgeSeconds is the age of an observation relative to the query
+// instant (historical or current), clamped at zero for clock skew.
+func observationAgeSeconds(queryAt, observedAt, now int64) int64 {
+	reference := now
+	if queryAt > 0 {
+		reference = queryAt
+	}
+	age := reference - observedAt
+	if age < 0 {
+		age = 0
+	}
+	return age
+}
+
+// observationStale reports whether an observation is older than the node's
+// cadence window at the query instant.
+func observationStale(ageSeconds int64, cadence *int64) bool {
+	limit := management.DefaultStaleSeconds
+	if cadence != nil && *cadence*3 > limit {
+		limit = *cadence * 3
+	}
+	return ageSeconds > limit
 }
 
 func derivedStatus(row store.MonitoringNodeRow, now int64) string {
@@ -338,7 +374,7 @@ func (s *Service) Nodes(ctx context.Context, p management.Principal, eventID str
 	if filter.Offset > 100000 {
 		return nil, ErrInvalidArgument
 	}
-	data, err := s.loadNodeData(ctx, p, eventID)
+	data, err := s.loadNodeData(ctx, p, eventID, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -356,11 +392,15 @@ func (s *Service) Nodes(ctx context.Context, p management.Principal, eventID str
 
 // Node returns one node's bounded detail including the frozen snapshot
 // projection, config history and the latest rev-7 traffic state metadata.
-func (s *Service) Node(ctx context.Context, p management.Principal, eventID, nodeID string) (*NodeDetail, error) {
+func (s *Service) Node(ctx context.Context, p management.Principal, eventID, nodeID string, at int64) (*NodeDetail, error) {
 	if _, err := s.authorizedEvent(ctx, p, eventID); err != nil {
 		return nil, err
 	}
 	if !store.IsUUIDv4(nodeID) {
+		return nil, ErrInvalidArgument
+	}
+	now := s.nowSeconds()
+	if at < 0 || at > now+300 {
 		return nil, ErrInvalidArgument
 	}
 	detail, err := s.store.GetNodeDetail(ctx, p.AllowedEvents(), eventID, nodeID)
@@ -373,22 +413,51 @@ func (s *Service) Node(ctx context.Context, p management.Principal, eventID, nod
 		}
 		return nil, ErrUnavailable
 	}
-	snapshot := parseSnapshotBody(detail.LatestSnapshot)
-	now := s.nowSeconds()
+	var snapshot *SnapshotView
+	var observationAt *int64
+	historical := at > 0
+	if historical {
+		row, snapErr := s.store.MonitoringSnapshotAsOf(ctx, p.AllowedEvents(), eventID, nodeID, at)
+		switch {
+		case snapErr == nil:
+			snapshot = parseSnapshotBody(row.Body)
+			collected := row.CollectedAt
+			observationAt = &collected
+		case errors.Is(snapErr, store.ErrNotFound):
+			// Honest unavailable: no snapshot existed at or before `at`.
+			snapshot = nil
+		case store.IsInvalidArgument(snapErr):
+			return nil, ErrInvalidArgument
+		default:
+			return nil, ErrUnavailable
+		}
+	} else if len(detail.LatestSnapshot) > 0 {
+		snapshot = parseSnapshotBody(detail.LatestSnapshot)
+		if detail.LatestSnapshotAt != nil {
+			collected := *detail.LatestSnapshotAt
+			observationAt = &collected
+		}
+	}
 	row := store.MonitoringNodeRow{
 		NodeID: detail.NodeID, EventID: detail.EventID, NodeClass: detail.NodeClass, State: detail.State,
 		CreatedAt: detail.CreatedAt, LastSeenAt: detail.LastSeenAt, RetiredAt: detail.RetiredAt,
 		ConfigVersion: detail.ConfigVersion, CadenceSeconds: detail.CadenceSeconds,
 		LatestSnapshotAt: detail.LatestSnapshotAt, LatestReportID: detail.LatestReportID, Alias: detail.Alias,
 	}
-	out := &NodeDetail{Node: buildNodeRow(row, snapshot, now), Snapshot: snapshot, ConfigHistory: []ConfigHistoryView{}}
+	out := &NodeDetail{
+		Node: buildNodeRow(row, snapshot, now), Snapshot: snapshot, ConfigHistory: []ConfigHistoryView{},
+		AsOf: at, ObservationAt: observationAt, SnapshotIsHistorical: historical,
+	}
+	if observationAt != nil {
+		age := observationAgeSeconds(at, *observationAt, now)
+		out.ObservationAgeSeconds = &age
+	}
 	history, err := s.store.ListConfigHistory(ctx, nodeID, 50)
 	if err == nil {
 		out.ConfigHistory = configHistoryViews(history)
 	}
 	return out, nil
 }
-
 func configHistoryViews(history []store.ConfigHistoryEntry) []ConfigHistoryView {
 	out := make([]ConfigHistoryView, 0, len(history))
 	for _, entry := range history {
@@ -434,9 +503,6 @@ func (s *Service) MetricsHistory(ctx context.Context, p management.Principal, ev
 	}
 	requested := step
 	span := window.To - window.From
-	// Bucket size is raised until the point count fits the hard cap. The raised
-	// step is allowed to exceed 3600 s for wide windows (e.g. 30 d → 4320 s), so
-	// the series is downsampled instead of silently dropping points.
 	minStep := (span + MaxChartPoints - 1) / MaxChartPoints
 	if minStep < 1 {
 		minStep = 1
@@ -465,18 +531,68 @@ func (s *Service) MetricsHistory(ctx context.Context, p management.Principal, ev
 		}
 	}
 	sort.SliceStable(points, func(i, j int) bool { return points[i].At < points[j].At })
+	// Duplicate timestamps from multiple retained sub-buckets: keep the newest
+	// value once so the chart and rate derivation never see ambiguous instants.
+	deduped := points[:0]
+	for i := range points {
+		if i > 0 && points[i].At == points[i-1].At {
+			deduped[len(deduped)-1] = points[i]
+			continue
+		}
+		deduped = append(deduped, points[i])
+	}
+	points = deduped
 	if len(points) > MaxChartPoints {
 		points = points[len(points)-MaxChartPoints:]
+	}
+	// Host counter epochs come from the snapshot stream: the metrics report does
+	// not carry counter_epoch, so this is the only honest epoch marker. A change
+	// breaks the cumulative counter line and suppresses the derived rate.
+	epochRows, err := s.store.MonitoringCounterEpochs(ctx, p.AllowedEvents(), eventID, nodeID, window.From, window.To, 200)
+	if err != nil {
+		if store.IsInvalidArgument(err) {
+			return nil, ErrInvalidArgument
+		}
+		return nil, ErrUnavailable
+	}
+	changes := make([]CounterEpochChange, 0, len(epochRows))
+	for _, change := range epochRows {
+		changes = append(changes, CounterEpochChange{At: change.At, Epoch: change.Epoch})
+	}
+	type epochMark struct {
+		at    int64
+		epoch string
+	}
+	marks := make([]epochMark, 0, len(changes)+1)
+	if seed, seedErr := s.store.MonitoringSnapshotAsOf(ctx, p.AllowedEvents(), eventID, nodeID, window.From); seedErr == nil {
+		if epoch := parseCounterEpoch(seed.Body); epoch != "" {
+			marks = append(marks, epochMark{at: window.From, epoch: epoch})
+		}
+	}
+	for _, change := range changes {
+		if len(marks) > 0 && marks[len(marks)-1].epoch == change.Epoch {
+			continue
+		}
+		marks = append(marks, epochMark{at: change.At, epoch: change.Epoch})
+	}
+	currentEpoch := ""
+	currentMark := 0
+	for i := range points {
+		for currentMark < len(marks) && marks[currentMark].at <= points[i].At {
+			currentEpoch = marks[currentMark].epoch
+			currentMark++
+		}
+		points[i].CounterEpoch = currentEpoch
+		if i > 0 && currentEpoch != "" && points[i-1].CounterEpoch != "" && currentEpoch != points[i-1].CounterEpoch {
+			points[i].ResetBefore = true
+		}
 	}
 	deriveNICRates(points, effectiveStep)
 	return &MetricsHistory{
 		NodeID: nodeID, From: window.From, To: window.To, StepSeconds: effectiveStep,
-		Points: points, Truncated: effectiveStep > requested,
+		Points: points, Truncated: effectiveStep > requested, CounterEpochs: changes,
 	}, nil
 }
-
-// Overview aggregates the event inventory, freshness, coverage and source
-// availability. It never computes a health score or a byte total.
 func (s *Service) Overview(ctx context.Context, p management.Principal, eventID string, from, to int64) (*Overview, error) {
 	event, err := s.authorizedEvent(ctx, p, eventID)
 	if err != nil {
@@ -486,7 +602,7 @@ func (s *Service) Overview(ctx context.Context, p management.Principal, eventID 
 	if err != nil {
 		return nil, err
 	}
-	data, err := s.loadNodeData(ctx, p, eventID)
+	data, err := s.loadNodeData(ctx, p, eventID, window.To)
 	if err != nil {
 		return nil, err
 	}
@@ -505,6 +621,7 @@ func (s *Service) Overview(ctx context.Context, p management.Principal, eventID 
 			CreatedAt: event.CreatedAt, ArchivedAt: event.ArchivedAt, PurgeAfter: event.PurgeAfter,
 			DataPurgedAt: event.DataPurgedAt},
 		GeneratedAt:  s.nowSeconds(),
+		AsOf:         window.To,
 		Window:       &window,
 		Sources:      sourceAggregates(data.snapshots),
 		RecentEvents: []TimelineItem{},
@@ -787,12 +904,16 @@ func addRouteCounts(dst *RouteCounts, src RouteCounts) {
 }
 
 // WindowsWall returns the bounded Windows terminal wall payload.
-func (s *Service) WindowsWall(ctx context.Context, p management.Principal, eventID string, filter NodeFilter) (*WindowsWall, error) {
+func (s *Service) WindowsWall(ctx context.Context, p management.Principal, eventID string, at int64, filter NodeFilter) (*WindowsWall, error) {
 	if _, err := s.authorizedEvent(ctx, p, eventID); err != nil {
 		return nil, err
 	}
+	now := s.nowSeconds()
+	if at < 0 || at > now+300 {
+		return nil, ErrInvalidArgument
+	}
 	filter.Class = store.NodeClassWindowsTerminal
-	data, err := s.loadNodeData(ctx, p, eventID)
+	data, err := s.loadNodeData(ctx, p, eventID, at)
 	if err != nil {
 		return nil, err
 	}
@@ -805,21 +926,29 @@ func (s *Service) WindowsWall(ctx context.Context, p management.Principal, event
 	if filter.Offset < 0 {
 		filter.Offset = 0
 	}
-	now := s.nowSeconds()
 	wall := &WindowsWall{Nodes: []WindowsNode{}, Limit: filter.Limit, Offset: filter.Offset,
-		Summary: windowsSummary(data, now)}
+		Summary: windowsSummary(data, now), AsOf: at}
 	all := make([]WindowsNode, 0, len(data.rows))
 	for _, row := range data.rows {
 		if row.NodeClass != store.NodeClassWindowsTerminal {
 			continue
 		}
+		existedAt := at == 0 || row.CreatedAt <= at
+		if row.RetiredAt != nil && at > 0 && at >= *row.RetiredAt {
+			existedAt = false
+		}
 		node := WindowsNode{
 			NodeID: row.NodeID, DisplayAlias: row.Alias, DerivedStatus: derivedStatus(row, now),
 			LastSeenAt: row.LastSeenAt, LatestSnapshotAt: row.LatestSnapshotAt,
-			Mismatch: windowsSelectionMismatch(data.snapshots[row.NodeID].GetTerminal()),
+			ExistedAt: existedAt,
 		}
 		snapshot := data.snapshots[row.NodeID]
 		if snapshot != nil && !snapshot.ParseErr {
+			collected := snapshot.CollectedAt
+			node.ObservationAt = &collected
+			age := observationAgeSeconds(at, collected, now)
+			node.ObservationAgeSeconds = &age
+			node.StaleObservation = observationStale(age, row.CadenceSeconds)
 			if snapshot.AgentVersion != "" {
 				version := snapshot.AgentVersion
 				node.AgentVersion = &version
@@ -862,6 +991,9 @@ func (s *Service) WindowsWall(ctx context.Context, p management.Principal, event
 		all = append(all, node)
 	}
 	sort.SliceStable(all, func(i, j int) bool {
+		if all[i].Mismatch != all[j].Mismatch {
+			return all[i].Mismatch
+		}
 		if all[i].DerivedStatus != all[j].DerivedStatus {
 			return statusRank(all[i].DerivedStatus) < statusRank(all[j].DerivedStatus)
 		}
@@ -882,7 +1014,6 @@ func (s *Service) WindowsWall(ctx context.Context, p management.Principal, event
 	wall.Nodes = all[start:end]
 	return wall, nil
 }
-
 func statusRank(status string) int {
 	switch status {
 	case "revoked":
@@ -907,19 +1038,38 @@ func (s *Service) Topology(ctx context.Context, p management.Principal, eventID 
 	if _, err := s.authorizedEvent(ctx, p, eventID); err != nil {
 		return nil, err
 	}
+	now := s.nowSeconds()
 	if at == 0 {
-		at = s.nowSeconds()
+		at = now
 	}
-	if at < 0 {
+	if at < 0 || at > now+300 {
 		return nil, ErrInvalidArgument
 	}
-	data, err := s.loadNodeData(ctx, p, eventID)
+	// Historical mode always uses the snapshot at-or-before `at`; the current
+	// node_latest snapshot is never substituted for a historical instant.
+	data, err := s.loadNodeData(ctx, p, eventID, at)
 	if err != nil {
 		return nil, err
 	}
-	now := s.nowSeconds()
 	topology := &Topology{At: at, Windows: []TopologyWindowsNode{}, Linux: []TopologyLinuxNode{},
 		Edges: []TopologyEdge{}}
+	resolveAt := func(nodeID string, sampledAt int64, fallback int64) (map[string]string, int64) {
+		instant := sampledAt
+		if instant <= 0 {
+			instant = fallback
+		}
+		if instant <= 0 || instant > at {
+			instant = at
+		}
+		entries, version, resolveErr := s.store.ResolveMapping(ctx, eventID, nodeID, instant)
+		if resolveErr != nil {
+			return map[string]string{}, 0
+		}
+		if entries == nil {
+			entries = map[string]string{}
+		}
+		return entries, int64(version)
+	}
 	linux := map[string]*TopologyLinuxNode{}
 	for _, row := range data.rows {
 		if row.NodeClass != store.NodeClassLinuxVPS {
@@ -935,35 +1085,58 @@ func (s *Service) Topology(ctx context.Context, p management.Principal, eventID 
 			continue
 		}
 		topology.Summary.WindowsNodes++
-		entries, version, resolveErr := s.store.ResolveMapping(ctx, eventID, row.NodeID, at)
-		if resolveErr != nil && !errors.Is(resolveErr, store.ErrNotFound) {
-			if store.IsInvalidArgument(resolveErr) {
-				return nil, ErrInvalidArgument
-			}
-			return nil, ErrUnavailable
+		existedAt := row.CreatedAt <= at
+		if row.RetiredAt != nil && at >= *row.RetiredAt {
+			existedAt = false
 		}
-		if entries == nil {
-			entries = map[string]string{}
+		node := TopologyWindowsNode{
+			NodeID: row.NodeID, DisplayAlias: row.Alias, DerivedStatus: derivedStatus(row, now),
+			ResolvedRoutes: map[string]string{}, UnmappedTokens: []string{},
+			ExistedAt: existedAt, SelectionState: "unavailable",
 		}
-		node := TopologyWindowsNode{NodeID: row.NodeID, DisplayAlias: row.Alias,
-			DerivedStatus: derivedStatus(row, now), MappingVersion: version,
-			ResolvedRoutes: entries, UnmappedTokens: []string{}, Mismatch: false}
 		snapshot := data.snapshots[row.NodeID]
-		terminal := snapshot.GetTerminal()
-		if terminal != nil {
-			node.SelectedRoute = terminal.Selection.Route
-			node.SelectionState = terminal.Selection.Availability
-			node.ActiveByRoute = routeCountsFromPointers(terminal.ActiveConnections.ByRoute)
-			node.ActiveTotal = terminal.ActiveConnections.Total
-			node.Mismatch = windowsSelectionMismatch(terminal)
-			if terminal.Selection.ReasonCode != nil && *terminal.Selection.ReasonCode == "route_unbound" {
-				node.RouteUnbound = true
+		if !existedAt {
+			snapshot = nil
+		}
+		if snapshot != nil && !snapshot.ParseErr {
+			collected := snapshot.CollectedAt
+			node.ObservationAt = &collected
+			age := observationAgeSeconds(at, collected, now)
+			node.ObservationAgeSeconds = &age
+			node.StaleObservation = observationStale(age, row.CadenceSeconds)
+			terminal := snapshot.Terminal
+			if terminal != nil {
+				selectionAt := terminal.Selection.SampledAt
+				activeAt := terminal.ActiveConnections.SampledAt
+				if selectionAt > 0 {
+					value := selectionAt
+					node.SelectionSampledAt = &value
+				}
+				if activeAt > 0 {
+					value := activeAt
+					node.ActiveSampledAt = &value
+				}
+				// Each claim is resolved against the mapping effective at its own
+				// sampled instant; they may legitimately differ across a mapping
+				// change. The displayed routes are the selection-side association.
+				selectionEntries, selectionVersion := resolveAt(row.NodeID, terminal.Selection.SampledAt, snapshot.CollectedAt)
+				_, activeVersion := resolveAt(row.NodeID, terminal.ActiveConnections.SampledAt, snapshot.CollectedAt)
+				node.ResolvedRoutes = selectionEntries
+				node.SelectionMappingVersion = selectionVersion
+				node.ActiveMappingVersion = activeVersion
+				node.MappingVersion = int(selectionVersion)
+				node.SelectedRoute = terminal.Selection.Route
+				node.SelectionState = terminal.Selection.Availability
+				node.ActiveByRoute = routeCountsFromPointers(terminal.ActiveConnections.ByRoute)
+				node.ActiveTotal = terminal.ActiveConnections.Total
+				node.Mismatch = windowsSelectionMismatch(terminal)
+				if terminal.Selection.ReasonCode != nil && *terminal.Selection.ReasonCode == "route_unbound" {
+					node.RouteUnbound = true
+				}
 			}
-		} else {
-			node.SelectionState = "unavailable"
 		}
 		for _, token := range []string{"a_reality", "a_hy2", "b_reality", "b_hy2"} {
-			if _, ok := entries[token]; !ok {
+			if _, ok := node.ResolvedRoutes[token]; !ok {
 				node.UnmappedTokens = append(node.UnmappedTokens, token)
 			}
 		}
@@ -978,7 +1151,7 @@ func (s *Service) Topology(ctx context.Context, p management.Principal, eventID 
 		if node.Mismatch {
 			topology.Summary.Mismatch++
 		}
-		for token, target := range entries {
+		for token, target := range node.ResolvedRoutes {
 			topology.Edges = append(topology.Edges, TopologyEdge{
 				WindowsNodeID: row.NodeID, RouteToken: token, LinuxNodeID: target,
 			})
@@ -1008,7 +1181,6 @@ func (s *Service) Topology(ctx context.Context, p management.Principal, eventID 
 	})
 	return topology, nil
 }
-
 func roleLabel(token string) string {
 	switch token {
 	case "a_reality":
@@ -1054,7 +1226,7 @@ func (s *Service) Timeline(ctx context.Context, p management.Principal, eventID 
 	if limit > store.MonitoringMaxTimelineRows {
 		limit = store.MonitoringMaxTimelineRows
 	}
-	data, err := s.loadNodeData(ctx, p, eventID)
+	data, err := s.loadNodeData(ctx, p, eventID, 0)
 	if err != nil {
 		return nil, err
 	}

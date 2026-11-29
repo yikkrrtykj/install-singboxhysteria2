@@ -12,6 +12,7 @@ import EmptyState from '@/components/ds/EmptyState.vue'
 import KpiTile from '@/components/ds/KpiTile.vue'
 import {
   ROUTE_TOKENS,
+  formatAge,
   formatEpoch,
   formatNumber,
   routeTokenLabel,
@@ -21,6 +22,7 @@ const scope = useMonitoringScope()
 const { ui } = scope
 const { selectedEventId } = storeToRefs(ui)
 
+const historical = computed(() => ui.mode === 'historical' || ui.timePreset === 'custom')
 const at = computed(() => scope.window.value.to)
 
 const topology = useQuery(
@@ -47,7 +49,7 @@ function linuxById(nodeId: string): string {
   <div class="page">
     <PageHeader
       title="A/B 关联"
-      subtitle="按窗口结束时刻解析不可变的路由映射版本，展示逻辑关联；它不是物理网络拓扑，也不代表端到端路径或每终端带宽。"
+      :subtitle="historical ? `历史时点 ${formatEpoch(at, { utc: ui.utc })}：使用该时点之前最近的终端快照，并按每条观测自己的 sampled_at 解析映射版本；派生状态仍为当前状态。` : '按当前观测解析不可变的路由映射版本，展示逻辑关联；它不是物理网络拓扑，也不代表端到端路径或每终端带宽。'"
     >
       <template #meta>
         <div class="row wrap">
@@ -92,10 +94,15 @@ function linuxById(nodeId: string): string {
                 <div class="topology-node__head">
                   <div class="topology-node__title">
                     <span class="strong">{{ node.display_alias || node.node_id }}</span>
-                    <span class="tiny faint mono">映射 v{{ node.mapping_version || '—' }}</span>
+                    <span class="tiny faint mono">
+                      selection 映射 v{{ node.selection_mapping_version || '—' }} ·
+                      active 映射 v{{ node.active_connections_mapping_version || '—' }}
+                    </span>
                   </div>
                   <div class="row">
-                    <StatusPill :status="node.derived_status" />
+                    <StatusPill :status="node.derived_status" title="当前状态" />
+                    <span v-if="node.existed_at === false" class="badge">该时点未注册/已撤销</span>
+                    <span v-if="node.stale_observation" class="badge">观测陈旧</span>
                     <span v-if="node.selected_active_mismatch" class="badge">不一致</span>
                     <span v-if="node.route_unbound" class="badge">未绑定</span>
                   </div>
@@ -109,6 +116,12 @@ function linuxById(nodeId: string): string {
                     {{ routeTokenLabel(token) }}:
                     {{ node.resolved_routes[token] ? linuxById(node.resolved_routes[token]) : '未映射' }}
                   </span>
+                </div>
+                <div class="tiny muted">
+                  观测 {{ node.observation_at ? formatEpoch(node.observation_at, { utc: ui.utc, withSeconds: true }) : '不可用' }}
+                  <template v-if="node.observation_age_seconds !== null">（{{ formatAge(node.observation_age_seconds) }}）</template>
+                  · selection sampled {{ node.selection_sampled_at ? formatEpoch(node.selection_sampled_at, { utc: ui.utc, withSeconds: true }) : '—' }}
+                  · active sampled {{ node.active_connections_sampled_at ? formatEpoch(node.active_connections_sampled_at, { utc: ui.utc, withSeconds: true }) : '—' }}
                 </div>
                 <div class="tiny muted">
                   活动连接总计 {{ formatNumber(node.active_total) }} · 未映射 token

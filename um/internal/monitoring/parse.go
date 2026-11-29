@@ -17,13 +17,13 @@ import (
 // snapshotDoc is the minimal display projection of a stored base snapshot. It
 // intentionally ignores traffic_observation and any future additive member.
 type snapshotDoc struct {
-	V              *int    `json:"v"`
-	Type           string  `json:"type"`
-	ReportID       string  `json:"report_id"`
-	CollectedAt    int64   `json:"collected_at"`
-	ContractRev    *int    `json:"contract_revision"`
-	CounterEpoch   string  `json:"counter_epoch"`
-	Agent          struct {
+	V            *int   `json:"v"`
+	Type         string `json:"type"`
+	ReportID     string `json:"report_id"`
+	CollectedAt  int64  `json:"collected_at"`
+	ContractRev  *int   `json:"contract_revision"`
+	CounterEpoch string `json:"counter_epoch"`
+	Agent        struct {
 		Version string `json:"version"`
 		UptimeS int64  `json:"uptime_s"`
 	} `json:"agent"`
@@ -73,9 +73,9 @@ type snapshotDoc struct {
 			ReasonCode   *string `json:"reason_code"`
 		} `json:"selection"`
 		ActiveConnections struct {
-			Availability string   `json:"availability"`
-			SampledAt    int64    `json:"sampled_at"`
-			Total        *int64   `json:"total"`
+			Availability string            `json:"availability"`
+			SampledAt    int64             `json:"sampled_at"`
+			Total        *int64            `json:"total"`
 			ByRoute      map[string]*int64 `json:"by_route"`
 		} `json:"active_connections"`
 	} `json:"terminal"`
@@ -209,6 +209,22 @@ func routeCountsFromPointers(values map[string]*int64) RouteCounts {
 	return counts
 }
 
+// parseCounterEpoch extracts the frozen rev-5 host counter epoch from a stored
+// snapshot body. Metrics reports do not carry it; the snapshot stream is the
+// authoritative epoch marker for NIC counter differencing.
+func parseCounterEpoch(body []byte) string {
+	if len(body) == 0 || len(body) > store.MonitoringMaxSnapshotBytes {
+		return ""
+	}
+	var doc struct {
+		CounterEpoch string `json:"counter_epoch"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return ""
+	}
+	return doc.CounterEpoch
+}
+
 // metricsDoc is the minimal display projection of one stored metrics report.
 type metricsDoc struct {
 	CollectedAt  int64             `json:"collected_at"`
@@ -270,13 +286,23 @@ func deriveNICRates(points []MetricPoint, stepSeconds int64) {
 		stepSeconds = 1
 	}
 	for i := range points {
+		// Preserve reset markers assigned from host counter-epoch transitions; the
+		// rate derivation must never difference cumulative totals across an epoch.
+		preset := points[i].ResetBefore
 		points[i].NetRxRateBps = nil
 		points[i].NetTxRateBps = nil
-		points[i].ResetBefore = false
+		points[i].ResetBefore = preset
 		if i == 0 {
 			continue
 		}
 		prev, cur := points[i-1], points[i]
+		if preset {
+			continue
+		}
+		if prev.CounterEpoch != "" && cur.CounterEpoch != "" && prev.CounterEpoch != cur.CounterEpoch {
+			points[i].ResetBefore = true
+			continue
+		}
 		dt := cur.At - prev.At
 		if dt <= 0 {
 			points[i].ResetBefore = true

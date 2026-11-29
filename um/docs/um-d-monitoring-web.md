@@ -59,15 +59,22 @@ Event-scoped, bounded, stable-ordered queries; one query per concern; no writes:
   `MonitoringMappingChanges` (each bounded),
 - `MonitoringObservationGaps` (900 s bucket derivation, window ≤7 d, bounded).
 
-Schema v15 is an **additive index-only** migration (no data rewrite):
+Schema v15 is an **additive index-only** migration; schema v16 adds the
+historical snapshot-as-of index. No data rewrite and no storage semantics change:
 
 ```
-idx_report_metrics_node_collected(node_id, collected_at)
-idx_report_metrics_event_collected(event_id, collected_at)
-idx_snapshots_node_collected(node_id, collected_at)
-idx_report_events_event_at(event_id, event_at)
-idx_node_config_history_event_effective(event_id, effective_from DESC)
+v15: idx_report_metrics_node_collected(node_id, collected_at)
+     idx_report_metrics_event_collected(event_id, collected_at)
+     idx_snapshots_node_collected(node_id, collected_at)
+     idx_report_events_event_at(event_id, event_at)
+     idx_node_config_history_event_effective(event_id, effective_from DESC)
+v16: idx_snapshots_event_collected(event_id, collected_at)
 ```
+
+Historical reads (`MonitoringSnapshotAsOf`, `MonitoringLatestSnapshotsAsOf`,
+`MonitoringCounterEpochs`) never return observations later than the requested
+instant; counter-epoch transitions are derived from the snapshot stream because
+the rev-6 metrics report does not carry `counter_epoch`.
 
 ### Service (`um/internal/monitoring`)
 
@@ -80,6 +87,13 @@ Bounded DTO aggregation with explicit honest-data rules:
   mismatch is only claimed when both observations are available and active > 0;
 - topology resolves the immutable route-mapping version **at the requested
   instant**, so historical windows are not reinterpreted with a current mapping;
+  the selection and active-connection claims are resolved independently at their
+  own `sampled_at` (they may span a mapping change), and nodes that did not
+  exist/were revoked at that instant are reported unavailable instead of using
+  current state;
+- node detail, Windows wall and topology accept `at`; overview exposes `as_of`
+  for its snapshot-derived panels while node status totals are labelled current
+  state;
 - timeline merges recorded rows and marks derived items (`derived:true`) with a
   closed `source` token; gaps are bucket-resolution, never an exact outage time;
 - traffic returns availability/freshness/coverage only — no lower-bound byte
@@ -118,8 +132,17 @@ The OpenAPI contract is `um/docs/um-c-auth-api.openapi.json` (`monitoring` tag,
   every conversion goes through tested formatters (`src/utils/format.ts`).
 - Route-level code splitting: initial authenticated bundle ≈155 kB
   (58 kB gzip); uPlot/node-detail chunk ≈72 kB loaded only on node detail.
-- Cache/abort layer (`src/api/query.ts`): TTL + de-dup + max 4 concurrent +
-  hard `resetScope()` on event switch/logout/session expiry.
+- Cache/abort layer (`src/api/query.ts`): TTL + de-dup + bounded queue and
+  concurrency, per-request timeout, generation-bound results, queue cancellation,
+  force-refresh supersession, and hard `resetScope()` on event switch / logout /
+  session expiry / role change. `useQuery` clears reactive page state on reset
+  and never writes a late/aborted/other-scope response; protected requests are
+  not re-issued after logout/expiry.
+- Protocol traffic UI (`components/traffic/*`, `utils/traffic.ts`): typed
+  `/web/api/traffic/latest|history` consumption, B/s formatting, lower-bound
+  (`≥`) labels, per-inbound selector, epoch/gap-aware linked charts, stale/
+  unavailable handling, and event-level aggregation only when sampling window,
+  quality, freshness and observation time are compatible.
 - Global scope in the URL only on monitoring routes; management/account URLs
   stay canonical.
 - CSP is unchanged (`default-src 'self'`, `script-src 'self'`,
@@ -147,10 +170,14 @@ go build -o /tmp/um-c-e2e ./cmd/um-c-e2e
 cd web && npx playwright test          # single worker, sequential files
 ```
 
-Optional real-SQLite performance run (150 nodes, 30 days of 900 s buckets):
+Real-SQLite performance runs (opt-in):
 
 ```bash
-cd um && UM_D_PERF=1 go test ./internal/monitoring -run TestMonitoringPerformance -v -timeout 20m
+cd um
+UM_D_PERF=1 go test ./internal/monitoring -run TestMonitoringPerformance -v -timeout 20m
+# expanded closure dataset: 2 events, 300 nodes, 30 d @900 s, 30 s density subset,
+# non-empty timeline, multi-protocol traffic, concurrent queries during ingest:
+UM_D_PERF=1 go test ./internal/monitoring -run TestMonitoringPerformanceFull -v -timeout 30m
 ```
 
 ## 4. Hard boundaries (unchanged by this milestone)

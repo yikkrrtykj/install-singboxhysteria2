@@ -12,13 +12,13 @@ import (
 func TestParseSnapshotBodyProjectsFrozenFieldsOnly(t *testing.T) {
 	doc := map[string]any{
 		"v": 1, "type": "snapshot", "report_id": "7c1e4b9a-2d3f-4e5a-8b6c-9d0e1f2a3b4c",
-		"collected_at": 1795622400,
-		"agent":        map[string]any{"version": "1.1.0", "uptime_s": 60},
-		"host":         map[string]any{"os": "linux", "kernel": "6.8.0", "arch": "amd64"},
-		"availability": map[string]string{"system": "ok", "services": "partial"},
+		"collected_at":  1795622400,
+		"agent":         map[string]any{"version": "1.1.0", "uptime_s": 60},
+		"host":          map[string]any{"os": "linux", "kernel": "6.8.0", "arch": "amd64"},
+		"availability":  map[string]string{"system": "ok", "services": "partial"},
 		"counter_epoch": "5f0c2d7a91b4e6c8a3d1f9052b7e4c6a",
-		"system":       map[string]any{"cpu_pct": 12.5, "load1": nil, "mem_total_bytes": 1000, "mem_used_bytes": 500},
-		"services":     []any{map[string]any{"name": "sing-box", "state": "active"}},
+		"system":        map[string]any{"cpu_pct": 12.5, "load1": nil, "mem_total_bytes": 1000, "mem_used_bytes": 500},
+		"services":      []any{map[string]any{"name": "sing-box", "state": "active"}},
 		"protocols": []any{map[string]any{"kind": "reality", "inbound_tag": "vless-in",
 			"state": "up", "reason": "ok", "observed_at": 1795622399}},
 		"traffic": []any{},
@@ -154,6 +154,39 @@ func TestParseMetricsBodyAndNICRateDerivation(t *testing.T) {
 	raw, _ = json.Marshal(doc)
 	if got, _ := parseMetricsBody(raw, 5); len(got) != 5 {
 		t.Fatalf("sample cap not applied: %d", len(got))
+	}
+}
+
+func TestDeriveNICRatesBreaksOnCounterEpochChange(t *testing.T) {
+	first := int64(1000)
+	second := int64(2000)
+	third := int64(2500)
+	points := []MetricPoint{
+		{At: 100, NetRxBytesTotal: &first, CounterEpoch: "epoch-a"},
+		{At: 160, NetRxBytesTotal: &second, CounterEpoch: "epoch-a"},
+		// Same cumulative counter can only continue inside one host epoch; an
+		// epoch change must break the line and suppress the derived rate.
+		{At: 220, NetRxBytesTotal: &third, CounterEpoch: "epoch-b"},
+	}
+	deriveNICRates(points, 60)
+	if points[1].NetRxRateBps == nil || *points[1].NetRxRateBps != float64(second-first)/60.0 {
+		t.Fatalf("in-epoch rate = %+v", points[1])
+	}
+	if !points[2].ResetBefore || points[2].NetRxRateBps != nil {
+		t.Fatalf("epoch change not treated as reset: %+v", points[2])
+	}
+}
+
+func TestDeriveNICRatesDuplicateTimestampsAreNotDifferenced(t *testing.T) {
+	a := int64(1000)
+	b := int64(1500)
+	points := []MetricPoint{
+		{At: 100, NetRxBytesTotal: &a},
+		{At: 100, NetRxBytesTotal: &b},
+	}
+	deriveNICRates(points, 60)
+	if points[1].NetRxRateBps != nil || !points[1].ResetBefore {
+		t.Fatalf("duplicate timestamp produced a fabricated rate: %+v", points[1])
 	}
 }
 

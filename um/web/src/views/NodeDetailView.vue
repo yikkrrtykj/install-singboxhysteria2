@@ -10,6 +10,7 @@ import StatusPill from '@/components/ds/StatusPill.vue'
 import MeterBar from '@/components/ds/MeterBar.vue'
 import ErrorState from '@/components/ds/ErrorState.vue'
 import TimeSeriesChart from '@/components/charts/TimeSeriesChart.vue'
+import NodeTrafficPanel from '@/components/traffic/NodeTrafficPanel.vue'
 import {
   formatAge,
   formatBytes,
@@ -27,16 +28,38 @@ const scope = useMonitoringScope()
 const { ui } = scope
 const { selectedEventId } = storeToRefs(ui)
 const nodeId = computed(() => String(route.params.nodeId ?? ''))
+// A custom range or explicit historical mode means "show the observation at the
+// selected instant"; live mode keeps showing the current latest snapshot.
+const historical = computed(() => scope.ui.mode === 'historical' || scope.ui.timePreset === 'custom')
+const observationAt = computed(() => (historical.value ? scope.to.value : null))
 
 const detail = useQuery(
-  () => (selectedEventId.value && nodeId.value ? `mon:node:${selectedEventId.value}:${nodeId.value}` : ''),
-  (signal) => fetchNodeDetail(selectedEventId.value, nodeId.value, signal),
+  () =>
+    selectedEventId.value && nodeId.value
+      ? `mon:node:${selectedEventId.value}:${nodeId.value}:${observationAt.value ?? 'latest'}`
+      : '',
+  (signal) => fetchNodeDetail(selectedEventId.value, nodeId.value, observationAt.value, signal),
   { ttlMs: 10_000, watchSources: scope.watchSources },
 )
 
 const node = computed(() => detail.data.value?.node ?? null)
 const snapshot = computed(() => detail.data.value?.snapshot ?? null)
 const configHistory = computed(() => detail.data.value?.config_history ?? [])
+
+// Effective-dated configuration: the version in force at the observed instant
+// (historical mode) or at the current latest observation.
+const effectiveConfigVersion = computed<number | null>(() => {
+  const reference = historical.value
+    ? (detail.data.value?.observation_at ?? scope.to.value)
+    : Math.floor(Date.now() / 1000)
+  let version: number | null = null
+  for (const entry of configHistory.value) {
+    if (entry.effective_from <= reference) {
+      if (version === null || entry.config_version > version) version = entry.config_version
+    }
+  }
+  return version
+})
 
 const metrics = useQuery(
   () =>
@@ -61,9 +84,17 @@ const nodeEvents = computed<TimelineItem[]>(() =>
   (nodeTimeline.data.value?.items ?? []).filter((item) => item.node_id === nodeId.value),
 )
 
-const markers = computed(() =>
-  nodeEvents.value.map((item) => ({ at: item.at, label: item.title, severity: item.severity })),
-)
+const markers = computed(() => {
+  const list: Array<{ at: number; label: string; severity?: string }> = nodeEvents.value.map((item) => ({
+    at: item.at,
+    label: item.title,
+    severity: item.severity,
+  }))
+  for (const change of metrics.data.value?.counter_epoch_changes ?? []) {
+    list.push({ at: change.at, label: 'counter epoch', severity: 'info' })
+  }
+  return list
+})
 
 const cpuPoints = computed(() =>
   (metrics.data.value?.points ?? []).map((point) => ({ at: point.at, cpu: point.cpu_pct })),
@@ -118,7 +149,7 @@ const samples = computed(() => metrics.data.value?.points.length ?? 0)
   <div class="page">
     <PageHeader
       :title="node?.display_alias || node?.node_id || '节点详情'"
-      :subtitle="node ? `Linux VPS · ${formatDuration(node.snapshot_age_seconds)}内快照 · 配置 v${node.config_version ?? '—'}` : '读取节点快照、配置历史与指标'"
+      :subtitle="node ? `Linux VPS · ${historical ? `历史时点 ${formatEpoch(scope.to.value, { utc: ui.utc })}` : `当前状态（最新快照 ${formatDuration(node.snapshot_age_seconds)}前）`} · 配置 v${node.config_version ?? '—'}` : '读取节点快照、配置历史与指标'"
     >
       <template #meta>
         <div class="row wrap">
@@ -161,9 +192,22 @@ const samples = computed(() => metrics.data.value?.points.length ?? 0)
 
       <div class="node-detail-grid">
         <div class="stack-lg">
+          <NodeTrafficPanel
+            :event-id="selectedEventId"
+            :node-id="nodeId"
+            :window="scope.window.value"
+            :historical="historical"
+            :refresh-sources="scope.watchSources"
+            :utc="ui.utc"
+          />
+
+          <div v-if="historical" class="alert alert-info">
+            历史模式：指标图表按所选窗口渲染；上方“当前状态 / 当前快照”区域明确来自最新数据，不代表历史时点状态。
+          </div>
+
           <section class="panel">
             <div class="panel__header">
-              <div class="panel__title">指标历史</div>
+              <div class="panel__title">节点网卡与系统指标（metrics 采样）</div>
               <div class="panel__actions">
                 <span class="tiny muted">
                   {{ samples }} 个采样点 · 步长 {{ metrics.data.value?.step_seconds ?? '—' }}s
@@ -275,10 +319,23 @@ const samples = computed(() => metrics.data.value?.points.length ?? 0)
 
         <div class="stack-lg">
           <section class="panel">
-            <div class="panel__header"><div class="panel__title">快照</div></div>
+            <div class="panel__header">
+              <div class="panel__title">{{ historical ? '历史时点快照' : '当前状态 · 最新快照' }}</div>
+              <StatusPill v-if="historical" status="stale" label="历史观测" />
+            </div>
             <div class="panel__body">
+              <div v-if="detail.data.value?.snapshot_is_historical && detail.data.value?.observation_at" class="alert alert-info tiny">
+                该快照采集于 {{ formatEpoch(detail.data.value.observation_at, { utc: ui.utc, withSeconds: true }) }}
+                （{{ formatAge(detail.data.value.observation_age_seconds) }}），是所请求时点之前最近的一次观测；查询时点之后的数据不会被使用。
+              </div>
+              <div v-else-if="historical" class="alert alert-warn tiny">
+                所请求时点没有可用快照：历史状态不可证明，显示为 unavailable，而不是用当前快照回填。
+              </div>
               <dl class="facts">
                 <div class="facts__row"><dt>采集时间</dt><dd>{{ formatEpoch(snapshot?.collected_at ?? null, { utc: ui.utc, withSeconds: true }) }}</dd></div>
+                <div v-if="detail.data.value?.observation_at" class="facts__row">
+                  <dt>观测年龄</dt><dd>{{ formatAge(detail.data.value.observation_age_seconds) }}</dd>
+                </div>
                 <div class="facts__row"><dt>主机</dt><dd>{{ snapshot ? `${snapshot.host_os} ${snapshot.host_arch}` : '—' }}</dd></div>
                 <div class="facts__row"><dt>内核</dt><dd class="mono small">{{ snapshot?.host_kernel ?? '—' }}</dd></div>
                 <div class="facts__row"><dt>Agent 运行</dt><dd>{{ snapshot ? formatDuration(snapshot.agent_uptime_s) : '—' }}</dd></div>
@@ -374,10 +431,19 @@ const samples = computed(() => metrics.data.value?.points.length ?? 0)
               <table class="data-table">
                 <thead><tr><th>版本</th><th>生效时间</th><th>周期</th></tr></thead>
                 <tbody>
-                  <tr v-for="entry in configHistory" :key="entry.effective_from">
+                  <tr
+                    v-for="entry in configHistory"
+                    :key="entry.effective_from"
+                    :class="{ 'is-selected': effectiveConfigVersion === entry.config_version }"
+                  >
                     <td class="numeric">v{{ entry.config_version }}</td>
                     <td class="mono small">{{ formatEpoch(entry.effective_from, { utc: ui.utc, withSeconds: true }) }}</td>
                     <td class="numeric">{{ entry.cadence_seconds }}s</td>
+                    <td class="tiny">
+                      <span v-if="effectiveConfigVersion === entry.config_version" class="badge badge--accent">
+                        {{ historical ? '所选时点生效' : '当前生效' }}
+                      </span>
+                    </td>
                   </tr>
                   <tr v-if="configHistory.length === 0"><td colspan="3" class="muted small">没有配置历史。</td></tr>
                 </tbody>

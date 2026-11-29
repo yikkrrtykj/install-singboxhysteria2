@@ -214,7 +214,7 @@ func (h *Handler) monitoringNodes(w http.ResponseWriter, r *http.Request, id *id
 		return
 	}
 	if len(parts) == 1 {
-		params, ok := h.monitoringQueryParams(w, r, "event_id")
+		params, ok := h.monitoringQueryParams(w, r, "event_id", "at")
 		if !ok {
 			return
 		}
@@ -222,7 +222,12 @@ func (h *Handler) monitoringNodes(w http.ResponseWriter, r *http.Request, id *id
 		if !ok {
 			return
 		}
-		detail, err := h.monitorSvc.Node(r.Context(), id.Principal, eventID, nodeID)
+		at, ok := parseMonitoringInt(params["at"], 0, 1000000000000)
+		if !ok {
+			h.writeError(w, http.StatusBadRequest, "invalid_request", "invalid at timestamp")
+			return
+		}
+		detail, err := h.monitorSvc.Node(r.Context(), id.Principal, eventID, nodeID, at)
 		if err != nil {
 			h.writeMonitoringError(w, r, id, err)
 			return
@@ -260,7 +265,7 @@ func (h *Handler) monitoringNodes(w http.ResponseWriter, r *http.Request, id *id
 }
 
 func (h *Handler) monitoringWindows(w http.ResponseWriter, r *http.Request, id *identity) {
-	params, ok := h.monitoringQueryParams(w, r, "event_id", "status", "search", "limit", "offset")
+	params, ok := h.monitoringQueryParams(w, r, "event_id", "status", "search", "limit", "offset", "at")
 	if !ok {
 		return
 	}
@@ -277,7 +282,12 @@ func (h *Handler) monitoringWindows(w http.ResponseWriter, r *http.Request, id *
 		h.writeError(w, http.StatusBadRequest, "invalid_request", "invalid search")
 		return
 	}
-	wall, err := h.monitorSvc.WindowsWall(r.Context(), id.Principal, eventID, monitoring.NodeFilter{
+	at, ok := parseMonitoringInt(params["at"], 0, 1000000000000)
+	if !ok {
+		h.writeError(w, http.StatusBadRequest, "invalid_request", "invalid at timestamp")
+		return
+	}
+	wall, err := h.monitorSvc.WindowsWall(r.Context(), id.Principal, eventID, at, monitoring.NodeFilter{
 		Status: params["status"], Search: search, Limit: limit, Offset: offset,
 	})
 	if err != nil {

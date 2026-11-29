@@ -23,6 +23,7 @@ import EmptyState from '@/components/ds/EmptyState.vue'
 import ErrorState from '@/components/ds/ErrorState.vue'
 import MeterBar from '@/components/ds/MeterBar.vue'
 import RouteDistribution from '@/components/ds/RouteDistribution.vue'
+import TrafficOverviewPanel from '@/components/traffic/TrafficOverviewPanel.vue'
 import type { SourceAvailability } from '@/api/monitoring'
 import {
   formatAge,
@@ -162,11 +163,17 @@ const recentEvents = computed(() => data.value?.recent_events ?? [])
         />
       </div>
 
+      <TrafficOverviewPanel
+        :event-id="selectedEventId"
+        :refresh-sources="scope.watchSources"
+        :utc="ui.utc"
+      />
+
       <div class="overview-grid">
         <div class="stack-lg">
           <section class="panel">
             <div class="panel__header">
-              <div class="panel__title">节点派生状态</div>
+              <div class="panel__title">节点派生状态（当前状态）</div>
               <div class="panel__actions">
                 <span class="tiny muted">派生自节点上报时间与快照</span>
                 <RouterLink class="btn btn-sm" to="/vps">查看节点</RouterLink>
@@ -344,7 +351,7 @@ const recentEvents = computed(() => data.value?.recent_events ?? [])
 
           <section class="panel">
             <div class="panel__header">
-              <div class="panel__title">流量观测（rev-7）</div>
+              <div class="panel__title">流量观测覆盖（rev-7）</div>
               <StatusPill v-if="traffic" :status="traffic.unavailable > 0 ? 'partial' : 'ok'" kind="availability" />
             </div>
             <div class="panel__body stack">
@@ -379,7 +386,7 @@ const recentEvents = computed(() => data.value?.recent_events ?? [])
 
           <section class="panel">
             <div class="panel__header">
-              <div class="panel__title">Windows 终端路由</div>
+              <div class="panel__title">Windows 终端路由（截至 {{ formatEpoch(data.as_of, { utc: ui.utc }) }}）</div>
               <RouterLink class="btn btn-sm" to="/windows">终端墙</RouterLink>
             </div>
             <div class="panel__body stack">
