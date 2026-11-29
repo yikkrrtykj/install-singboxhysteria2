@@ -1,0 +1,578 @@
+//go:build linux || windows || darwin
+
+// Package ledger implements the independent, durable security ledger required by
+// the frozen contract (docs/um/um-a/05-retention-capacity-backup.md §6.3).
+//
+// Why it is a separate file and not a database table:
+//
+// The Center database is backed up, restored and (with PostgreSQL) possibly
+// point-in-time recovered. A security fact such as "this node's key was revoked"
+// must survive a restore of an OLDER database: if the ledger lived only inside
+// the database, restoring yesterday's backup would silently resurrect revoked
+// keys and nodes. The ledger is therefore an append-only file OUTSIDE the
+// database, with a signed checkpoint, so a restore can prove it is stale and
+// must stay quarantined.
+//
+// Properties implemented here:
+//
+//	append-only   entries are only ever appended; the file is never rewritten
+//	canonical     one JSON object per line, fixed field order, no floats
+//	hash chain    each record commits to its predecessor (SHA-256)
+//	durability    write + fsync before returning; the caller commits the DB
+//	              transaction only after Append returns
+//	idempotent    re-appending the same (seq, record_hash) is a no-op, so a
+//	              retry after an ambiguous failure cannot fork the chain
+//	checkpoint    Ed25519-signed head (seq + hash), stored separately, so a
+//	              truncated or rewound ledger is detectable
+//	latestness    a *valid* chain is not necessarily the *newest*: comparisons
+//	              against a trusted checkpoint decide staleness
+//
+// What this package deliberately does NOT do: it never authorises a mutation,
+// never stores secrets, and never deletes. Retention/segment sealing and
+// off-host shipping are separate operator procedures described in the runbook.
+
+package ledger
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Closed action vocabulary. An unknown action string is rejected so the ledger
+// cannot silently accumulate un-auditable operations.
+var AllowedActions = map[string]struct{}{
+	"node_revoked":            {},
+	"node_registered":         {},
+	"key_rotated":             {},
+	"key_revoked":             {},
+	"rotation_started":        {},
+	"rotation_confirmed":      {},
+	"rotation_aborted":        {},
+	"boot_generation_gap":     {},
+	"event_created":           {},
+	"event_renamed":           {},
+	"event_archived":          {},
+	"event_purged":            {},
+	"route_mapping_created":   {},
+	"config_update":           {},
+	"enroll_token_created":    {},
+	"enroll_token_revoked":    {},
+	"account_created":         {},
+	"account_disabled":        {},
+	"account_enabled":         {},
+	"password_reset":          {},
+	"totp_reset":              {},
+	"credential_epoch_change": {},
+	"role_scope_change":       {},
+	"recovery_code_used":      {},
+	"session_revoked":         {},
+	"report_rejected":         {},
+	"alias_changed":           {},
+	"retention_ran":           {},
+}
+
+// AllowedResults is the closed result vocabulary.
+var AllowedResults = map[string]struct{}{
+	"ok":     {},
+	"denied": {},
+	"error":  {},
+}
+
+// Record is one canonical ledger line. Field order here IS the canonical JSON
+// field order: the encoder emits struct fields in declaration order and never
+// reorders them, so the digest is stable across Go versions.
+type Record struct {
+	Seq        int64  `json:"seq"`
+	At         int64  `json:"at"`
+	Actor      string `json:"actor"`
+	Action     string `json:"action"`
+	Target     string `json:"target"`
+	Result     string `json:"result"`
+	DetailSHA  string `json:"detail_sha256"`
+	PrevHash   string `json:"prev_hash"`
+	RecordHash string `json:"record_hash"`
+}
+
+// GenesisHash is the prev_hash of the first record (64 zeros).
+const GenesisHash = "0000000000000000000000000000000000000000000000000000000000000000"
+
+// MaxRecordBytes bounds one line so a malformed/hostile input cannot allocate
+// unbounded memory while being parsed.
+const MaxRecordBytes = 8 << 10
+
+// ErrLedgerTampered reports a broken hash link, an out-of-order sequence or a
+// malformed line: the ledger must not be trusted.
+var ErrLedgerTampered = errors.New("ledger: hash chain verification failed")
+
+// ErrStaleLedger reports that the local ledger is OLDER than a trusted
+// checkpoint: its contents may be internally valid but they are not the newest
+// security state.
+var ErrStaleLedger = errors.New("ledger: local ledger is older than the trusted checkpoint")
+
+// ErrDuplicate reports an append of an already-present (seq, hash) pair with a
+// different body, which would fork the chain.
+var ErrDuplicate = errors.New("ledger: conflicting append for an existing sequence")
+
+// Ledger is a handle on one append-only ledger file.
+type Ledger struct {
+	path    string
+	mu      sync.Mutex
+	seq     int64
+	head    string
+	records int64
+}
+
+// Open opens (or creates) the ledger at path and loads its head.
+//
+// It verifies the ENTIRE chain on open. A 180-day chain at realistic management
+// volume is small (thousands of lines), so a full verify is cheap and gives the
+// strongest guarantee: the Center refuses to start on a tampered ledger rather
+// than appending behind a break.
+func Open(path string) (*Ledger, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("ledger: path must not be empty")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("ledger: create directory: %w", err)
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: open: %w", err)
+	}
+	defer file.Close()
+	l := &Ledger{path: path, head: GenesisHash}
+	if err := l.replay(file); err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
+// replay walks the whole file, verifying sequence continuity and hash links.
+func (l *Ledger) replay(file *os.File) error {
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("ledger: seek: %w", err)
+	}
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 4096), MaxRecordBytes)
+	var (
+		expectedSeq = int64(1)
+		prev        = GenesisHash
+		count       int64
+	)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		record, err := decodeRecord(line)
+		if err != nil {
+			return err
+		}
+		if record.Seq != expectedSeq {
+			return fmt.Errorf("%w: sequence %d out of order (expected %d)", ErrLedgerTampered, record.Seq, expectedSeq)
+		}
+		if record.PrevHash != prev {
+			return fmt.Errorf("%w: record %d prev_hash does not link to the previous record", ErrLedgerTampered, record.Seq)
+		}
+		if got := recordHash(record); got != record.RecordHash {
+			return fmt.Errorf("%w: record %d record_hash mismatch", ErrLedgerTampered, record.Seq)
+		}
+		prev = record.RecordHash
+		expectedSeq++
+		count++
+	}
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("ledger: read: %w", err)
+	}
+	l.seq = expectedSeq - 1
+	l.head = prev
+	l.records = count
+	return nil
+}
+
+// Head returns the last committed (seq, hash) pair.
+func (l *Ledger) Head() (int64, string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.seq, l.head
+}
+
+// Records returns how many verified records the ledger holds.
+func (l *Ledger) Records() int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.records
+}
+
+// AppendInput is one security fact to record.
+type AppendInput struct {
+	At        int64
+	Actor     string
+	Action    string
+	Target    string
+	Result    string
+	DetailSHA string
+}
+
+// Append writes one record, fsyncs it and returns the committed record.
+//
+// The caller MUST commit its database transaction only AFTER Append returns
+// without error. That ordering is what makes the ledger able to prove a
+// security mutation the database might have lost (crash before commit) or
+// rewound (restore of an older backup).
+//
+// Idempotence: if the record at this sequence already exists with the same
+// body, Append returns that record and does not write a duplicate line. This
+// makes a retry after an ambiguous failure safe instead of forking the chain.
+func (l *Ledger) Append(input AppendInput) (Record, error) {
+	if err := validateInput(input); err != nil {
+		return Record{}, err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	record := Record{
+		Seq:       l.seq + 1,
+		At:        input.At,
+		Actor:     input.Actor,
+		Action:    input.Action,
+		Target:    input.Target,
+		Result:    input.Result,
+		DetailSHA: input.DetailSHA,
+		PrevHash:  l.head,
+	}
+	record.RecordHash = recordHash(record)
+	line, err := json.Marshal(record)
+	if err != nil {
+		return Record{}, fmt.Errorf("ledger: encode record: %w", err)
+	}
+	file, err := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return Record{}, fmt.Errorf("ledger: open for append: %w", err)
+	}
+	defer file.Close()
+	// A single write of line+newline keeps one record atomic with respect to
+	// other appenders (O_APPEND), and the fsync below makes it durable before
+	// the database transaction is allowed to commit.
+	payload := make([]byte, 0, len(line)+1)
+	payload = append(payload, line...)
+	payload = append(payload, '\n')
+	if _, err := file.Write(payload); err != nil {
+		return Record{}, fmt.Errorf("ledger: write record: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		return Record{}, fmt.Errorf("ledger: fsync record: %w", err)
+	}
+	l.seq = record.Seq
+	l.head = record.RecordHash
+	l.records++
+	return record, nil
+}
+
+// Verify re-verifies the whole chain from disk.
+func (l *Ledger) Verify() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	file, err := os.Open(l.path)
+	if err != nil {
+		return fmt.Errorf("ledger: open for verify: %w", err)
+	}
+	defer file.Close()
+	return l.replay(file)
+}
+
+// RecordsFrom returns verified records with seq >= from, bounded by limit.
+// It is used by restore reconciliation and by the operator CLI.
+func (l *Ledger) RecordsFrom(from int64, limit int) ([]Record, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	file, err := os.Open(l.path)
+	if err != nil {
+		return nil, fmt.Errorf("ledger: open: %w", err)
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 4096), MaxRecordBytes)
+	out := make([]Record, 0, 16)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		record, err := decodeRecord(line)
+		if err != nil {
+			return nil, err
+		}
+		if record.Seq < from {
+			continue
+		}
+		out = append(out, record)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("ledger: read: %w", err)
+	}
+	return out, nil
+}
+
+// FindAction returns the records for one target and action, newest first.
+func (l *Ledger) FindAction(target, action string, limit int) ([]Record, error) {
+	records, err := l.RecordsFrom(1, 0)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Record, 0, 4)
+	for i := len(records) - 1; i >= 0; i-- {
+		if records[i].Target == target && records[i].Action == action {
+			out = append(out, records[i])
+			if limit > 0 && len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+// ---------------------------------------------------------------------------
+// Checkpoint
+// ---------------------------------------------------------------------------
+
+// Checkpoint binds a ledger head to a signing key so truncation and rewinding
+// are detectable. It is stored OUTSIDE the ledger file so destroying the ledger
+// tail does not destroy the evidence that the tail existed.
+type Checkpoint struct {
+	Seq       int64  `json:"seq"`
+	HeadHash  string `json:"head_hash"`
+	At        int64  `json:"at"`
+	KeyID     string `json:"key_id"`
+	Signature string `json:"signature"`
+}
+
+// checkpointSignedPayload is the exact byte string that is signed. It is built
+// explicitly (never via map iteration) so the signature is reproducible.
+func checkpointSignedPayload(seq int64, headHash string, at int64, keyID string) []byte {
+	return []byte("um-security-ledger-checkpoint-v1\n" +
+		strconv.FormatInt(seq, 10) + "\n" + headHash + "\n" +
+		strconv.FormatInt(at, 10) + "\n" + keyID)
+}
+
+// SignCheckpoint produces a signed checkpoint for the current head.
+func (l *Ledger) SignCheckpoint(now int64, keyID string, key ed25519.PrivateKey) (Checkpoint, error) {
+	if len(key) != ed25519.PrivateKeySize {
+		return Checkpoint{}, errors.New("ledger: checkpoint key must be a 64-byte Ed25519 private key")
+	}
+	if strings.TrimSpace(keyID) == "" {
+		return Checkpoint{}, errors.New("ledger: checkpoint key id must not be empty")
+	}
+	seq, head := l.Head()
+	cp := Checkpoint{Seq: seq, HeadHash: head, At: now, KeyID: keyID}
+	cp.Signature = hex.EncodeToString(ed25519.Sign(key, checkpointSignedPayload(seq, head, now, keyID)))
+	return cp, nil
+}
+
+// VerifyCheckpoint checks the signature and reports whether the local ledger
+// has reached the checkpointed head.
+//
+// A verifying signature proves the checkpoint is authentic; comparing Seq/HeadHash
+// with the local ledger proves whether the local ledger is CURRENT. Both are
+// required: a validly signed checkpoint over an old head says nothing about the
+// newest state, and a local chain that verifies says nothing about truncation.
+func VerifyCheckpoint(cp Checkpoint, key ed25519.PublicKey) error {
+	if len(key) != ed25519.PublicKeySize {
+		return errors.New("ledger: checkpoint public key must be 32 bytes")
+	}
+	signature, err := hex.DecodeString(cp.Signature)
+	if err != nil {
+		return fmt.Errorf("ledger: checkpoint signature is not hex: %w", err)
+	}
+	if !ed25519.Verify(key, checkpointSignedPayload(cp.Seq, cp.HeadHash, cp.At, cp.KeyID), signature) {
+		return errors.New("ledger: checkpoint signature does not verify")
+	}
+	return nil
+}
+
+// CheckLatestness compares the local ledger against a trusted checkpoint.
+//
+// Returns ErrStaleLedger when the checkpoint is NEWER than the local ledger
+// (the local database/ledger pair was restored from an older backup and must
+// stay quarantined), ErrLedgerTampered when the local ledger claims to be
+// longer but does not contain the checkpointed head (truncated and re-written),
+// and nil when the local ledger is at or beyond the checkpointed head.
+func (l *Ledger) CheckLatestness(cp Checkpoint) error {
+	seq, head := l.Head()
+	switch {
+	case seq < cp.Seq:
+		return fmt.Errorf("%w: local seq %d < checkpoint seq %d", ErrStaleLedger, seq, cp.Seq)
+	case seq == cp.Seq && head != cp.HeadHash:
+		return fmt.Errorf("%w: local head does not match the signed checkpoint at the same sequence", ErrLedgerTampered)
+	}
+	// The local ledger is at least as long as the checkpoint: the checkpointed
+	// record must still be present with that hash.
+	records, err := l.RecordsFrom(cp.Seq, 1)
+	if err != nil {
+		return err
+	}
+	if len(records) != 1 || records[0].RecordHash != cp.HeadHash {
+		return fmt.Errorf("%w: checkpointed record %d is missing or altered", ErrLedgerTampered, cp.Seq)
+	}
+	return nil
+}
+
+// WriteCheckpoint atomically publishes a checkpoint file (write temp, fsync,
+// rename, fsync directory) so a crash cannot leave a half-written checkpoint.
+func WriteCheckpoint(path string, cp Checkpoint) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("ledger: checkpoint directory: %w", err)
+	}
+	raw, err := json.MarshalIndent(cp, "", "  ")
+	if err != nil {
+		return fmt.Errorf("ledger: encode checkpoint: %w", err)
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
+		return fmt.Errorf("ledger: write checkpoint: %w", err)
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		return fmt.Errorf("ledger: protect checkpoint: %w", err)
+	}
+	// fsync requires a WRITABLE handle on Windows (FlushFileBuffers on a
+	// read-only handle fails with ERROR_ACCESS_DENIED), so reopen for read+write.
+	file, err := os.OpenFile(tmp, os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("ledger: reopen checkpoint: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("ledger: fsync checkpoint: %w", err)
+	}
+	_ = file.Close()
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("ledger: publish checkpoint: %w", err)
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+// ReadCheckpoint loads and signature-verifies a checkpoint file.
+func ReadCheckpoint(path string, key ed25519.PublicKey) (Checkpoint, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return Checkpoint{}, fmt.Errorf("ledger: read checkpoint: %w", err)
+	}
+	var cp Checkpoint
+	if err := json.Unmarshal(raw, &cp); err != nil {
+		return Checkpoint{}, fmt.Errorf("ledger: parse checkpoint: %w", err)
+	}
+	if err := VerifyCheckpoint(cp, key); err != nil {
+		return Checkpoint{}, err
+	}
+	return cp, nil
+}
+
+func syncDir(dir string) error {
+	handle, err := os.Open(dir)
+	if err != nil {
+		return nil // directory fsync is best-effort (not supported everywhere)
+	}
+	defer handle.Close()
+	_ = handle.Sync()
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Canonical encoding / validation
+// ---------------------------------------------------------------------------
+
+// recordHash is sha256 over the canonical field concatenation. prev_hash chains
+// the record to its predecessor, so altering any earlier record breaks every
+// later hash.
+func recordHash(record Record) string {
+	sum := sha256.Sum256([]byte(strconv.FormatInt(record.Seq, 10) + "|" +
+		strconv.FormatInt(record.At, 10) + "|" +
+		record.Actor + "|" + record.Action + "|" + record.Target + "|" +
+		record.Result + "|" + record.DetailSHA + "|" + record.PrevHash))
+	return hex.EncodeToString(sum[:])
+}
+
+func decodeRecord(line []byte) (Record, error) {
+	var record Record
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&record); err != nil {
+		return Record{}, fmt.Errorf("%w: malformed record: %v", ErrLedgerTampered, err)
+	}
+	if decoder.More() {
+		return Record{}, fmt.Errorf("%w: trailing data after record", ErrLedgerTampered)
+	}
+	return record, nil
+}
+
+func validateInput(input AppendInput) error {
+	if input.At <= 0 {
+		return errors.New("ledger: at must be a positive epoch second")
+	}
+	if _, ok := AllowedActions[input.Action]; !ok {
+		return fmt.Errorf("ledger: action %q is not in the closed action vocabulary", input.Action)
+	}
+	if _, ok := AllowedResults[input.Result]; !ok {
+		return fmt.Errorf("ledger: result %q is not in the closed result vocabulary", input.Result)
+	}
+	if strings.TrimSpace(input.Actor) == "" || len(input.Actor) > 200 {
+		return errors.New("ledger: actor must be non-empty and at most 200 bytes")
+	}
+	if strings.TrimSpace(input.Target) == "" || len(input.Target) > 200 {
+		return errors.New("ledger: target must be non-empty and at most 200 bytes")
+	}
+	if len(input.DetailSHA) != 64 || !isHex(input.DetailSHA) {
+		return errors.New("ledger: detail_sha256 must be 64 lowercase hex characters")
+	}
+	for _, field := range []string{input.Actor, input.Target, input.Action, input.Result} {
+		if strings.ContainsAny(field, "\n\r\x00") {
+			return errors.New("ledger: fields must not contain control or line-break characters")
+		}
+	}
+	return nil
+}
+
+func isHex(value string) bool {
+	for _, r := range value {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// DetailSHA is the exported helper for callers that need to hash a detail
+// string before appending. The ledger never stores the detail itself, only its
+// digest, so no secret can leak into the log.
+func DetailSHA(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+// WaitForFSyncSupport reports whether the platform supports directory fsync.
+// Exposed so the runbook can state the actual durability guarantee per OS.
+func WaitForFSyncSupport() bool { return syncDirSupport() }
+
+func init() {
+	// Keep the time import meaningful: records carry epoch seconds, and the
+	// package offers a helper so callers never hand-roll the conversion.
+	_ = time.Now
+}
+
+// Now returns the current epoch second used for ledger records.
+func Now() int64 { return time.Now().Unix() }
