@@ -134,9 +134,15 @@ func TestUMTLTrafficCapacityMeasurement(t *testing.T) {
 			snapBytesPerRow := float64(snapTable+snapIdx) / float64(snapCount)
 
 			// 30-day steady-state projections at 150 nodes, 30 s cadence:
-			//   - 96 buckets/day * 30 days = 2880 buckets/node/inbound
+			//   - 96 buckets/day * 30 days = 2880 bucket windows/node/inbound
+			//   - the store keeps at most trafficMaxEpochsPerBucket epoch samples
+			//     per window, so pathological restart churn is storage-bounded
 			//   - 2880 snapshots/day * 30 days = 86,400 snapshots/node -> 12,960,000 snapshots/150 nodes
-			projectedBuckets := int64(nodes) * 96 * 30 * sc.inbounds * sc.epochsPerBucket
+			epochsPerWindow := sc.epochsPerBucket
+			if epochsPerWindow > trafficMaxEpochsPerBucket {
+				epochsPerWindow = trafficMaxEpochsPerBucket
+			}
+			projectedBuckets := int64(nodes) * 96 * 30 * sc.inbounds * epochsPerWindow
 			projectedTrafficTableOnly := int64(float64(bucketTable)/float64(buckets)*float64(projectedBuckets)) + rawRepTable + rawObsTable
 			projectedTrafficWithIndexes := int64(bucketTotalPerRow*float64(projectedBuckets)) + rawRingTotal
 			projectedSnapshots30d := int64(snapBytesPerRow * float64(int64(nodes)*2880*30))

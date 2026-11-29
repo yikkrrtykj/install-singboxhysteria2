@@ -33,6 +33,19 @@ const (
 	TrafficQueryMaxStepSeconds = int64(3600)
 	trafficMaxSafeInteger      = int64(9007199254740991)
 	zeroTrafficSourceEpoch     = "00000000000000000000000000000000"
+
+	// trafficBucketSeconds is the fixed 15-minute history bucket (inside the
+	// frozen contract's B in [300,900] implementation choice).
+	trafficBucketSeconds = int64(900)
+	// trafficMaxEpochsPerBucket bounds unbounded growth under pathological
+	// monitor-restart churn: each 900 s bucket keeps only the newest
+	// trafficMaxEpochsPerBucket source_epoch samples. Without this cap a node
+	// whose monitor restarts every few seconds would create an unbounded number
+	// of bucket rows for the same 900 s window (the bucket key includes
+	// source_epoch). This is a storage bound, not a semantic merge: retained rows
+	// keep their own source_epoch, are never differenced across epochs, and no
+	// query fabricates continuity between them.
+	trafficMaxEpochsPerBucket = 2
 )
 
 // TrafficObservationRecord is the normalized revision-7 observation attached to
@@ -286,8 +299,7 @@ func (t *Tx) insertTrafficObservationTx(ctx context.Context, rec SnapshotRecord,
 		if obs.SourceEpoch == zeroTrafficSourceEpoch || inbound.ObservedAt <= 0 || !trafficInboundHasMeasuredValues(inbound) {
 			continue
 		}
-		const bucketSeconds int64 = 900
-		bucketStart := (inbound.ObservedAt / bucketSeconds) * bucketSeconds
+		bucketStart := (inbound.ObservedAt / trafficBucketSeconds) * trafficBucketSeconds
 		if _, err := t.tx.ExecContext(ctx,
 			`INSERT INTO traffic_observation_buckets(
 				node_id,event_id,inbound_tag,kind,source_epoch,bucket_start,sequence,
@@ -318,6 +330,20 @@ func (t *Tx) insertTrafficObservationTx(ctx context.Context, rec SnapshotRecord,
 			nullableFloat64(inbound.UplinkObservedRateBps), nullableFloat64(inbound.DownlinkObservedRateBps),
 			trafficBucketBytesEstimate(inbound)); err != nil {
 			return fmt.Errorf("store: upsert traffic observation bucket: %w", err)
+		}
+		// Bound unbounded monitor-restart churn: keep only the newest
+		// trafficMaxEpochsPerBucket epoch samples for this exact bucket window.
+		// Retained rows keep their own source_epoch; nothing is merged/differenced.
+		if _, err := t.tx.ExecContext(ctx,
+			`DELETE FROM traffic_observation_buckets
+			 WHERE node_id=? AND inbound_tag=? AND bucket_start=?
+			   AND rowid NOT IN (
+				SELECT rowid FROM traffic_observation_buckets
+				WHERE node_id=? AND inbound_tag=? AND bucket_start=?
+				ORDER BY observed_at DESC, sequence DESC, rowid DESC LIMIT ?)`,
+			rec.NodeID, inbound.InboundTag, bucketStart,
+			rec.NodeID, inbound.InboundTag, bucketStart, trafficMaxEpochsPerBucket); err != nil {
+			return fmt.Errorf("store: bound traffic bucket epochs: %w", err)
 		}
 	}
 	// Keep a bounded recent raw ring per node (64 reports). Older reports are

@@ -74,8 +74,35 @@ func TestTrafficL3FrequentRestartsAndMultiEpochInSameBucket(t *testing.T) {
 		id.NodeID, bucketStart).Scan(&bucketCount); err != nil {
 		t.Fatal(err)
 	}
-	if bucketCount != len(epochs) {
-		t.Fatalf("bucket rows for 5 epochs in same 900s window = %d, want %d", bucketCount, len(epochs))
+	// Pathological restart churn is bounded: the bucket key includes the source
+	// epoch, so the store keeps only the newest trafficMaxEpochsPerBucket epoch
+	// samples per (node, inbound, 900 s window). Older same-window epochs are
+	// dropped as historical samples — never merged and never differenced.
+	if bucketCount != trafficMaxEpochsPerBucket {
+		t.Fatalf("bucket rows for 5 epochs in same 900s window = %d, want bounded %d",
+			bucketCount, trafficMaxEpochsPerBucket)
+	}
+	keptEpochs := epochs[len(epochs)-trafficMaxEpochsPerBucket:]
+	var kept []string
+	rows, err := s.db.Query(`SELECT source_epoch FROM traffic_observation_buckets
+		WHERE node_id=? AND bucket_start=? ORDER BY observed_at DESC`, id.NodeID, bucketStart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var epoch string
+		if err := rows.Scan(&epoch); err != nil {
+			t.Fatal(err)
+		}
+		kept = append(kept, epoch)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for index := range keptEpochs {
+		if kept[index] != keptEpochs[len(keptEpochs)-1-index] {
+			t.Fatalf("retained epochs = %v (newest first), want newest %v", kept, keptEpochs)
+		}
 	}
 
 	points, truncated, err := s.QueryTrafficHistory(ctx, TrafficEventScope{AllEvents: true},
@@ -83,13 +110,10 @@ func TestTrafficL3FrequentRestartsAndMultiEpochInSameBucket(t *testing.T) {
 	if err != nil || truncated {
 		t.Fatalf("history query err=%v truncated=%v", err, truncated)
 	}
-	if len(points) != len(epochs) {
-		t.Fatalf("history points = %d, want %d", len(points), len(epochs))
+	if len(points) != trafficMaxEpochsPerBucket {
+		t.Fatalf("history points = %d, want %d", len(points), trafficMaxEpochsPerBucket)
 	}
 	for i, pt := range points {
-		if pt.SourceEpoch != epochs[i] {
-			t.Fatalf("point[%d] epoch=%s want %s", i, pt.SourceEpoch, epochs[i])
-		}
 		// Never compute gap/diff across different source_epochs.
 		if pt.GapBeforeSeconds != nil {
 			t.Fatalf("point[%d] computed cross-epoch GapBeforeSeconds=%d, want nil", i, *pt.GapBeforeSeconds)
