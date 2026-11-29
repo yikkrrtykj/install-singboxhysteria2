@@ -250,6 +250,8 @@ export interface Overview {
   generated_at: number
   /** Observation instant used for snapshot-derived panels (window end). */
   as_of: number
+  /** Whether coverage/freshness are current-window or as-of the historical instant. */
+  coverage_basis: 'current_window' | 'as_of'
   window?: TimeWindow
   nodes: NodeTotals
   freshness: Freshness
@@ -291,6 +293,8 @@ export interface NodeDetail {
   observation_at: number | null
   observation_age_seconds: number | null
   snapshot_is_historical: boolean
+  /** False when the historical instant predates registration or follows revocation. */
+  existed_at: boolean
 }
 
 export interface MetricPoint {

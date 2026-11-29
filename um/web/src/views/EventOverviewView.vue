@@ -78,6 +78,8 @@ const sourceRows = computed<SourceAvailability[]>(() => data.value?.sources ?? [
 const serviceRows = computed(() => data.value?.services ?? [])
 const protocolRows = computed(() => data.value?.protocols ?? [])
 
+// Historical windows render as-of state; current-only panels are labelled.
+const historical = computed(() => ui.mode === 'historical' || ui.timePreset === 'custom')
 const coverage = computed(() => data.value?.coverage ?? null)
 const freshness = computed(() => data.value?.freshness ?? null)
 const windows = computed(() => data.value?.windows ?? null)
@@ -151,9 +153,13 @@ const recentEvents = computed(() => data.value?.recent_events ?? [])
           :tone="data.nodes.derived_status.stale > 0 ? 'warn' : 'ok'"
         />
         <KpiTile
-          label="窗口覆盖率"
+          :label="data?.coverage_basis === 'as_of' ? '时点覆盖率（as-of）' : '窗口覆盖率'"
           :value="formatPercent(coverage?.coverage_percent)"
-          :hint="`${formatNumber(coverage?.reported_in_window)} / ${formatNumber(coverage?.total_nodes)} 节点在窗口内上报`"
+          :hint="
+            data?.coverage_basis === 'as_of'
+              ? `${formatNumber(coverage?.reported_in_window)} / ${formatNumber(coverage?.total_nodes)} 节点在该时点有快照`
+              : `${formatNumber(coverage?.reported_in_window)} / ${formatNumber(coverage?.total_nodes)} 节点在窗口内上报`
+          "
           :tone="(coverage?.coverage_percent ?? 0) >= 90 ? 'ok' : 'warn'"
         />
         <KpiTile
@@ -165,6 +171,9 @@ const recentEvents = computed(() => data.value?.recent_events ?? [])
 
       <TrafficOverviewPanel
         :event-id="selectedEventId"
+        :event-node-total="data?.nodes.total ?? 0"
+        :historical="historical"
+        :at="data?.as_of ?? Math.floor(Date.now() / 1000)"
         :refresh-sources="scope.watchSources"
         :utc="ui.utc"
       />

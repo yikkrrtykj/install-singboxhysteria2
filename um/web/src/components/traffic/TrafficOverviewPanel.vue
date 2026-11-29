@@ -12,13 +12,14 @@
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useQuery } from '@/composables/useQuery'
-import { fetchTrafficLatest } from '@/api/traffic'
+import { fetchTrafficHistory, fetchTrafficLatest } from '@/api/traffic'
 import {
   aggregateEventTraffic,
   formatLowerBoundBytes,
   formatObservedRate,
   kindLabel,
   summarizeEventTraffic,
+  trafficCoverage,
 } from '@/utils/traffic'
 import StatusPill from '@/components/ds/StatusPill.vue'
 import EmptyState from '@/components/ds/EmptyState.vue'
@@ -27,32 +28,52 @@ import { formatAge, formatEpoch } from '@/utils/format'
 
 const props = defineProps<{
   eventId: string
+  eventNodeTotal: number
+  historical: boolean
+  at: number
   refreshSources: Array<() => unknown>
   utc: boolean
 }>()
 
 const traffic = useQuery(
-  () => (props.eventId ? `mon:traffic:latest:${props.eventId}` : ''),
-  (signal) => fetchTrafficLatest({ eventId: props.eventId, limit: 2000 }, signal),
+  () =>
+    props.eventId
+      ? props.historical
+        ? `mon:traffic:history:event:${props.eventId}:${props.at}`
+        : `mon:traffic:latest:${props.eventId}`
+      : '',
+  (signal) => {
+    if (!props.historical) {
+      return fetchTrafficLatest({ eventId: props.eventId, limit: 2000 }, signal)
+    }
+    // Historical panel: bounded history ending at the requested instant; rows
+    // later than `at` are never requested.
+    const from = Math.max(0, props.at - 30 * 24 * 3600)
+    const span = Math.max(60, props.at - from)
+    const step = Math.max(60, Math.ceil(span / 600))
+    return fetchTrafficHistory(
+      { eventId: props.eventId, from, to: props.at, limit: 2000, stepSeconds: step },
+      signal,
+    )
+  },
   { ttlMs: 10_000, watchSources: props.refreshSources },
 )
 
 const now = computed(() => Math.floor(Date.now() / 1000))
+const referenceAt = computed(() => (props.historical ? props.at : now.value))
 const points = computed(() => traffic.data.value?.points ?? [])
-const observations = computed(() => traffic.data.value?.observations ?? [])
-const summaries = computed(() => summarizeEventTraffic(points.value, observations.value, now.value))
+const observations = computed(() => (props.historical ? [] : traffic.data.value?.observations ?? []))
+const summaries = computed(() => summarizeEventTraffic(points.value, observations.value, referenceAt.value))
 const aggregation = computed(() => aggregateEventTraffic(summaries.value, observations.value))
-
 const coverage = computed(() => {
-  const data = aggregation.value
-  const total = data.totalNodes
+  const base = trafficCoverage(summaries.value, props.eventNodeTotal)
   return {
-    nodesWithObservation: data.nodesWithObservation,
-    total,
-    percent: total > 0 ? Math.round((data.nodesWithObservation / total) * 1000) / 10 : null,
-    fresh: data.freshNodes,
-    stale: data.staleNodes,
-    unavailable: data.unavailableNodes,
+    nodesWithObservation: base.reported,
+    total: base.total,
+    percent: base.percent,
+    fresh: aggregation.value.freshNodes,
+    stale: aggregation.value.staleNodes,
+    unavailable: aggregation.value.unavailableNodes,
   }
 })
 
@@ -69,8 +90,9 @@ function nodeLink(nodeId: string, inboundTag: string): { name: string; params: {
         <span v-if="traffic.data.value?.truncated" class="badge badge--muted" title="服务端行数上限 2000">
           已截断
         </span>
+        <span class="chip">{{ historical ? `历史截至 ${formatEpoch(at, { utc })}` : '当前实时' }}</span>
         <span class="tiny muted">
-          覆盖 {{ coverage.nodesWithObservation }} / {{ coverage.total }} 节点
+          有观测的节点 {{ coverage.nodesWithObservation }} / 事件节点 {{ coverage.total }}
           <template v-if="coverage.percent !== null">（{{ coverage.percent }}%）</template>
         </span>
       </div>
@@ -87,13 +109,14 @@ function nodeLink(nodeId: string, inboundTag: string): { name: string; params: {
 
     <div v-else class="panel__body stack-lg">
       <div class="coverage-row">
-        <span class="chip">有观测 {{ coverage.nodesWithObservation }}</span>
+        <span class="chip">有观测 {{ coverage.nodesWithObservation }} / {{ coverage.total }}</span>
         <span class="chip">fresh {{ coverage.fresh }}</span>
         <span class="chip">stale {{ coverage.stale }}</span>
         <span class="chip">unavailable {{ coverage.unavailable }}</span>
         <span class="grow" />
         <span class="tiny faint">
-          速率字段按字节/秒（B/s）展示；跨节点合计仅在口径一致时给出，且始终是观测下界。
+          速率字段按字节/秒（B/s）展示；跨节点合计仅在采样窗口、质量与观测时间口径一致时给出，且始终是观测下界。
+          {{ historical ? '历史数据仅使用不晚于所选时点的观测。' : '' }}
         </span>
       </div>
 

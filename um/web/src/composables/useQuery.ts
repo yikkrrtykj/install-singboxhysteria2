@@ -120,12 +120,11 @@ export function useQuery<T>(
     }
   }
 
-  const sources = options.watchSources ?? []
-  if (sources.length > 0) {
-    watch(sources, () => void run(false), { flush: 'post' })
-  } else {
-    watch(() => key(), () => void run(false), { flush: 'post' })
-  }
+  // The query key is always a watch source: same-component key changes (route
+  // param changes on a reused RouterView, mode/historical toggles) must reload,
+  // even when callers also pass extra reactive sources.
+  const sources = [() => key(), ...(options.watchSources ?? [])]
+  watch(sources, () => void run(false), { flush: 'post' })
 
   if (options.immediate !== false) {
     void run(false)

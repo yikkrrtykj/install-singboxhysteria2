@@ -117,10 +117,14 @@ func (s *Service) loadNodeData(ctx context.Context, p management.Principal, even
 		return nil, ErrUnavailable
 	}
 	var snapshotRows []store.MonitoringSnapshotRow
-	if at > 0 {
-		snapshotRows, err = s.store.MonitoringLatestSnapshotsAsOf(ctx, p.AllowedEvents(), eventID, at, store.MonitoringMaxNodes)
-	} else {
+	// Fast path: an instant at/near "now" is current state; node_latest is the
+	// authoritative cheap projection. Only genuinely historical instants take the
+	// bounded per-node as-of lookup.
+	currentInstant := at == 0 || at >= s.nowSeconds()-300
+	if currentInstant {
 		snapshotRows, err = s.store.MonitoringLatestSnapshots(ctx, p.AllowedEvents(), eventID, store.MonitoringMaxNodes)
+	} else {
+		snapshotRows, err = s.store.MonitoringLatestSnapshotsAsOf(ctx, p.AllowedEvents(), eventID, at, store.MonitoringMaxNodes)
 	}
 	if err != nil {
 		if store.IsInvalidArgument(err) {
@@ -416,7 +420,16 @@ func (s *Service) Node(ctx context.Context, p management.Principal, eventID, nod
 	var snapshot *SnapshotView
 	var observationAt *int64
 	historical := at > 0
+	existedAt := true
 	if historical {
+		if detail.CreatedAt > at {
+			existedAt = false
+		}
+		if detail.RetiredAt != nil && at >= *detail.RetiredAt {
+			existedAt = false
+		}
+	}
+	if historical && existedAt {
 		row, snapErr := s.store.MonitoringSnapshotAsOf(ctx, p.AllowedEvents(), eventID, nodeID, at)
 		switch {
 		case snapErr == nil:
@@ -444,9 +457,15 @@ func (s *Service) Node(ctx context.Context, p management.Principal, eventID, nod
 		ConfigVersion: detail.ConfigVersion, CadenceSeconds: detail.CadenceSeconds,
 		LatestSnapshotAt: detail.LatestSnapshotAt, LatestReportID: detail.LatestReportID, Alias: detail.Alias,
 	}
+	if historical && !existedAt {
+		// The node did not exist (registered later, or revoked before the instant):
+		// current state must not be presented as the historical state.
+		snapshot = nil
+		observationAt = nil
+	}
 	out := &NodeDetail{
 		Node: buildNodeRow(row, snapshot, now), Snapshot: snapshot, ConfigHistory: []ConfigHistoryView{},
-		AsOf: at, ObservationAt: observationAt, SnapshotIsHistorical: historical,
+		AsOf: at, ObservationAt: observationAt, SnapshotIsHistorical: historical, ExistedAt: existedAt,
 	}
 	if observationAt != nil {
 		age := observationAgeSeconds(at, *observationAt, now)
@@ -628,10 +647,17 @@ func (s *Service) Overview(ctx context.Context, p management.Principal, eventID 
 	}
 	_, totals, _ := selectNodeRows(data, NodeFilter{})
 	overview.Nodes = totals
-	overview.Freshness, overview.Coverage = freshnessAndCoverage(data, window, s.nowSeconds())
+	historical := window.To < s.nowSeconds()-300
+	if historical {
+		overview.CoverageBasis = "as_of"
+		overview.Freshness, overview.Coverage = asOfFreshnessAndCoverage(data, window, s.nowSeconds())
+	} else {
+		overview.CoverageBasis = "current_window"
+		overview.Freshness, overview.Coverage = freshnessAndCoverage(data, window, s.nowSeconds())
+	}
 	overview.Services, overview.Protocols = serviceProtocolAggregates(data.snapshots)
 	overview.Traffic = trafficSummary(states, points)
-	overview.Windows = windowsSummary(data, s.nowSeconds())
+	overview.Windows = windowsSummary(data, s.nowSeconds(), window.To)
 	recent, err := s.timelineItemsWithLimit(ctx, p, eventID, window, 20, data)
 	if err == nil {
 		overview.RecentEvents = recent.Items
@@ -714,6 +740,45 @@ func freshnessAndCoverage(data *nodeData, window TimeWindow, now int64) (Freshne
 		percent := math.Round(float64(coverage.ReportedInWindow)/float64(coverage.TotalNodes)*10000) / 100
 		coverage.CoveragePercent = &percent
 	}
+	return freshness, coverage
+}
+
+// asOfFreshnessAndCoverage reports freshness/coverage at the historical instant
+// from the as-of snapshot projection instead of current last-seen state.
+func asOfFreshnessAndCoverage(data *nodeData, window TimeWindow, now int64) (Freshness, Coverage) {
+	var freshness Freshness
+	ages := make([]int64, 0, len(data.snapshots))
+	var latest *int64
+	for _, snapshot := range data.snapshots {
+		if snapshot == nil || snapshot.ParseErr || snapshot.CollectedAt <= 0 {
+			continue
+		}
+		if latest == nil || snapshot.CollectedAt > *latest {
+			value := snapshot.CollectedAt
+			latest = &value
+		}
+		age := window.To - snapshot.CollectedAt
+		if age < 0 {
+			age = 0
+		}
+		ages = append(ages, age)
+	}
+	if latest != nil {
+		freshness.LatestSnapshotAt = latest
+		freshness.LatestReportAt = latest
+	}
+	if len(ages) > 0 {
+		sort.Slice(ages, func(i, j int) bool { return ages[i] < ages[j] })
+		median := ages[len(ages)/2]
+		freshness.MedianSnapshotAgeS = &median
+	}
+	coverage := Coverage{TotalNodes: int64(len(data.rows)), WindowSeconds: window.To - window.From}
+	coverage.ReportedInWindow = int64(len(ages))
+	if coverage.TotalNodes > 0 {
+		percent := math.Round(float64(coverage.ReportedInWindow)/float64(coverage.TotalNodes)*10000) / 100
+		coverage.CoveragePercent = &percent
+	}
+	_ = now
 	return freshness, coverage
 }
 
@@ -803,12 +868,17 @@ func trafficSummary(states []store.TrafficObservationState, points []store.Traff
 	return summary
 }
 
-func windowsSummary(data *nodeData, now int64) WindowsSummary {
+func windowsSummary(data *nodeData, now int64, at int64) WindowsSummary {
 	summary := WindowsSummary{}
 	var activeTotal int64
 	activeAvailable := false
 	for _, row := range data.rows {
 		if row.NodeClass != store.NodeClassWindowsTerminal {
+			continue
+		}
+		if at > 0 && (row.CreatedAt > at || (row.RetiredAt != nil && at >= *row.RetiredAt)) {
+			// The node did not exist at the requested instant; do not count its
+			// current observation in historical distributions.
 			continue
 		}
 		summary.Nodes++
@@ -927,7 +997,7 @@ func (s *Service) WindowsWall(ctx context.Context, p management.Principal, event
 		filter.Offset = 0
 	}
 	wall := &WindowsWall{Nodes: []WindowsNode{}, Limit: filter.Limit, Offset: filter.Offset,
-		Summary: windowsSummary(data, now), AsOf: at}
+		Summary: windowsSummary(data, now, at), AsOf: at}
 	all := make([]WindowsNode, 0, len(data.rows))
 	for _, row := range data.rows {
 		if row.NodeClass != store.NodeClassWindowsTerminal {

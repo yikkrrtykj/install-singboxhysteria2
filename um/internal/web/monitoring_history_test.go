@@ -257,13 +257,27 @@ func TestMonitoringHistoryNodeDetailNoFutureLeak(t *testing.T) {
 	if detailT2["snapshot"].(map[string]any)["system"].(map[string]any)["cpu_pct"].(float64) != 22 {
 		t.Fatalf("T2 snapshot cpu wrong")
 	}
-	// Before the first stored observation: snapshot must be honestly unavailable.
+	// Before the first stored observation: the node existed, but the snapshot
+	// must be honestly unavailable instead of using a later/current snapshot.
 	early := read(base)
 	if early["snapshot"] != nil {
 		t.Fatalf("pre-observation node detail must not expose a later snapshot: %v", early["snapshot"])
 	}
 	if early["observation_at"] != nil {
 		t.Fatalf("pre-observation observation_at = %v", early["observation_at"])
+	}
+	if early["existed_at"] != true {
+		t.Fatalf("existing node reported non-existent: %v", early["existed_at"])
+	}
+	// Before node registration the current node record must not stand in for the
+	// historical state: the node did not exist and has no snapshot.
+	beforeReg := read(base - 90000)
+	if beforeReg["existed_at"] != false {
+		t.Fatalf("pre-registration node existed_at = %v", beforeReg["existed_at"])
+	}
+	if beforeReg["snapshot"] != nil || beforeReg["observation_at"] != nil {
+		t.Fatalf("pre-registration current state leaked: snapshot=%v observation_at=%v",
+			beforeReg["snapshot"], beforeReg["observation_at"])
 	}
 	// Windows wall historical selection/log timestamps are as-of, not current.
 	status, wall := monRequest(t, tw, fmt.Sprintf("/web/api/monitoring/windows?event_id=%s&at=%d", historyEventA, t1))

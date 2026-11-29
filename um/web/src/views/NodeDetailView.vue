@@ -153,6 +153,7 @@ const samples = computed(() => metrics.data.value?.points.length ?? 0)
     >
       <template #meta>
         <div class="row wrap">
+          <StatusPill v-if="historical" status="stale" label="当前节点记录（非历史）" />
           <StatusPill v-if="node" :status="node.derived_status" />
           <span v-if="node" class="badge badge--muted mono">{{ node.node_id }}</span>
           <span v-if="node?.agent_version" class="badge badge--muted">agent {{ node.agent_version }}</span>
@@ -324,7 +325,10 @@ const samples = computed(() => metrics.data.value?.points.length ?? 0)
               <StatusPill v-if="historical" status="stale" label="历史观测" />
             </div>
             <div class="panel__body">
-              <div v-if="detail.data.value?.snapshot_is_historical && detail.data.value?.observation_at" class="alert alert-info tiny">
+              <div v-if="historical && detail.data.value?.existed_at === false" class="alert alert-warn tiny">
+                该时点节点尚未注册或已撤销：历史状态不可证明，节点当前记录/状态仅作参考，不会被当作该时点状态。
+              </div>
+              <div v-else-if="detail.data.value?.snapshot_is_historical && detail.data.value?.observation_at" class="alert alert-info tiny">
                 该快照采集于 {{ formatEpoch(detail.data.value.observation_at, { utc: ui.utc, withSeconds: true }) }}
                 （{{ formatAge(detail.data.value.observation_age_seconds) }}），是所请求时点之前最近的一次观测；查询时点之后的数据不会被使用。
               </div>

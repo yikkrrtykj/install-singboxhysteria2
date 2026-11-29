@@ -217,6 +217,31 @@ func TestMonitoringPerformanceFull(t *testing.T) {
 			t.Fatalf("store metrics: %v", err)
 		}
 	}
+	// 30 days of retained snapshot history for 20 Linux nodes: exercises the
+	// bounded per-node as-of query at realistic retention volume.
+	const snapshotStep = int64(900)
+	snapshotStart := now - 30*86400
+	snapshotCount := (30 * 86400) / snapshotStep
+	for nodeIndex := 0; nodeIndex < 20; nodeIndex++ {
+		nodeID := linuxA[nodeIndex]
+		if err := st.WithTx(ctx, func(tx *store.Tx) error {
+			for sequence := int64(0); sequence < int64(snapshotCount); sequence++ {
+				at := snapshotStart + sequence*snapshotStep
+				body := linuxSnapshot(nodeIndex, at, float64(5+sequence%40))
+				reportID := fmt.Sprintf("ffff%04d-aaaa-4111-8111-h%010d", nodeIndex, sequence)
+				if _, err := tx.StoreSnapshotTx(ctx, store.SnapshotRecord{NodeID: nodeID, EventID: eventA,
+					NodeClass: store.NodeClassLinuxVPS, ReportID: reportID, CollectedAt: at, ReceivedAt: at + 1,
+					BodySHA256: "sha-hist-" + reportID, Payload: body}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("store historical snapshots: %v", err)
+		}
+	}
+	t.Logf("historical snapshot history: 20 nodes x %d snapshots (%d rows)", snapshotCount, 20*snapshotCount)
+
 	// High-density 30 s subset: 10 nodes x 7 days.
 	const denseStep = int64(30)
 	denseStart := now - 7*86400
@@ -398,6 +423,35 @@ func TestMonitoringPerformanceFull(t *testing.T) {
 		raw, _ := json.Marshal(view)
 		return len(raw), len(view.Points), nil
 	})
+	record("overview-historical-15d", 10, func() (int, int, error) {
+		view, err := svc.Overview(ctx, principal, eventA, now-15*86400-3600, now-15*86400)
+		if err != nil {
+			return 0, 0, err
+		}
+		if view.CoverageBasis != "as_of" {
+			return 0, 0, fmt.Errorf("historical overview coverage basis = %q", view.CoverageBasis)
+		}
+		raw, _ := json.Marshal(view)
+		return len(raw), int(view.Nodes.Total), nil
+	})
+	record("traffic-latest", 20, func() (int, int, error) {
+		points, err := st.QueryLatestTraffic(ctx, store.TrafficEventScope{AllEvents: true},
+			store.TrafficQuery{EventID: eventA, Limit: 2000})
+		if err != nil {
+			return 0, 0, err
+		}
+		raw, _ := json.Marshal(points)
+		return len(raw), len(points), nil
+	})
+	record("traffic-history-30d", 10, func() (int, int, error) {
+		points, _, err := st.QueryTrafficHistory(ctx, store.TrafficEventScope{AllEvents: true},
+			store.TrafficQuery{EventID: eventA, From: windowFrom, To: windowTo, Limit: 2000, StepSeconds: 3600})
+		if err != nil {
+			return 0, 0, err
+		}
+		raw, _ := json.Marshal(points)
+		return len(raw), len(points), nil
+	})
 	record("timeline-nonempty-30d", 10, func() (int, int, error) {
 		view, err := svc.Timeline(ctx, principal, eventA, windowFrom, windowTo, 500)
 		if err != nil {
@@ -493,7 +547,8 @@ func TestMonitoringPerformanceFull(t *testing.T) {
 	limits := map[string]float64{
 		"overview-A": 2500, "overview-B": 1500, "nodes-500": 2000, "node-detail": 1200,
 		"metrics-30d": 2500, "metrics-30s-7d": 2500, "timeline-nonempty-30d": 2000,
-		"windows-wall-150": 1500, "topology-150": 2500,
+		"windows-wall-150": 1500, "topology-150": 2500, "overview-historical-15d": 1500,
+		"traffic-latest": 500, "traffic-history-30d": 1500,
 	}
 	names := make([]string, 0, len(samples))
 	for name := range samples {
@@ -513,6 +568,14 @@ func TestMonitoringPerformanceFull(t *testing.T) {
 		if bytes > 8*1024*1024 {
 			t.Fatalf("%s response size %d exceeds 8 MiB", name, bytes)
 		}
+	}
+	// Served resolution honesty: the 600-point contract raises long-window
+	// buckets, so record the step actually served rather than the requested one.
+	if history, err := svc.MetricsHistory(ctx, principal, eventA, linuxA[0], windowFrom, windowTo, 0); err == nil {
+		t.Logf("metrics served: 30d requested_step=900 served_step=%ds points=%d", history.StepSeconds, len(history.Points))
+	}
+	if history, err := svc.MetricsHistory(ctx, principal, eventA, linuxA[0], now-7*86400, now, 30); err == nil {
+		t.Logf("metrics served: 7d requested_step=30 served_step=%ds points=%d", history.StepSeconds, len(history.Points))
 	}
 	count, p50, p95, _, _, errs := concurrent.stats()
 	t.Logf("concurrent-with-ingest    iterations=%d p50=%7.1fms p95=%7.1fms errors=%d ingestWrites=%d",

@@ -91,9 +91,11 @@ Bounded DTO aggregation with explicit honest-data rules:
   own `sampled_at` (they may span a mapping change), and nodes that did not
   exist/were revoked at that instant are reported unavailable instead of using
   current state;
-- node detail, Windows wall and topology accept `at`; overview exposes `as_of`
-  for its snapshot-derived panels while node status totals are labelled current
-  state;
+- node detail (with `existed_at` for pre-registration/revocation), Windows wall
+  and topology accept `at`; overview exposes `as_of` and `coverage_basis`
+  (`current_window` / `as_of`) while node status totals are labelled current
+  state; historical protocol-traffic cards use bounded history rows ending at
+  the requested instant;
 - timeline merges recorded rows and marks derived items (`derived:true`) with a
   closed `source` token; gaps are bucket-resolution, never an exact outage time;
 - traffic returns availability/freshness/coverage only — no lower-bound byte

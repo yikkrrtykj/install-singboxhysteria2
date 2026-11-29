@@ -8,6 +8,7 @@ import {
   latestPerSeries,
   summarizeEventTraffic,
   summarizeNodeTraffic,
+  trafficCoverage,
   trafficSeriesKey,
   type TrafficInboundSummary,
 } from './traffic'
@@ -285,3 +286,69 @@ describe('traffic api client', () => {
 // keep the imported summary type referenced for type checking of fixtures
 const _fixture: TrafficInboundSummary | null = null
 void _fixture
+
+
+describe('traffic coverage and aggregation compatibility', () => {
+  function point(overrides: Partial<TrafficPoint>): TrafficPoint {
+    return {
+      node_id: 'node-a',
+      event_id: 'event',
+      kind: 'reality',
+      inbound_tag: 'vless-in',
+      observed_at: 1000,
+      collected_at: 1001,
+      availability: 'ok',
+      freshness: 'fresh',
+      quality: 'lower_bound',
+      source_epoch: 'epoch-a',
+      sequence: 1,
+      counter_scope: 'observation_epoch',
+      exactness: 'lower_bound',
+      active_connections: 2,
+      uplink_observed_lower_bound_bytes: 100,
+      downlink_observed_lower_bound_bytes: 200,
+      uplink_observed_rate_bps: 1024,
+      downlink_observed_rate_bps: 2048,
+      gap_before_seconds: null,
+      ...overrides,
+    }
+  }
+  function observation(overrides: Partial<TrafficObservationState>): TrafficObservationState {
+    return {
+      event_id: 'event',
+      node_id: 'node-a',
+      source_epoch: 'epoch-a',
+      sequence: 1,
+      observed_at: 1000,
+      collected_at: 1001,
+      availability: 'ok',
+      freshness: 'fresh',
+      active_connections: 2,
+      rate_window_seconds: 60,
+      counter_scope: 'observation_epoch',
+      exactness: 'lower_bound',
+      ...overrides,
+    }
+  }
+
+  it('coverage uses the event node total, never the reporting-node count', () => {
+    const summaries = summarizeEventTraffic([point({})], [observation({})], 1100)
+    expect(trafficCoverage(summaries, 10)).toEqual({ reported: 1, total: 10, percent: 10 })
+    expect(trafficCoverage(summaries, 0).total).toBe(1)
+  })
+
+  it('does not aggregate observations whose spread exceeds the measuring window', () => {
+    const observations = [
+      observation({ node_id: 'node-a', observed_at: 1000 }),
+      observation({ node_id: 'node-b', observed_at: 1090 }),
+    ] as TrafficObservationState[]
+    const points = [
+      point({ node_id: 'node-a', observed_at: 1000 }),
+      point({ node_id: 'node-b', observed_at: 1090 }),
+    ]
+    const result = aggregateEventTraffic(summarizeEventTraffic(points, observations, 1100), observations)
+    // 90 s spread > 60 s rate window: incompatible, so no event-level total.
+    expect(result.aggregates).toHaveLength(0)
+    expect(result.aggregateBlocked.join(' ')).toContain('采样窗口')
+  })
+})

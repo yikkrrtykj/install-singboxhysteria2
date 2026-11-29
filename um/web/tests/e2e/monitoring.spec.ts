@@ -302,8 +302,18 @@ test('viewer role is scoped server-side and cannot mutate or read another event'
   await completeFirstTimeTotpSetup(viewerPage)
   await expectDashboard(viewerPage)
 
+  // The event catalogue is asynchronous; wait for display names to resolve
+  // instead of racing the first render (which may still show raw ids/loading).
+  await expect
+    .poll(
+      async () => {
+        const texts = await viewerPage.locator('.event-switcher select option').allInnerTexts()
+        return texts.some((text) => text.includes('E2E Event A'))
+      },
+      { timeout: 20_000 },
+    )
+    .toBe(true)
   const switcherOptions = await viewerPage.locator('.event-switcher select option').allInnerTexts()
-  expect(switcherOptions.some((text) => text.includes('E2E Event A'))).toBe(true)
   expect(switcherOptions.some((text) => text.includes('E2E Event B'))).toBe(false)
 
   const denied = await browserFetch(viewerPage, `/web/api/monitoring/overview?event_id=${state.events.b.id}`)
@@ -381,12 +391,13 @@ test('event overview shows traffic coverage and only compatible aggregation', as
   await adminPage.goto(`${BASE_URL}/?event=${state.events.a.id}`)
   const trafficPanel = adminPage.locator('.panel').filter({ hasText: '协议流量（rev-7 观测）' })
   await expect(trafficPanel).toBeVisible({ timeout: 20_000 })
-  await expect(trafficPanel).toContainText('覆盖')
+  await expect(trafficPanel).toContainText('有观测的节点')
   await expect(trafficPanel.getByText('可聚合的协议速率（观测下界）')).toBeVisible()
   const aggregateTable = trafficPanel.locator('table').filter({ hasText: '上行 ≥' })
   await expect(aggregateTable).toContainText('Reality')
   await expect(aggregateTable).toContainText('Hysteria2')
   await expect(trafficPanel).toContainText('lower-bound')
+  await expect(trafficPanel).toContainText('有观测的节点 2 / 事件节点 7')
   const nodeTable = trafficPanel.locator('table').filter({ hasText: '累计下界' })
   await expect(nodeTable).toContainText(state.monitoring.linux_online)
   await screenshot(adminPage, 'um-d-overview-traffic')
@@ -469,6 +480,16 @@ test('historical UI mode renders as-of observations, never current data', async 
   await adminPage.goto(`${BASE_URL}/vps/${fixture.history_linux}?event=${state.events.a.id}&from=${t1 - 60}&to=${t1}`)
   await expect(adminPage.getByText('历史时点快照')).toBeVisible({ timeout: 20_000 })
   await expect(adminPage.locator('.kpi').filter({ hasText: 'CPU' })).toContainText('7.5%')
+  // Historical traffic cards use the row at T1 (512 B/s), never the current
+  // observation (2 KiB/s).
+  await expect(adminPage.getByText('历史模式：以下入站卡片').first()).toBeVisible()
+  await expect(adminPage.locator('.inbound-card.is-selected')).toContainText('512 B/s')
+  await expect(adminPage.locator('.inbound-card.is-selected')).not.toContainText('2.00 KiB/s')
+  // Historical event overview traffic panel is time-bound and labelled.
+  await adminPage.goto(`${BASE_URL}/?event=${state.events.a.id}&from=${t1 - 60}&to=${t1}`)
+  await expect(adminPage.getByText(/历史截至/).first()).toBeVisible({ timeout: 20_000 })
+  const historicalTraffic = adminPage.locator('.panel').filter({ hasText: '协议流量（rev-7 观测）' })
+  await expect(historicalTraffic).not.toContainText('2.00 KiB/s')
   await screenshot(adminPage, 'um-d-historical-node')
 })
 
@@ -523,8 +544,23 @@ test('management lifecycle: archive, purge preview expiry, durable purge, token/
   const eventB = state.events.b.id
   const csrf = await csrfToken(adminPage)
 
-  // Archive event B through the UI.
+  // Create + rename through the real UI (D-F4).
   await adminPage.goto(`${BASE_URL}/manage/events`)
+  await adminPage.getByRole('button', { name: '新建事件' }).click()
+  const createDialog = adminPage.getByRole('dialog', { name: '新建事件' })
+  await createDialog.locator('#event-name').fill(`E2E Closure Event ${Date.now()}`)
+  await createDialog.getByRole('button', { name: '创建' }).click()
+  await expect(adminPage.locator('.toast--ok').filter({ hasText: '事件已创建' })).toBeVisible({ timeout: 20_000 })
+  const createdName = `E2E Renamed ${Date.now()}`
+  const renameTarget = adminPage.locator('tbody tr').filter({ hasText: eventB })
+  await renameTarget.getByRole('button', { name: '重命名' }).click()
+  const renameDialog = adminPage.getByRole('dialog', { name: '重命名事件' })
+  await renameDialog.locator('#rename-name').fill(createdName)
+  await renameDialog.getByRole('button', { name: '保存' }).click()
+  await expect(adminPage.locator('.toast--ok').filter({ hasText: '事件已重命名' })).toBeVisible({ timeout: 20_000 })
+  await expect(adminPage.locator('tbody')).toContainText(createdName)
+
+  // Archive event B through the UI.
   const eventBRow = adminPage.locator('tbody tr').filter({ hasText: eventB })
   await eventBRow.getByRole('button', { name: '归档' }).click()
   await adminPage.getByRole('dialog', { name: '归档事件' }).getByRole('button', { name: '确认归档' }).click()
@@ -722,8 +758,10 @@ test('visual acceptance screenshots across viewports with browser performance me
       await expect(anon.page.getByRole('button', { name: '登录' })).toBeVisible({ timeout: 20_000 })
       await anon.page.screenshot({ path: path.join(outRoot, '1920x1080', 'login-dark.png'), fullPage: true })
       const stage = await passwordLogin(anon.page, E2E_ADMIN_USER, E2E_ADMIN_PASSWORD)
-      if (stage === 'setup' || stage === 'totp') {
-        await anon.page.screenshot({ path: path.join(outRoot, '1920x1080', `totp-${stage}-dark.png`), fullPage: true })
+      // Only the challenge page is safe to capture; the first-time setup page
+      // contains the one-time TOTP secret and is deliberately never recorded.
+      if (stage === 'totp') {
+        await anon.page.screenshot({ path: path.join(outRoot, '1920x1080', 'totp-challenge-dark.png'), fullPage: true })
       }
       await anon.page.setViewportSize({ width: 390, height: 844 })
       await anon.page.goto(`${BASE_URL}/login`)

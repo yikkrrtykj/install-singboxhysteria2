@@ -198,7 +198,9 @@ function dayLabel(day: string): string {
                   params: { nodeId: itemNodeId(item) },
                   query: {
                     from: String(Math.max(0, item.at - 900)),
-                    to: String(item.at + 900),
+                    // The service rejects future instants; clamp the drill-down
+                    // window so a recent event never links to a future range.
+                    to: String(Math.min(item.at + 900, Math.floor(Date.now() / 1000))),
                   },
                 }"
               >

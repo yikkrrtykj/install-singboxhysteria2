@@ -327,9 +327,9 @@ func (s *Store) MonitoringSnapshotAsOf(ctx context.Context, scope []string, even
 }
 
 // MonitoringLatestSnapshotsAsOf returns, for every node of the event, the newest
-// stored snapshot at or before at (one row per node, bounded). Nodes without a
-// historical observation are simply absent; the caller reports them unavailable
-// instead of substituting current state.
+// stored snapshot at or before at. The per-node correlated lookup is bounded by
+// the node page (≤500) and uses the v15 per-node snapshot index; it never scans
+// or sorts the event's whole retained snapshot history.
 func (s *Store) MonitoringLatestSnapshotsAsOf(ctx context.Context, scope []string, eventID string, at int64, limit int) ([]MonitoringSnapshotRow, error) {
 	if err := validateEventID("event_id", eventID); err != nil {
 		return nil, err
@@ -340,22 +340,23 @@ func (s *Store) MonitoringLatestSnapshotsAsOf(ctx context.Context, scope []strin
 	if limit <= 0 || limit > MonitoringMaxNodes {
 		limit = MonitoringMaxNodes
 	}
-	scopeSQL, scopeArgs := monitoringScopeClause("s.event_id", scope)
+	scopeSQL, scopeArgs := monitoringScopeClause("n.event_id", scope)
 	query := `
-		WITH ranked AS (
-			SELECT s.node_id, s.collected_at, s.payload_json,
-			       ROW_NUMBER() OVER (PARTITION BY s.node_id ORDER BY s.collected_at DESC, s.id DESC) AS rn
-			FROM snapshots s
-			WHERE s.event_id = ? AND s.collected_at <= ?`
-	args := []any{eventID, at}
+		SELECT n.node_id, s.collected_at, s.payload_json
+		FROM nodes n
+		JOIN snapshots s ON s.id = (
+			SELECT s2.id FROM snapshots s2
+			WHERE s2.node_id = n.node_id AND s2.event_id = n.event_id AND s2.collected_at <= ?
+			ORDER BY s2.collected_at DESC, s2.id DESC
+			LIMIT 1
+		)
+		WHERE n.event_id = ?`
+	args := []any{at, eventID}
 	if scopeSQL != "" {
 		query += " AND " + scopeSQL
 		args = append(args, scopeArgs...)
 	}
-	query += `
-		)
-		SELECT node_id, collected_at, payload_json FROM ranked WHERE rn = 1
-		ORDER BY node_id LIMIT ?`
+	query += " ORDER BY n.node_id LIMIT ?"
 	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {

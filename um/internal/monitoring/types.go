@@ -332,17 +332,20 @@ type Overview struct {
 	GeneratedAt int64    `json:"generated_at"`
 	// AsOf is the observation instant used for snapshot-derived panels (window
 	// end). Node status totals remain explicitly current-state values.
-	AsOf         int64                `json:"as_of"`
-	Window       *TimeWindow          `json:"window,omitempty"`
-	Nodes        NodeTotals           `json:"nodes"`
-	Freshness    Freshness            `json:"freshness"`
-	Coverage     Coverage             `json:"coverage"`
-	Sources      []SourceAvailability `json:"sources"`
-	Services     []ServiceAggregate   `json:"services"`
-	Protocols    []ProtocolAggregate  `json:"protocols"`
-	Traffic      TrafficSummary       `json:"traffic"`
-	Windows      WindowsSummary       `json:"windows"`
-	RecentEvents []TimelineItem       `json:"recent_events"`
+	AsOf int64 `json:"as_of"`
+	// CoverageBasis is "current_window" or "as_of"; historical windows report
+	// coverage/freshness at the requested instant, not current last-seen state.
+	CoverageBasis string               `json:"coverage_basis"`
+	Window        *TimeWindow          `json:"window,omitempty"`
+	Nodes         NodeTotals           `json:"nodes"`
+	Freshness     Freshness            `json:"freshness"`
+	Coverage      Coverage             `json:"coverage"`
+	Sources       []SourceAvailability `json:"sources"`
+	Services      []ServiceAggregate   `json:"services"`
+	Protocols     []ProtocolAggregate  `json:"protocols"`
+	Traffic       TrafficSummary       `json:"traffic"`
+	Windows       WindowsSummary       `json:"windows"`
+	RecentEvents  []TimelineItem       `json:"recent_events"`
 }
 
 // NodeFilter is the closed node-list filter.
@@ -388,6 +391,9 @@ type NodeDetail struct {
 	ObservationAt         *int64 `json:"observation_at"`
 	ObservationAgeSeconds *int64 `json:"observation_age_seconds"`
 	SnapshotIsHistorical  bool   `json:"snapshot_is_historical"`
+	// ExistedAt is false when the requested historical instant predates node
+	// registration or follows revocation; current state is never substituted.
+	ExistedAt bool `json:"existed_at"`
 }
 
 // MetricPoint is one downsampled metrics sample. Rates are derived from

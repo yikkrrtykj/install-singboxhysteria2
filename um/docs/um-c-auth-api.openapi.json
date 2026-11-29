@@ -39,7 +39,7 @@
     },
     {
       "name": "traffic",
-      "description": "Bounded read-only normalized traffic observation queries (observed lower_bound bytes in observation_epoch; *_rate_bps fields are in bytes/second; observed_at is the traffic clock; recent 64-report raw ring + 900s 30-day history buckets \u2014 NOT 30-day 30s raw history; see um/docs/um-lt-umd-consumption-contract.md)"
+      "description": "Bounded read-only normalized traffic observation queries (observed lower_bound bytes in observation_epoch; *_rate_bps fields are in bytes/second; observed_at is the traffic clock; recent 64-report raw ring + 900s 30-day history buckets — NOT 30-day 30s raw history; see um/docs/um-lt-umd-consumption-contract.md)"
     },
     {
       "name": "monitoring",
@@ -2394,6 +2394,13 @@
           "as_of": {
             "type": "integer",
             "description": "Observation instant used for snapshot-derived panels (window end); node status totals remain current-state values."
+          },
+          "coverage_basis": {
+            "type": "string",
+            "enum": [
+              "current_window",
+              "as_of"
+            ]
           }
         }
       },
@@ -2652,6 +2659,9 @@
             ]
           },
           "snapshot_is_historical": {
+            "type": "boolean"
+          },
+          "existed_at": {
             "type": "boolean"
           }
         }

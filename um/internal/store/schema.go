@@ -41,9 +41,9 @@ import (
 // Revision history: v1-v13 are the UM-B1..B4/UM-C schemas; v14 is the additive
 // UM-LT revision-7 normalized traffic observation tables (traffic_observation
 // reports/observations); v15 is the additive UM-D monitoring read-index
-// migration; v16 adds the historical snapshot-as-of read index (UM-D final
-// closure). Earlier migration statements are never edited.
-const SchemaVersion = 16
+// migration (historical snapshot-as-of reads use the per-node index from v15).
+// Earlier migration statements are never edited.
+const SchemaVersion = 15
 
 // Node classes accepted by the rev-5 platform isolation contract.
 const (
@@ -882,12 +882,6 @@ var migrations = []migration{
 			ON report_events(event_id, event_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_node_config_history_event_effective
 			ON node_config_history(event_id, effective_from DESC)`,
-	}},
-	{version: 16, statements: []string{
-		// UM-D historical observation read index: snapshot-as-of queries filter
-		// by event + collected_at. Additive only; no data semantics change.
-		`CREATE INDEX IF NOT EXISTS idx_snapshots_event_collected
-			ON snapshots(event_id, collected_at)`,
 	}},
 }
 

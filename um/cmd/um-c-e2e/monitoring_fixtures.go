@@ -431,6 +431,13 @@ func seedMonitoringFixtures(ctx context.Context, st *store.Store, now int64, eve
 		}, fixtures.HistoryT1); err != nil {
 		return nil, fmt.Errorf("seed history mapping v2: %w", err)
 	}
+	// Historical rev-7 traffic observation exactly at T1: a historical traffic
+	// panel must use this row (512 B/s), never the current 2 KiB/s observation.
+	if err := seedTraffic(fixtures.LinuxOnline, "e2e40003-1111-4111-8111-e2e000000001",
+		fixtures.RealityInbound, "reality", fixtures.TrafficEpochOne, fixtures.HistoryT1, 1, 512, 1024); err != nil {
+		return nil, fmt.Errorf("seed historical traffic: %w", err)
+	}
+
 	// A historical Linux snapshot with a distinct CPU value proves the node
 	// detail page does not use the current snapshot for a historical instant.
 	historyLinuxPayload, err := json.Marshal(map[string]any{

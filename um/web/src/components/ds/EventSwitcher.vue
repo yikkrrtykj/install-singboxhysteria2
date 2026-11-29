@@ -27,7 +27,8 @@ function onChange(event: Event): void {
       aria-label="选择事件范围"
       @change="onChange"
     >
-      <option v-if="events.length === 0" value="">未分配事件</option>
+      <option v-if="loading && events.length === 0" value="">加载事件目录…</option>
+      <option v-else-if="events.length === 0" value="">未分配事件</option>
       <option v-for="event in events" :key="event.id" :value="event.id">
         {{ event.name }}
       </option>

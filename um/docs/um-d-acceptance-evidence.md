@@ -91,7 +91,7 @@ a HOLD and is not claimed.
 
 | Suite | Command | Result |
 | --- | --- | --- |
-| Go full suite | `go test ./...` | pass (all packages; includes schema v15) |
+| Go full suite | `go test ./...` | pass (all packages; includes schema v15 (see the final-closure section for the exact version)) |
 | Frontend unit | `npm test` (Vitest) | 116 tests pass (12 files) |
 | Frontend types | `npm run typecheck` | pass |
 | Production build | `npm run build` | pass; initial JS ≈155 kB (58 kB gzip), node-detail chart chunk ≈72 kB |
@@ -189,12 +189,14 @@ the end of this document.
   are labelled stale and never presented as current-normal; unavailable
   sentinels clear the current value (never 0).
 - Event overview (`TrafficOverviewPanel.vue`): per-VPS/per-inbound observed
-  lower-bound rates, active connections, coverage (nodes with observation /
-  total, fresh/stale/unavailable), and cross-node aggregation **only** when all
+  lower-bound rates, active connections, coverage (**nodes with a rev-7
+  observation / event node total** — the denominator is the event inventory, not
+  the set of reporting nodes), and cross-node aggregation **only** when all
   contributing observations are `fresh`/`ok`, quality `lower_bound`, share the
-  same `rate_window_seconds` and are sampled within 90 s of each other. When
-  blocked, the per-node values and the blocking reason are shown; no event-wide
-  total is fabricated. Drilldown: overview → VPS detail → protocol/inbound.
+  same `rate_window_seconds`, and their observation instants fit inside that
+  measuring window. When blocked, the per-node values and the blocking reason are
+  shown; no event-wide total is fabricated. Drilldown: overview → VPS detail →
+  protocol/inbound.
 - Unit tests (`src/utils/traffic.spec.ts`, 15): sort/dedupe, epoch break,
   gap break, null-not-zero, cumulative lower bounds, stale/unavailable states,
   aggregation guards, B/s→bit/s unit conversion, bounded query construction.
@@ -217,8 +219,20 @@ the end of this document.
   at their own `sampled_at` (they may span a mapping change), returns
   `selection_mapping_version` / `active_connections_mapping_version`, historical
   `observation_at`/age, and unmapped tokens honestly.
-- Overview exposes `as_of` (snapshot panels are as-of the window end) while node
-  status totals are explicitly labelled current state in the UI.
+- Overview exposes `as_of` and `coverage_basis` (`current_window` or `as_of`):
+  for historical windows, snapshot freshness and coverage are computed from
+  as-of snapshots (labelled “时点覆盖率（as-of）”), not from current last-seen
+  state. Current node-status totals remain explicitly labelled current state.
+- Historical protocol traffic is time-bound too: VPS detail cards/summaries are
+  derived from bounded `/web/api/traffic/history` rows with
+  `observed_at ≤ window.to` (never `/traffic/latest`), and the event overview
+  traffic panel requests a history window ending at the historical instant. The
+  card is labelled “历史截至 …” and the historical T1 browser assertion shows the
+  T1 row (512 B/s) while asserting the current 2.00 KiB/s observation is absent.
+- Node detail carries `existed_at`: before registration or after revocation it
+  returns `existed_at=false`, `snapshot=null`, `observation_at=null` (current
+  record shown only with an explicit “当前节点记录（非历史）” label) instead of
+  current state masquerading as the historical state.
 - Deterministic real-SQLite/HTTP regression T1–T4
   (`um/internal/web/monitoring_history_test.go`): A-Reality at T1 → mapping v1;
   B-Hysteria2 at T2 → v2; selection sampled at T1 vs active sampled at T3 across
@@ -244,7 +258,13 @@ the end of this document.
   noise). Event/window changes are driven by reactive watch sources after the
   new scope is applied.
 - The event switcher no longer bounces back while the scoped catalogue is
-  reloading; the catalogue is refreshed on authenticated resets only.
+  reloading; the catalogue is refreshed on authenticated resets only, and it
+  shows an explicit “加载事件目录…” placeholder instead of raw IDs while the
+  catalogue resolves (viewer E2E waits for display names, removing the CI flake).
+- `useQuery` always watches the query key (not only caller-supplied sources), so
+  same-component key changes — `/vps/A` → `/vps/B` route param reuse, historical
+  toggle, inbound/window changes — reload and can never leave the previous
+  node's data on screen. Regression test: key change without an explicit reset.
 - Logout was hardened: even if the server logout request fails, local session
   state, query cache, page state and URL are cleared and the browser navigates to
   `/login`.
@@ -263,12 +283,13 @@ the end of this document.
   `active`), so the token table previously mislabelled the status and never
   offered a revoke action. The UI now maps `unused/used/revoked/expired`
   correctly and offers revoke for `unused` tokens.
-- Browser acceptance covers: event rename/archive, purge preview, expired/invalid
-  receipt rejection, type-to-confirm phrase, durable purge status polling to the
-  terminal `completed` state, token create (plaintext shown once) + revoke,
-  node revoke confirmation, config update with version history, immutable route
-  mapping version create + history, retention run, audit/ledger verification,
-  CSRF rejection (mutation without token), and cross-event IDOR rejection.
+- Browser acceptance covers: event **create** + **rename** + archive through the
+  real UI, purge preview, expired/invalid receipt rejection, type-to-confirm
+  phrase, durable purge status polling to the terminal `completed` state, token
+  create (plaintext shown once) + revoke, node revoke confirmation, config update
+  with version history, immutable route mapping version create + history,
+  retention run, audit/ledger verification, CSRF rejection (mutation without
+  token), and cross-event IDOR rejection.
 - The 5-minute preview expiry itself is verified deterministically by the
   existing B4 Go test `TestPurgeConfirmationExpiryAndPreviewStateChange` with an
   injected clock; the browser lab verifies the rejection surface and the
@@ -289,6 +310,10 @@ the end of this document.
 - Unit tests cover epoch-aware NIC rates, duplicate-timestamp non-differencing,
   gap/null rules and unit formatting. Browser tests verify linked charts exist,
   rate values, epoch-marker surface and historical refresh via URL ranges.
+- Cross-node aggregation is bounded by the *measuring window*: when the spread
+  of contributing observation instants exceeds the shared `rate_window_seconds`
+  no event-level total is shown (unit test), and the rate chart gap detector uses
+  the observation's rate window rather than guessing from sparse deltas.
 - Timeline distinguishes recorded vs derived items, states the 900 s derivation
   precision, never claims a causal root cause, and node jumps now carry the
   relevant historical range (`from=at-900&to=at+900`). Node config history marks
@@ -307,27 +332,39 @@ changes, rev-7 epochs, derived gaps); multi-protocol Reality+Hysteria2 traffic
 across two epochs; 8 concurrent query workers while metrics ingest writes
 concurrently; 10–20 iterations per measured query.
 
-Hardware: Windows 11 / amd64, 24 logical CPUs, GOMAXPROCS=24. Results (final run):
+Hardware: Windows 11 / amd64, 24 logical CPUs, GOMAXPROCS=24. Results (final
+post-review run; event A = 100 Linux + 150 Windows nodes, event B = 50 nodes;
+historical snapshot history = 20 Linux nodes × 30 days × 900 s = 57,600 retained
+snapshots):
 
 | Query | iterations | p50 | p95 | max response | points |
 | --- | --- | --- | --- | --- | --- |
-| overview-A (250 nodes, 30 d) | 10 | 8.7 ms | 10.5 ms | 8.7 kB | 250 |
-| overview-B (50 nodes) | 10 | 0.0 ms | 2.1 ms | 1.6 kB | 50 |
-| nodes page (250) | 10 | 3.7 ms | 6.4 ms | 247 kB | 250 |
-| node detail | 20 | 0.0 ms | 0.9 ms | 2.5 kB | — |
-| metrics 30 d (900 s) | 10 | 443.5 ms | 465.7 ms | 228 kB | 600 |
-| metrics 30 s × 7 d | 10 | 246.7 ms | 267.4 ms | 213 kB | 600 |
-| timeline 30 d (non-empty) | 10 | 4.1 ms | 5.6 ms | 63 kB | 176 items |
-| windows wall (150) | 10 | 3.6 ms | 4.9 ms | 95 kB | 150 |
-| topology | 10 | 2.1 ms | 3.6 ms | 105 kB | — |
-| concurrent queries during ingest | 160 | 902 ms | 1841 ms | — | 0 errors, 99 writes |
+| overview-A (250 nodes) | 10 | 6.6 ms | 8.6 ms | 8.7 kB | 250 |
+| overview-B (50 nodes) | 10 | 1.0 ms | 1.0 ms | 1.6 kB | 50 |
+| overview-historical-15d (as-of) | 10 | 5.6 ms | 7.4 ms | 1.8 kB | 250 |
+| nodes page (250) | 10 | 4.1 ms | 4.3 ms | 247 kB | 250 |
+| node detail | 20 | 0.0 ms | 1.5 ms | 2.5 kB | — |
+| metrics 30 d (requested 900 s) | 10 | 459.6 ms | 461.9 ms | 258 kB | 600 (served 4320 s) |
+| metrics 7 d (requested 30 s) | 10 | 248.2 ms | 252.7 ms | 243 kB | 600 (served 1008 s) |
+| timeline 30 d (non-empty) | 10 | 5.0 ms | 6.8 ms | 63 kB | 176 items |
+| windows wall (150) | 10 | 3.6 ms | 3.8 ms | 95 kB | 150 |
+| topology | 10 | 2.0 ms | 6.9 ms | 105 kB | — |
+| traffic latest | 20 | 2.0 ms | 8.4 ms | 22 kB | 40 |
+| traffic history 30 d (1 h step) | 10 | 1.0 ms | 2.4 ms | 22 kB | 40 |
+| concurrent queries during ingest | 160 | 935 ms | 1888 ms | — | 0 errors, 96 writes |
 
-Runtime heap after the run: alloc 2 MiB / heapInUse 4 MiB / sys 28 MiB. Query
-plans: metric history uses `idx_report_metrics_node_collected` (covering) and
-timeline uses `idx_report_events_event_at` (covering). No unbounded queue,
-duplicate request storm, chart leak (browser metrics below) or wide-range query
-regression was observed. SQLite serializes reader/writer work on one connection,
-which explains the concurrent-with-ingest p95; no errors/timeouts occurred.
+Runtime heap after the run: alloc 1 MiB / heapInUse 3 MiB / sys 31 MiB. The
+600-point guard **raises buckets**: the “30 d at 900 s” request is served at
+4320 s and the “7 d at 30 s” request at 1008 s (600 points in both cases). The
+table states the served resolution; the console never claims 30-day/30 s
+resolution. Query plans: metric history uses
+`idx_report_metrics_node_collected` (covering) and timeline uses
+`idx_report_events_event_at` (covering); the historical overview’s bounded
+per-node as-of lookup uses the v15 per-node snapshot index and measured
+p95 7.4 ms at 57,600 retained snapshots. SQLite serializes reader/writer work on
+one connection, which explains the concurrent-with-ingest p95; no errors/
+timeouts occurred. No unbounded queue, duplicate request storm, chart leak
+(browser metrics in D-F7) or wide-range query regression was observed.
 
 ## D-F7 — real visual acceptance + artifact — VERIFIED
 
@@ -336,7 +373,9 @@ which explains the concurrent-with-ingest p95; no errors/timeouts occurred.
   overview, VPS list, VPS detail (protocol traffic), Windows wall, topology,
   timeline, event management, event detail, system and users; light-theme
   variants for overview/VPS detail/wall/topology; login and TOTP surfaces from an
-  anonymous context. Every page/viewport asserts no horizontal page overflow.
+  anonymous context. The first-time TOTP **setup** page is never captured (it
+  contains the one-time secret); only the TOTP challenge page is recorded. Every
+  page/viewport asserts no horizontal page overflow.
 - Browser performance metrics (`test-results/visual/browser-performance.json`):
   per page/viewport DOM node count, `.uplot` chart instances, canvas count, JS
   heap where exposed, route render time.
@@ -348,7 +387,60 @@ which explains the concurrent-with-ingest p95; no errors/timeouts occurred.
 
 ## D-F8 — quality loop and independent review
 
-<!-- REVIEW_EVIDENCE -->
+### Independent review + Codex availability
+
+- **Codex Review was attempted and is genuinely unavailable in this environment**
+  (external-service limitation, not skipped by choice). Recorded evidence:
+  1. `codex review` / `codex exec` fail to load `~/.codex/config.toml`:
+     `unknown variant 'default', expected 'fast' or 'flex'` in `service_tier`.
+  2. With `-c service_tier=flex`: provider `400 Unsupported service_tier: flex`.
+  3. With `-c service_tier=fast`: provider rejects the configured model:
+     `'gpt-6.1-sol' is not supported when using Codex with a ChatGPT account`
+     (`model_not_found` / `model_not_in_accessible_catalog`).
+  4. Retry with `gpt-5-codex`: same `model_not_found`.
+  Per the owner's fallback rule, a **complete independent code review** was
+  performed instead by a separate reviewer agent with full repository access
+  (read-only), and its findings were treated as the additional review gate.
+- The independent review initially returned **NOT PASS** with blocking findings.
+  All blocking and P2 findings were fixed and re-verified before merge:
+  - traffic coverage denominator was always 100% (reporting nodes / reporting
+    nodes) → now event node total, with partial-coverage browser assertion;
+  - historical traffic cards used the latest endpoint → now bounded history rows
+    (`observed_at ≤ window.to`), browser-asserted at T1 (512 B/s vs 2 KiB/s);
+  - the event-wide as-of snapshot query sorted the whole retained event history
+    and was unmeasured → replaced with a bounded per-node correlated lookup
+    (≤500 index seeks) using the v15 per-node snapshot index, plus a
+    “near-now uses node_latest” fast path; measured at 30 days × 20 nodes of
+    retained snapshot history in D-F6;
+  - browser suite flake in the viewer event-switcher assertion → test now waits
+    for resolved display names; switcher shows an explicit loading placeholder
+    instead of raw IDs;
+  - `useQuery` did not watch the query key when `watchSources` existed
+    (wrong-node/stale same-route data) → key is always a watch source, with a
+    same-component key-change regression test;
+  - historical overview freshness/coverage used current state → coverage basis
+    `as_of` with as-of computation and UI label;
+  - timeline drill-down could produce a future `to` → clamped to now;
+  - node detail lacked creation/revocation semantics → `existed_at`, no current
+    substitution, DTO/OpenAPI/tests updated;
+  - aggregation compatibility allowed 90 s skew with a 60 s rate window → now
+    bounded by the measuring window with a unit test;
+  - evidence overstated rename/create/30 s-resolution claims → browser tests
+    added and D-F6 table now states served steps/points; TOTP setup page no
+    longer screenshotted.
+- Post-fix re-verification: full Go suite, 141 Vitest tests, 32/32 Playwright,
+  CI matrix on the final head (recorded in the archive).
+
+### Automated quality loop (final head)
+
+- `go test ./...`, `go build ./...`, `go vet ./...`: pass.
+- `go mod verify`, `govulncheck`: CI.
+- Linux race/native, Windows native, install matrix, existing labs: CI.
+- Frontend `typecheck`, `lint`, `npm test` (141 unit tests), `npm audit`
+  (CI), production build: pass.
+- Full Playwright suite (auth + monitoring): 32/32 locally on the final working
+  tree before CI.
+- CI required checks: recorded in the final archive.
 
 ### Automated quality loop (final head)
 

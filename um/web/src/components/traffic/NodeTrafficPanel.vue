@@ -10,13 +10,19 @@
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useQuery } from '@/composables/useQuery'
-import { fetchTrafficHistory, fetchTrafficLatest, type TrafficPoint } from '@/api/traffic'
+import {
+  fetchTrafficHistory,
+  fetchTrafficLatest,
+  type TrafficObservationState,
+  type TrafficPoint,
+} from '@/api/traffic'
 import type { TimeWindow } from '@/api/monitoring'
 import {
   buildTrafficSeries,
   formatLowerBoundBytes,
   formatObservedRate,
   kindLabel,
+  latestPerSeries,
   summarizeNodeTraffic,
   type TrafficInboundSummary,
 } from '@/utils/traffic'
@@ -64,9 +70,40 @@ const trafficHistory = useQuery(
 )
 
 const now = computed(() => Math.floor(Date.now() / 1000))
-const summaries = computed(() =>
-  summarizeNodeTraffic(trafficLatest.data.value?.points ?? [], trafficLatest.data.value?.observations, now.value),
-)
+const summaries = computed(() => {
+  if (props.historical) {
+    // Historical cards/summaries come from bounded history rows at or before the
+    // window end; the latest endpoint is never used to fill a historical panel.
+    const points = (trafficHistory.data.value?.points ?? []).filter(
+      (point) => point.observed_at <= props.window.to,
+    )
+    // History rows carry the point-level state but no separate observation
+    // object; synthesize the equivalent observation state from each series'
+    // latest bounded row so the card can label freshness/rate honestly.
+    const historicalObservations: TrafficObservationState[] = [...latestPerSeries(points).values()].map(
+      (point) => ({
+        event_id: point.event_id,
+        node_id: point.node_id,
+        source_epoch: point.source_epoch,
+        sequence: point.sequence,
+        observed_at: point.observed_at,
+        collected_at: point.collected_at,
+        availability: point.availability,
+        freshness: point.freshness,
+        active_connections: point.active_connections,
+        rate_window_seconds: null,
+        counter_scope: point.counter_scope,
+        exactness: point.exactness,
+      }),
+    )
+    return summarizeNodeTraffic(points, historicalObservations, props.window.to)
+  }
+  return summarizeNodeTraffic(
+    trafficLatest.data.value?.points ?? [],
+    trafficLatest.data.value?.observations,
+    now.value,
+  )
+})
 
 const inbounds = computed(() => {
   const seen = new Map<string, { tag: string; kind: string }>()
@@ -116,8 +153,21 @@ const selectedPoints = computed<TrafficPoint[]>(() => {
   )
 })
 
-const rateSeries = computed(() => buildTrafficSeries(selectedPoints.value, 'uplink_rate'))
-const downlinkSeries = computed(() => buildTrafficSeries(selectedPoints.value, 'downlink_rate'))
+const chartStepSeconds = computed(() => {
+  const windows = (trafficLatest.data.value?.observations ?? [])
+    .map((item) => item.rate_window_seconds)
+    .filter((value): value is number => typeof value === 'number' && value > 0)
+  if (windows.length > 0) return Math.max(...windows)
+  // Historical rows carry no current rate-window; use the 60 s rev-7 window the
+  // contract guarantees for daemon rate export rather than guessing from deltas.
+  return 60
+})
+const rateSeries = computed(() =>
+  buildTrafficSeries(selectedPoints.value, 'uplink_rate', { stepSeconds: chartStepSeconds.value }),
+)
+const downlinkSeries = computed(() =>
+  buildTrafficSeries(selectedPoints.value, 'downlink_rate', { stepSeconds: chartStepSeconds.value }),
+)
 const cumulativeSeries = computed(() => buildTrafficSeries(selectedPoints.value, 'uplink_lower_bound'))
 
 const rateChartPoints = computed(() => {
@@ -205,8 +255,8 @@ const lastUpdated = computed(() => trafficLatest.lastUpdatedAt.value)
 
     <div v-else class="panel__body stack-lg">
       <div v-if="historical" class="alert alert-info">
-        历史模式：以下流量面板按所选窗口的观测数据渲染（窗口结束
-        {{ formatEpoch(window.to, { utc, withSeconds: true }) }}）；节点派生状态与最新快照仍单独标注为当前状态。
+        历史模式：以下入站卡片、汇总与图表均只使用不晚于窗口结束
+        {{ formatEpoch(window.to, { utc, withSeconds: true }) }} 的观测；节点派生状态与最新快照仍单独标注为当前状态。
       </div>
 
       <div class="inbound-cards">

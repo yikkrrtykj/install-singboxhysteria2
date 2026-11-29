@@ -393,6 +393,7 @@ export function aggregateEventTraffic(
   }
   for (const [key, list] of groups.entries()) {
     const [kind, inboundTag] = key.split('\u0000')
+    const windowValue = states.get(list[0].nodeId)?.rate_window_seconds ?? null
     if (list.some((item) => item.state !== 'ok')) {
       result.aggregateBlocked.push(`${kind}/${inboundTag}: 存在非 fresh/ok 观测`)
       continue
@@ -409,8 +410,11 @@ export function aggregateEventTraffic(
     const observedAts = list.map((item) => item.observedAt ?? 0)
     const newest = Math.max(...observedAts)
     const oldest = Math.min(...observedAts)
-    if (newest - oldest > maxSkewSeconds) {
-      result.aggregateBlocked.push(`${kind}/${inboundTag}: 各节点观测时间相差超过 ${maxSkewSeconds}s`)
+    // Compatible means the observation instants fit inside the same measuring
+    // window; a 90 s cap is only an absolute fallback.
+    const allowedSkew = Math.min(maxSkewSeconds, windowValue ?? maxSkewSeconds)
+    if (newest - oldest > allowedSkew) {
+      result.aggregateBlocked.push(`${kind}/${inboundTag}: 各节点观测时间跨度 ${newest - oldest}s 超出采样窗口 ${allowedSkew}s`)
       continue
     }
     const upSum = list.reduce((acc, item) => acc + (item.uplinkRateBps ?? 0), 0)
@@ -432,6 +436,26 @@ export function aggregateEventTraffic(
     return a.inboundTag.localeCompare(b.inboundTag)
   })
   return result
+}
+
+/** Coverage of the event's node inventory by rev-7 observations. */
+export interface TrafficCoverage {
+  reported: number
+  total: number
+  percent: number | null
+}
+
+export function trafficCoverage(
+  summaries: NodeTrafficSummary[],
+  eventNodeTotal: number | null | undefined,
+): TrafficCoverage {
+  const total = typeof eventNodeTotal === 'number' && eventNodeTotal > 0 ? eventNodeTotal : summaries.length
+  const reported = summaries.filter((summary) => summary.inbounds.length > 0).length
+  return {
+    reported,
+    total,
+    percent: total > 0 ? Math.round((reported / total) * 1000) / 10 : null,
+  }
 }
 
 /** Human labels for lower-bound values; never call these exact totals. */
