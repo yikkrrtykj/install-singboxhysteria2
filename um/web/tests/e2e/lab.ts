@@ -219,12 +219,35 @@ export interface LabEvent {
   name: string
 }
 
+export interface LabMonitoringFixtures {
+  linux_online: string
+  linux_stale: string
+  linux_revoked: string
+  windows_bound: string
+  windows_mismatch: string
+  windows_unavailable: string
+  reality_inbound: string
+  hysteria_inbound: string
+  reality_rate_bps: number
+  hysteria_rate_bps: number
+  traffic_epoch_one: string
+  traffic_epoch_two: string
+  traffic_observed_at: number
+  history_windows: string
+  history_linux: string
+  history_t1: number
+  history_t2: number
+  history_t3: number
+}
+
 export interface LabState {
   now_unix: number
   b4_local_bearer: string
   b4_local_admin_url: string
   platform_admin: { username: string; password: string }
   events: { a: LabEvent; b: LabEvent }
+  monitoring: LabMonitoringFixtures
+  monitor_platform_admin: { username: string; password: string }
 }
 
 export async function labState(page: Page): Promise<LabState> {
@@ -348,7 +371,10 @@ export async function expectLoginRejected(
 }
 
 export async function expectDashboard(page: Page): Promise<void> {
-  await expect(page.getByRole('heading', { name: '当前账号', level: 2 })).toBeVisible({ timeout: 20_000 })
+  // UM-D replaced the placeholder dashboard with the event overview; the shell
+  // footer is the stable authenticated-shell marker in both cases.
+  await expect(page.getByRole('heading', { name: '事件总览' })).toBeVisible({ timeout: 20_000 })
+  await expect(page.locator('.app-footer')).toBeVisible()
 }
 
 export interface TotpEnrollment {

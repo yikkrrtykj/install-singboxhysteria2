@@ -141,7 +141,10 @@ type TrafficPoint struct {
 	DownlinkObservedLowerBoundBytes *int64
 	UplinkObservedRateBps           *float64
 	DownlinkObservedRateBps         *float64
-	GapBeforeSeconds                *int64
+	// RateWindowSeconds is the producer's real rate window for raw rows; nil for
+	// older bucket rows that never stored it (never fabricated).
+	RateWindowSeconds *float64
+	GapBeforeSeconds  *int64
 }
 
 // validateTrafficQuery normalizes the limit/default and rejects unbounded or
@@ -672,7 +675,7 @@ func (s *Store) QueryLatestTraffic(ctx context.Context, scope TrafficEventScope,
 		SELECT event_id,node_id,inbound_tag,kind,observed_at,collected_at,availability,freshness,
 		       quality,source_epoch,sequence,counter_scope,exactness,active_connections,
 		       uplink_observed_lower_bound_bytes,downlink_observed_lower_bound_bytes,
-		       uplink_observed_rate_bps,downlink_observed_rate_bps
+		       uplink_observed_rate_bps,downlink_observed_rate_bps,rate_window_seconds
 		FROM (
 			SELECT o.event_id AS event_id, o.node_id AS node_id, o.inbound_tag AS inbound_tag,
 			       o.kind AS kind, o.observed_at AS observed_at, r.collected_at AS collected_at,
@@ -684,6 +687,7 @@ func (s *Store) QueryLatestTraffic(ctx context.Context, scope TrafficEventScope,
 			       o.downlink_observed_lower_bound_bytes AS downlink_observed_lower_bound_bytes,
 			       o.uplink_observed_rate_bps AS uplink_observed_rate_bps,
 			       o.downlink_observed_rate_bps AS downlink_observed_rate_bps,
+			       r.rate_window_seconds AS rate_window_seconds,
 			       ROW_NUMBER() OVER (
 			           PARTITION BY o.event_id, o.node_id, o.inbound_tag, o.kind
 			           ORDER BY o.observed_at DESC, o.report_row_id DESC) AS rn
@@ -734,13 +738,14 @@ func (s *Store) QueryTrafficHistory(ctx context.Context, scope TrafficEventScope
 	       o.uplink_observed_lower_bound_bytes AS uplink_observed_lower_bound_bytes,
 	       o.downlink_observed_lower_bound_bytes AS downlink_observed_lower_bound_bytes,
 	       o.uplink_observed_rate_bps AS uplink_observed_rate_bps,
-	       o.downlink_observed_rate_bps AS downlink_observed_rate_bps`
+	       o.downlink_observed_rate_bps AS downlink_observed_rate_bps,
+	       o.rate_window_seconds AS rate_window_seconds`
 	fromWhere := ` FROM traffic_history_view o ` + where
 	source := selectList + fromWhere
 	outerSelect := `SELECT event_id,node_id,inbound_tag,kind,observed_at,collected_at,
 	       availability,freshness,quality,source_epoch,sequence,counter_scope,exactness,
 	       active_connections,uplink_observed_lower_bound_bytes,downlink_observed_lower_bound_bytes,
-	       uplink_observed_rate_bps,downlink_observed_rate_bps `
+	       uplink_observed_rate_bps,downlink_observed_rate_bps,rate_window_seconds `
 	orderBy := ` ORDER BY event_id, node_id, inbound_tag, kind, observed_at, collected_at LIMIT ?`
 	var statement string
 	if query.StepSeconds > 0 {
@@ -788,11 +793,13 @@ func scanTrafficPoints(rows *sql.Rows, history bool) ([]TrafficPoint, error) {
 			downlinkBytes sql.NullInt64
 			uplinkRate    sql.NullFloat64
 			downlinkRate  sql.NullFloat64
+			rateWindow    sql.NullFloat64
 		)
 		if err := rows.Scan(&point.EventID, &point.NodeID, &point.InboundTag, &point.Kind,
 			&point.ObservedAt, &point.CollectedAt, &point.Availability, &point.Freshness,
 			&point.Quality, &point.SourceEpoch, &point.Sequence, &point.CounterScope,
-			&point.Exactness, &active, &uplinkBytes, &downlinkBytes, &uplinkRate, &downlinkRate); err != nil {
+			&point.Exactness, &active, &uplinkBytes, &downlinkBytes, &uplinkRate, &downlinkRate,
+			&rateWindow); err != nil {
 			return nil, fmt.Errorf("store: scan traffic row: %w", err)
 		}
 		point.ActiveConnections = active.Int64
@@ -800,6 +807,7 @@ func scanTrafficPoints(rows *sql.Rows, history bool) ([]TrafficPoint, error) {
 		point.DownlinkObservedLowerBoundBytes = scanNullableInt64(downlinkBytes)
 		point.UplinkObservedRateBps = scanNullableFloat64(uplinkRate)
 		point.DownlinkObservedRateBps = scanNullableFloat64(downlinkRate)
+		point.RateWindowSeconds = scanNullableFloat64(rateWindow)
 		if history {
 			series := point.EventID + "\x00" + point.NodeID + "\x00" + point.InboundTag + "\x00" + point.Kind
 			if series == previousSeries && point.SourceEpoch == previousEpoch {

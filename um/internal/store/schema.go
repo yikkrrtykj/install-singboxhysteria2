@@ -40,8 +40,10 @@ import (
 //
 // Revision history: v1-v13 are the UM-B1..B4/UM-C schemas; v14 is the additive
 // UM-LT revision-7 normalized traffic observation tables (traffic_observation
-// reports/observations). No earlier migration statement is ever edited.
-const SchemaVersion = 14
+// reports/observations); v15 is the additive UM-D monitoring read-index
+// migration (historical snapshot-as-of reads use the per-node index from v15).
+// Earlier migration statements are never edited.
+const SchemaVersion = 17
 
 // Node classes accepted by the rev-5 platform isolation contract.
 const (
@@ -853,6 +855,74 @@ var migrations = []migration{
 			       b.downlink_observed_lower_bound_bytes,
 			       b.uplink_observed_rate_bps, b.downlink_observed_rate_bps,
 			       b.observed_at
+			FROM traffic_observation_buckets b
+			WHERE NOT EXISTS (
+				SELECT 1 FROM traffic_observations o2
+				JOIN traffic_observation_reports r2 ON r2.report_row_id = o2.report_row_id
+				WHERE o2.node_id=b.node_id AND o2.event_id=b.event_id
+				  AND o2.inbound_tag=b.inbound_tag AND o2.kind=b.kind
+				  AND r2.source_epoch=b.source_epoch
+				  AND (o2.observed_at/900)*900 = b.bucket_start
+				  AND (o2.uplink_observed_lower_bound_bytes IS NOT NULL
+				       OR o2.downlink_observed_lower_bound_bytes IS NOT NULL
+				       OR o2.uplink_observed_rate_bps IS NOT NULL
+				       OR o2.downlink_observed_rate_bps IS NOT NULL))`,
+	}},
+	{version: 15, statements: []string{
+		// UM-D additive read indexes. They only accelerate bounded, event-scoped
+		// monitoring queries; no data semantics, retention, capacity basis or
+		// frozen contract rule changes and no existing row is rewritten.
+		`CREATE INDEX IF NOT EXISTS idx_report_metrics_node_collected
+			ON report_metrics(node_id, collected_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_report_metrics_event_collected
+			ON report_metrics(event_id, collected_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_snapshots_node_collected
+			ON snapshots(node_id, collected_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_report_events_event_at
+			ON report_events(event_id, event_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_node_config_history_event_effective
+			ON node_config_history(event_id, effective_from DESC)`,
+	}},
+	{version: 16, statements: []string{
+		// Reserved version: v16 was only used by an abandoned, unmerged dev build
+		// (a then-removed snapshot index). It is a no-op so fresh databases remain
+		// contiguous and dev databases stamped at 16 still apply v17.
+		`SELECT 1`,
+	}},
+	{version: 17, statements: []string{
+		// UM-D final closure: expose the producer's real rate window in the
+		// history view so consumers never have to invent a 60 s window. Raw rows
+		// carry their stored per-row value; older 900 s bucket rows genuinely do
+		// not store it, so they expose NULL and the UI says "unknown" and blocks
+		// cross-node aggregation instead of fabricating compatibility.
+		// Version 16 was only ever used by an abandoned, unmerged dev build and is
+		// intentionally left unused; this view migration is v17 and applies to
+		// fresh databases, v15 databases and any dev database stamped at v16.
+		`DROP VIEW IF EXISTS traffic_history_view`,
+		`CREATE VIEW traffic_history_view AS
+			SELECT r.event_id AS event_id, o.node_id AS node_id,
+			       o.inbound_tag AS inbound_tag, o.kind AS kind,
+			       o.observed_at AS observed_at, r.collected_at AS collected_at,
+			       r.availability AS availability, r.freshness AS freshness,
+			       o.quality AS quality, r.source_epoch AS source_epoch,
+			       r.sequence AS sequence, r.counter_scope AS counter_scope,
+			       r.exactness AS exactness, o.active_connections AS active_connections,
+			       o.uplink_observed_lower_bound_bytes AS uplink_observed_lower_bound_bytes,
+			       o.downlink_observed_lower_bound_bytes AS downlink_observed_lower_bound_bytes,
+			       o.uplink_observed_rate_bps AS uplink_observed_rate_bps,
+			       o.downlink_observed_rate_bps AS downlink_observed_rate_bps,
+			       r.rate_window_seconds AS rate_window_seconds,
+			       o.observed_at AS history_observed_at
+			FROM traffic_observations o
+			JOIN traffic_observation_reports r ON r.report_row_id = o.report_row_id
+			UNION ALL
+			SELECT b.event_id, b.node_id, b.inbound_tag, b.kind, b.observed_at,
+			       b.collected_at, b.availability, b.freshness, b.quality,
+			       b.source_epoch, b.sequence, 'observation_epoch', 'lower_bound',
+			       b.active_connections, b.uplink_observed_lower_bound_bytes,
+			       b.downlink_observed_lower_bound_bytes,
+			       b.uplink_observed_rate_bps, b.downlink_observed_rate_bps,
+			       NULL, b.observed_at
 			FROM traffic_observation_buckets b
 			WHERE NOT EXISTS (
 				SELECT 1 FROM traffic_observations o2

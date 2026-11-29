@@ -52,6 +52,7 @@ type trafficPointView struct {
 	DownlinkObservedLowerBoundBytes *int64   `json:"downlink_observed_lower_bound_bytes"`
 	UplinkObservedRateBps           *float64 `json:"uplink_observed_rate_bps"`
 	DownlinkObservedRateBps         *float64 `json:"downlink_observed_rate_bps"`
+	RateWindowSeconds               *float64 `json:"rate_window_seconds"`
 	GapBeforeSeconds                *int64   `json:"gap_before_seconds"`
 }
 
@@ -275,6 +276,7 @@ func trafficPointViews(points []store.TrafficPoint) []trafficPointView {
 			DownlinkObservedLowerBoundBytes: point.DownlinkObservedLowerBoundBytes,
 			UplinkObservedRateBps:           point.UplinkObservedRateBps,
 			DownlinkObservedRateBps:         point.DownlinkObservedRateBps,
+			RateWindowSeconds:               point.RateWindowSeconds,
 			GapBeforeSeconds:                point.GapBeforeSeconds,
 		})
 	}

@@ -30,11 +30,14 @@ The suite fails closed if `UM_C_E2E_*` is missing; it never skips to green.
 `um-c-e2e` exposes a lab-only, strictly forward-only clock
 (`POST /__lab/advance`, `now_unix` in `GET /__lab/state`) so the suite can step
 past 30-second TOTP steps and the 30-minute idle window instead of sleeping.
-That clock is global to the harness process, so **keep `auth.spec.ts` the only
-`*.spec.ts` under this directory** (a single Playwright file already runs on one
-worker). If another spec file is ever added, force `workers: 1` in
-`um/web/playwright.config.ts`; otherwise the two files will fight over the lab
-clock.
+That clock is global to the harness process, so `um/web/playwright.config.ts`
+forces `workers: 1` and `fullyParallel: false`; files run sequentially and must
+not assume a fresh harness between files.
+
+`auth.spec.ts` runs first and enrols the e2e-admin and owner authenticators. The
+UM-D suite therefore uses a third harness-seeded platform_admin
+(`monitor_platform_admin` in `GET /__lab/state`) reserved for
+`monitoring.spec.ts`, so its forced-TOTP-setup login is deterministic.
 
 ## What the lab covers
 
@@ -78,3 +81,30 @@ so CI logs carry the evidence without opening artifacts.
 
 The harness refuses to listen on a non-loopback address. No real
 Cloudflare/DNS/certificate/paid resource is contacted.
+
+## UM-D monitoring suite (`monitoring.spec.ts`)
+
+The second spec file drives the unified monitoring console against
+contract-shaped synthetic fixtures seeded by `um/cmd/um-c-e2e`
+(`/__lab/state.monitoring` exposes their ids). It covers:
+
+- event overview aggregates (node totals, source availability, service/protocol
+  aggregates, Windows selected vs active distributions, recent events);
+- global event switch (server scope) and the honest empty state for an event
+  with no data;
+- time presets, custom range validation, UTC/local toggle and cache-bypassing
+  manual refresh;
+- VPS inventory, node detail with linked uPlot charts and config history;
+- Windows wall (selection/active mismatch, drawer, fullscreen);
+- logical A/B topology (mapping version, unmapped tokens, bounded edges);
+- timeline recorded-vs-derived filtering (900 s observation gaps);
+- management: one-time enrollment token dialog, config version update;
+- XSS-safe alias rendering (content is inert text, no dialog fires);
+- system page (health/capacity/retention/audit) and ledger verification;
+- CSP strictness (`default-src 'self'`, no `unsafe-inline`);
+- viewer RBAC: scoped event switcher, 403 for out-of-scope monitoring reads,
+  403 for mutations, route guard for management pages;
+- anonymous/synthetic-bearer rejection and logout scope clearing.
+
+Screenshots (`um-d-*.png`) are written to `um/web/test-results/` and referenced
+as PR evidence; they are not committed.

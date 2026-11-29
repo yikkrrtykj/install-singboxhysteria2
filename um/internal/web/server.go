@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/management"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitoring"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/store"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/umcauth"
 )
@@ -70,6 +71,7 @@ type Config struct {
 type Handler struct {
 	store                    *store.Store
 	mgmt                     *management.Handler
+	monitorSvc               *monitoring.Service
 	access                   *umcauth.Verifier
 	master                   []byte
 	static                   string
@@ -138,6 +140,12 @@ func NewHandler(cfg Config) (*Handler, error) {
 		return nil, err
 	}
 	h.mgmt, err = management.NewHandler(cfg.ManagementService, auth)
+	if err != nil {
+		return nil, err
+	}
+	// UM-D monitoring aggregation reuses the same store; it is read-only and
+	// never opens a second database or management service.
+	h.monitorSvc, err = monitoring.NewService(cfg.Store)
 	if err != nil {
 		return nil, err
 	}
