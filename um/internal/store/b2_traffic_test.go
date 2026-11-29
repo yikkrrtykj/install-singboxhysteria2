@@ -313,8 +313,8 @@ func TestTrafficMigrationFromV13AndConfigNormalization(t *testing.T) {
 	s := openTestStore(t, path)
 	ctx := testContext()
 	version, err := s.SchemaVersion(ctx)
-	if err != nil || version != 14 {
-		t.Fatalf("schema version = %d err=%v, want 14", version, err)
+	if err != nil || version != SchemaVersion {
+		t.Fatalf("schema version = %d err=%v, want %d", version, err, SchemaVersion)
 	}
 	for _, table := range []string{"traffic_observation_reports", "traffic_observations"} {
 		if got := queryInt(t, s, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table); got != 1 {

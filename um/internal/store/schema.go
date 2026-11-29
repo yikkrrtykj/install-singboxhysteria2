@@ -40,8 +40,10 @@ import (
 //
 // Revision history: v1-v13 are the UM-B1..B4/UM-C schemas; v14 is the additive
 // UM-LT revision-7 normalized traffic observation tables (traffic_observation
-// reports/observations). No earlier migration statement is ever edited.
-const SchemaVersion = 14
+// reports/observations); v15 is the additive UM-D monitoring read-index
+// migration (bounded reporting queries only, no data semantics change). No
+// earlier migration statement is ever edited.
+const SchemaVersion = 15
 
 // Node classes accepted by the rev-5 platform isolation contract.
 const (
@@ -865,6 +867,21 @@ var migrations = []migration{
 				       OR o2.downlink_observed_lower_bound_bytes IS NOT NULL
 				       OR o2.uplink_observed_rate_bps IS NOT NULL
 				       OR o2.downlink_observed_rate_bps IS NOT NULL))`,
+	}},
+	{version: 15, statements: []string{
+		// UM-D additive read indexes. They only accelerate bounded, event-scoped
+		// monitoring queries; no data semantics, retention, capacity basis or
+		// frozen contract rule changes and no existing row is rewritten.
+		`CREATE INDEX IF NOT EXISTS idx_report_metrics_node_collected
+			ON report_metrics(node_id, collected_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_report_metrics_event_collected
+			ON report_metrics(event_id, collected_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_snapshots_node_collected
+			ON snapshots(node_id, collected_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_report_events_event_at
+			ON report_events(event_id, event_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_node_config_history_event_effective
+			ON node_config_history(event_id, effective_from DESC)`,
 	}},
 }
 

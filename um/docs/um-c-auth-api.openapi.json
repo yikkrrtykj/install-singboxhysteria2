@@ -39,7 +39,11 @@
     },
     {
       "name": "traffic",
-      "description": "Bounded read-only normalized traffic observation queries (observed lower_bound bytes in observation_epoch; *_rate_bps fields are in bytes/second; observed_at is the traffic clock; recent 64-report raw ring + 900s 30-day history buckets — NOT 30-day 30s raw history; see um/docs/um-lt-umd-consumption-contract.md)"
+      "description": "Bounded read-only normalized traffic observation queries (observed lower_bound bytes in observation_epoch; *_rate_bps fields are in bytes/second; observed_at is the traffic clock; recent 64-report raw ring + 900s 30-day history buckets \u2014 NOT 30-day 30s raw history; see um/docs/um-lt-umd-consumption-contract.md)"
+    },
+    {
+      "name": "monitoring",
+      "description": "UM-D bounded read-only monitoring queries (event overview, node inventory/detail, metrics history, Windows wall, logical A/B topology, incident timeline). All routes require Cloudflare Access + an active UM-C session; authorization is resolved to SQL event scope server-side and an out-of-scope event is a consistent 403. Responses never contain raw signed report bodies, credentials or uncollected metrics."
     }
   ],
   "paths": {
@@ -1049,6 +1053,563 @@
           }
         }
       }
+    },
+    "/web/api/monitoring/overview": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Event monitoring overview",
+        "description": "GET-only. Requires Cloudflare Access plus an active UM-C session. Aggregates the bounded node inventory, derived node status, per-source availability, service/protocol observations, rev-7 observation availability and the Windows route distributions for one event. Never returns raw report bodies, keys, credentials or lower-bound byte totals, and never computes an ungrounded health score.",
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Event id. The server resolves role/event authorization; an out-of-scope event is a consistent 403 and a missing one a 404."
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Inclusive start of the observation window (epoch seconds). Defaults to the last 6 hours; max range 30 days."
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Inclusive end of the observation window (epoch seconds). Must not be more than 5 minutes in the future."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Event monitoring overview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitoringOverview"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestError"
+          },
+          "401": {
+            "$ref": "#/components/responses/AccessError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundError"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedError"
+          },
+          "503": {
+            "$ref": "#/components/responses/UnavailableError"
+          }
+        }
+      }
+    },
+    "/web/api/monitoring/nodes": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Bounded monitoring node inventory",
+        "description": "GET-only. Requires Cloudflare Access plus an active UM-C session with event scope. Returns at most 500 nodes enriched with the frozen snapshot projection, derived status, service/protocol counts and (for Windows) the terminal observation. Missing data is reported as null/unavailable, never zero.",
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Event id. The server resolves role/event authorization; an out-of-scope event is a consistent 403 and a missing one a 404."
+          },
+          {
+            "name": "class",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "linux_vps",
+                "windows_terminal"
+              ]
+            },
+            "description": "linux_vps or windows_terminal"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "online",
+                "stale",
+                "offline",
+                "never_reported",
+                "revoked",
+                "unavailable"
+              ]
+            },
+            "description": "Derived status filter"
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Case-insensitive node id / alias substring (max 128 chars)."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Page size (1..500, default 150)."
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Row offset (0..100000)."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bounded monitoring node inventory",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitoringNodeList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestError"
+          },
+          "401": {
+            "$ref": "#/components/responses/AccessError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundError"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedError"
+          },
+          "503": {
+            "$ref": "#/components/responses/UnavailableError"
+          }
+        }
+      }
+    },
+    "/web/api/monitoring/nodes/{node_id}": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Monitoring node detail",
+        "description": "GET-only. Requires Cloudflare Access plus an active UM-C session. Returns the node row, the bounded frozen snapshot projection and the effective-dated config history. A node of another event is a 404; raw signed bodies are never returned.",
+        "parameters": [
+          {
+            "name": "node_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "event_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Event id. The server resolves role/event authorization; an out-of-scope event is a consistent 403 and a missing one a 404."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Monitoring node detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitoringNodeDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestError"
+          },
+          "401": {
+            "$ref": "#/components/responses/AccessError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundError"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedError"
+          },
+          "503": {
+            "$ref": "#/components/responses/UnavailableError"
+          }
+        }
+      }
+    },
+    "/web/api/monitoring/nodes/{node_id}/metrics": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Bounded node metrics history",
+        "description": "GET-only. Requires Cloudflare Access plus an active UM-C session. Returns at most 600 downsampled chart points from the stored metrics reports. The bucket size is raised automatically for wide ranges and reported as step_seconds; truncated=true means the served resolution is coarser than requested. NIC throughput is derived from cumulative totals with counter-reset/gap markers (reset_before=true, null rate) instead of fabricated deltas.",
+        "parameters": [
+          {
+            "name": "node_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "event_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Event id. The server resolves role/event authorization; an out-of-scope event is a consistent 403 and a missing one a 404."
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Window start (epoch seconds; default last 6 hours)."
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Window end (epoch seconds)."
+          },
+          {
+            "name": "step",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Requested bucket seconds (0..3600; 0 = auto)."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bounded metrics history",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitoringMetricsHistory"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestError"
+          },
+          "401": {
+            "$ref": "#/components/responses/AccessError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundError"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedError"
+          },
+          "503": {
+            "$ref": "#/components/responses/UnavailableError"
+          }
+        }
+      }
+    },
+    "/web/api/monitoring/windows": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Windows terminal monitoring wall",
+        "description": "GET-only. Requires Cloudflare Access plus an active UM-C session with event scope. Returns at most 500 Windows terminals with the frozen six-token selection and active-connection observations. Selected route and active paths are separate fields; a mismatch is only claimed when both observations are available. No terminal metrics are fabricated (Windows v1 has no report-metrics).",
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Event id. The server resolves role/event authorization; an out-of-scope event is a consistent 403 and a missing one a 404."
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "online",
+                "stale",
+                "offline",
+                "never_reported",
+                "revoked",
+                "unavailable"
+              ]
+            },
+            "description": "Derived status filter"
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Case-insensitive node id / alias substring (max 128 chars)."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Page size (1..500)."
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Row offset (0..100000)."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Windows terminal monitoring wall",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitoringWindowsWall"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestError"
+          },
+          "401": {
+            "$ref": "#/components/responses/AccessError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundError"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedError"
+          },
+          "503": {
+            "$ref": "#/components/responses/UnavailableError"
+          }
+        }
+      }
+    },
+    "/web/api/monitoring/topology": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Logical A/B route association",
+        "description": "GET-only. Requires Cloudflare Access plus an active UM-C session. Resolves the immutable route-mapping versions effective at `at` (default now) for every Windows terminal of the event and returns the logical Windows->Linux VPS association, unmapped tokens and selection/active mismatches. This is a logical association only: it never claims physical network paths, per-terminal bandwidth or complete end-to-end routing.",
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Event id. The server resolves role/event authorization; an out-of-scope event is a consistent 403 and a missing one a 404."
+          },
+          {
+            "name": "at",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Resolve the mapping effective at this epoch second (default now). Historical resolution never reinterprets past samples with the current mapping."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Logical A/B association",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitoringTopology"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestError"
+          },
+          "401": {
+            "$ref": "#/components/responses/AccessError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundError"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedError"
+          },
+          "503": {
+            "$ref": "#/components/responses/UnavailableError"
+          }
+        }
+      }
+    },
+    "/web/api/monitoring/timeline": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Bounded incident timeline",
+        "description": "GET-only. Requires Cloudflare Access plus an active UM-C session with event scope. Merges recorded agent events, effective-dated config changes, node revocations, monitor epoch resets, route-mapping changes and (bucket-resolution, derived=true) observation gaps. Items are ordered newest first; each item names its source and whether it is derived. No causal relationship is asserted.",
+        "parameters": [
+          {
+            "name": "event_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Event id. The server resolves role/event authorization; an out-of-scope event is a consistent 403 and a missing one a 404."
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Window start (epoch seconds; default last 6 hours)."
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Window end (epoch seconds)."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Page size (1..500, default 100)."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Bounded incident timeline",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitoringTimeline"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestError"
+          },
+          "401": {
+            "$ref": "#/components/responses/AccessError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenError"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundError"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedError"
+          },
+          "503": {
+            "$ref": "#/components/responses/UnavailableError"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1163,6 +1724,44 @@
           "application/json": {
             "schema": {
               "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "MethodNotAllowedError": {
+        "description": "Method not allowed",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "error"
+              ],
+              "properties": {
+                "error": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      },
+      "UnavailableError": {
+        "description": "Bounded query temporarily unavailable (retry)",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "error"
+              ],
+              "properties": {
+                "error": {
+                  "type": "object"
+                }
+              }
             }
           }
         }
@@ -1720,6 +2319,640 @@
           },
           "exactness": {
             "const": "lower_bound"
+          }
+        }
+      },
+      "MonitoringOverview": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "event",
+          "generated_at",
+          "nodes",
+          "freshness",
+          "coverage",
+          "sources",
+          "services",
+          "protocols",
+          "traffic",
+          "windows",
+          "recent_events"
+        ],
+        "properties": {
+          "event": {
+            "$ref": "#/components/schemas/MonitoringEventRef"
+          },
+          "generated_at": {
+            "type": "integer"
+          },
+          "window": {
+            "$ref": "#/components/schemas/MonitoringWindow"
+          },
+          "nodes": {
+            "type": "object",
+            "description": "Class/state totals plus derived_status counts (online, stale, offline, never_reported, revoked, unknown)."
+          },
+          "freshness": {
+            "type": "object"
+          },
+          "coverage": {
+            "type": "object",
+            "description": "Reported-in-window ratio; nodes that did not report are excluded from the numerator and never counted as healthy."
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MonitoringSourceAvailability"
+            }
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "protocols": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "traffic": {
+            "type": "object",
+            "description": "Rev-7 observation availability/count metadata only; never a byte total derived from lower bounds."
+          },
+          "windows": {
+            "type": "object",
+            "description": "Separate selected-route and active-connection distributions over the six frozen tokens."
+          },
+          "recent_events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MonitoringTimelineItem"
+            }
+          }
+        }
+      },
+      "MonitoringEventRef": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "event_id",
+          "display_name",
+          "state",
+          "created_at"
+        ],
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "archived_at": {
+            "type": "integer",
+            "nullable": true
+          },
+          "purge_after": {
+            "type": "integer",
+            "nullable": true
+          },
+          "data_purged_at": {
+            "type": "integer",
+            "nullable": true
+          }
+        }
+      },
+      "MonitoringWindow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "integer"
+          },
+          "to": {
+            "type": "integer"
+          }
+        }
+      },
+      "MonitoringSourceAvailability": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source",
+          "nodes",
+          "ok",
+          "partial",
+          "unavailable",
+          "unknown"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "system",
+              "services",
+              "protocols",
+              "traffic",
+              "clients"
+            ]
+          },
+          "nodes": {
+            "type": "integer"
+          },
+          "ok": {
+            "type": "integer"
+          },
+          "partial": {
+            "type": "integer"
+          },
+          "unavailable": {
+            "type": "integer"
+          },
+          "unknown": {
+            "type": "integer"
+          }
+        }
+      },
+      "MonitoringNodeList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "nodes",
+          "total",
+          "limit",
+          "offset",
+          "totals"
+        ],
+        "properties": {
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MonitoringNodeRow"
+            }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "totals": {
+            "type": "object"
+          }
+        }
+      },
+      "MonitoringNodeRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "node_id",
+          "event_id",
+          "node_class",
+          "state",
+          "derived_status",
+          "created_at"
+        ],
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "event_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "node_class": {
+            "type": "string",
+            "enum": [
+              "linux_vps",
+              "windows_terminal"
+            ]
+          },
+          "state": {
+            "type": "string"
+          },
+          "derived_status": {
+            "type": "string"
+          },
+          "display_alias": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "last_seen_at": {
+            "type": "integer",
+            "nullable": true
+          },
+          "retired_at": {
+            "type": "integer",
+            "nullable": true
+          },
+          "config_version": {
+            "type": "integer",
+            "nullable": true
+          },
+          "cadence_seconds": {
+            "type": "integer",
+            "nullable": true
+          },
+          "latest_snapshot_at": {
+            "type": "integer",
+            "nullable": true
+          },
+          "snapshot_age_seconds": {
+            "type": "integer",
+            "nullable": true
+          },
+          "latest_report_id": {
+            "type": "string"
+          },
+          "agent_version": {
+            "type": "string",
+            "nullable": true
+          },
+          "host": {
+            "type": "object"
+          },
+          "availability": {
+            "type": "object"
+          },
+          "system": {
+            "type": "object"
+          },
+          "services": {
+            "type": "object"
+          },
+          "protocols": {
+            "type": "object"
+          },
+          "terminal": {
+            "description": "Windows-only frozen terminal observation"
+          },
+          "active_connections": {
+            "type": "integer",
+            "nullable": true
+          }
+        }
+      },
+      "MonitoringNodeDetail": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "node",
+          "snapshot",
+          "config_history"
+        ],
+        "properties": {
+          "node": {
+            "$ref": "#/components/schemas/MonitoringNodeRow"
+          },
+          "snapshot": {
+            "description": "Bounded frozen snapshot projection or null when unavailable; raw signed bodies are never returned."
+          },
+          "config_history": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "MonitoringMetricsHistory": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "node_id",
+          "from",
+          "to",
+          "step_seconds",
+          "points",
+          "truncated"
+        ],
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "from": {
+            "type": "integer"
+          },
+          "to": {
+            "type": "integer"
+          },
+          "step_seconds": {
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "true when the served step is coarser than requested (bounded point count)."
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MonitoringMetricPoint"
+            }
+          }
+        }
+      },
+      "MonitoringMetricPoint": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "at",
+          "reset_before"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer"
+          },
+          "cpu_pct": {
+            "type": "number",
+            "nullable": true
+          },
+          "load1": {
+            "type": "number",
+            "nullable": true
+          },
+          "mem_used_bytes": {
+            "type": "integer",
+            "nullable": true
+          },
+          "disk_used_bytes": {
+            "type": "integer",
+            "nullable": true
+          },
+          "active_connections": {
+            "type": "integer",
+            "nullable": true
+          },
+          "net_rx_bytes_total": {
+            "type": "integer",
+            "nullable": true
+          },
+          "net_tx_bytes_total": {
+            "type": "integer",
+            "nullable": true
+          },
+          "net_rx_rate_bps": {
+            "type": "number",
+            "description": "Bytes per second derived from consecutive cumulative NIC totals; null on a counter reset or gap.",
+            "nullable": true
+          },
+          "net_tx_rate_bps": {
+            "type": "number",
+            "nullable": true
+          },
+          "reset_before": {
+            "type": "boolean",
+            "description": "Counter reset or sampling gap before this point: the chart line must break, never interpolate."
+          },
+          "availability": {
+            "type": "object"
+          }
+        }
+      },
+      "MonitoringWindowsWall": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "nodes",
+          "total",
+          "limit",
+          "offset",
+          "summary"
+        ],
+        "properties": {
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MonitoringWindowsNode"
+            }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "summary": {
+            "type": "object"
+          }
+        }
+      },
+      "MonitoringWindowsNode": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "node_id",
+          "derived_status",
+          "selected_active_mismatch",
+          "direct",
+          "unknown_route",
+          "route_unbound",
+          "source_unavailable"
+        ],
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "display_alias": {
+            "type": "string"
+          },
+          "derived_status": {
+            "type": "string"
+          },
+          "last_seen_at": {
+            "type": "integer",
+            "nullable": true
+          },
+          "latest_snapshot_at": {
+            "type": "integer",
+            "nullable": true
+          },
+          "agent_version": {
+            "type": "string",
+            "nullable": true
+          },
+          "selection": {
+            "type": "object"
+          },
+          "active_connections": {
+            "type": "object"
+          },
+          "selected_active_mismatch": {
+            "type": "boolean"
+          },
+          "direct": {
+            "type": "boolean"
+          },
+          "unknown_route": {
+            "type": "boolean"
+          },
+          "route_unbound": {
+            "type": "boolean"
+          },
+          "source_unavailable": {
+            "type": "boolean"
+          }
+        }
+      },
+      "MonitoringTopology": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "at",
+          "windows",
+          "linux",
+          "edges",
+          "summary"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer"
+          },
+          "windows": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "linux": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "edges": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "summary": {
+            "type": "object"
+          }
+        }
+      },
+      "MonitoringTimeline": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "total",
+          "limit",
+          "truncated",
+          "from",
+          "to"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MonitoringTimelineItem"
+            }
+          },
+          "total": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "from": {
+            "type": "integer"
+          },
+          "to": {
+            "type": "integer"
+          }
+        }
+      },
+      "MonitoringTimelineItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "at",
+          "type",
+          "source",
+          "severity",
+          "derived",
+          "title"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "at": {
+            "type": "integer"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "agent_event",
+              "config_change",
+              "node_revoked",
+              "monitor_epoch_reset",
+              "mapping_change",
+              "observation_gap"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "agent_event",
+              "config_change",
+              "node_state",
+              "monitor_epoch",
+              "route_mapping",
+              "metrics_cadence"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "warning",
+              "critical"
+            ]
+          },
+          "derived": {
+            "type": "boolean",
+            "description": "true for bounded sample-derived items (bucket-resolution observation gaps); never a causal claim."
+          },
+          "node_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "node_class": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "object"
           }
         }
       }

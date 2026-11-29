@@ -18,7 +18,9 @@ const (
 	maxPageLimit     = 100
 	maxTokenTTL      = 15 * time.Minute
 	minTokenTTL      = time.Minute
-	defaultStaleSecs = int64(180)
+	// DefaultStaleSeconds is the B4 default staleness threshold; the UM-D
+	// monitoring layer reuses it so both surfaces derive the same node status.
+	DefaultStaleSeconds = int64(180)
 )
 
 // Service is the single administrative business-logic layer. Both the HTTP
@@ -399,20 +401,33 @@ func (s *Service) nodeView(n store.NodeSummary, d *store.NodeDetail, now int64) 
 }
 
 func deriveNodeStatus(n store.NodeSummary, now int64) string {
-	if n.State == store.NodeRevoked || n.RetiredAt != nil {
+	return DeriveNodeStatus(n.State, n.RetiredAt, n.LastSeenAt, n.LatestSnapshotAt, n.CadenceSeconds, now)
+}
+
+// DeriveNodeStatus derives the closed B4 node status vocabulary from the stored
+// node summary. It is exported so the UM-D monitoring layer reports exactly the
+// same derived status instead of maintaining a second, divergent rule.
+//
+// Statuses: "revoked" (revoked state or retired_at set), "never_reported",
+// "unavailable" (reported but no latest snapshot), "stale" (last seen beyond
+// max(DefaultStaleSeconds, 3*cadence)), "online". The frozen contract has no
+// separate "offline" event, so absence of a recent report is reported as
+// stale/unavailable rather than invented offline.
+func DeriveNodeStatus(state string, retiredAt, lastSeenAt, latestSnapshotAt, cadenceSeconds *int64, now int64) string {
+	if state == store.NodeRevoked || retiredAt != nil {
 		return "revoked"
 	}
-	if n.LastSeenAt == nil {
+	if lastSeenAt == nil {
 		return "never_reported"
 	}
-	if n.LatestSnapshotAt == nil {
+	if latestSnapshotAt == nil {
 		return "unavailable"
 	}
-	stale := defaultStaleSecs
-	if n.CadenceSeconds != nil && *n.CadenceSeconds*3 > stale {
-		stale = *n.CadenceSeconds * 3
+	stale := DefaultStaleSeconds
+	if cadenceSeconds != nil && *cadenceSeconds*3 > stale {
+		stale = *cadenceSeconds * 3
 	}
-	if now-*n.LastSeenAt > stale {
+	if now-*lastSeenAt > stale {
 		return "stale"
 	}
 	return "online"
