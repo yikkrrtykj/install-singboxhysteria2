@@ -108,13 +108,13 @@ Measured on the local Windows development host (SQLite WAL, single connection,
 
 | Query | p50 | p95 | Max response |
 | --- | --- | --- | --- |
-| overview (150 nodes, 30-day window) | 2.4 ms | 2.4 ms | 1.8 kB |
-| nodes page (150 rows) | 2.3 ms | 2.3 ms | 144 kB |
-| node detail | 0.0 ms | 0.5 ms | 1.8 kB |
-| metrics history 30 d @ ≤600 points | 252.0 ms | 252.5 ms | 232 kB |
-| timeline 30 d (500 rows) | 1.0 ms | 3.6 ms | 86 B* |
-| windows wall (50 terminals) | 1.5 ms | 2.3 ms | 27 kB |
-| topology (50 terminals) | 2.5 ms | 2.5 ms | 30 kB |
+| overview (150 nodes, 30-day window) | 1.8 ms | 3.0 ms | 1.8 kB |
+| nodes page (150 rows) | 2.2 ms | 2.7 ms | 144 kB |
+| node detail | 0.0 ms | 0.6 ms | 1.8 kB |
+| metrics history 30 d @ ≤600 points (4320 s bucket) | 254.2 ms | 254.4 ms | 232 kB |
+| timeline 30 d (500 rows) | 1.8 ms | 2.1 ms | 86 B* |
+| windows wall (50 terminals) | 1.6 ms | 2.1 ms | 27 kB |
+| topology (50 terminals) | 2.5 ms | 2.7 ms | 30 kB |
 
 \* the seeded event has no agent events/config/mapping changes, so the bounded
 timeline query returns an empty page; the 30-day scan itself is index-backed and
