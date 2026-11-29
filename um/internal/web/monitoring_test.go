@@ -464,6 +464,22 @@ func TestMonitoringNodesDetailAndMetrics(t *testing.T) {
 	if metrics["step_seconds"].(float64) != 60 {
 		t.Fatalf("step = %v", metrics["step_seconds"])
 	}
+	// A 30-day window must stay within the point cap by raising the bucket size
+	// (4320 s), not by silently dropping points; truncated=true is surfaced.
+	status, wide := monRequest(t, tw, fmt.Sprintf(
+		"/web/api/monitoring/nodes/%s/metrics?event_id=%s&from=%d&to=%d", monLinuxA, monEventA, now-30*24*3600, now))
+	if status != http.StatusOK {
+		t.Fatalf("wide metrics status=%d body=%v", status, wide)
+	}
+	if wide["step_seconds"].(float64) < 4320 {
+		t.Fatalf("wide metrics step = %v, want >= 4320 (30d/600)", wide["step_seconds"])
+	}
+	if wide["truncated"] != true {
+		t.Fatalf("wide metrics did not report truncation")
+	}
+	if points, _ := wide["points"].([]any); len(points) > 600 {
+		t.Fatalf("wide metrics points = %d, want <= 600", len(points))
+	}
 }
 
 func TestMonitoringWindowsWall(t *testing.T) {

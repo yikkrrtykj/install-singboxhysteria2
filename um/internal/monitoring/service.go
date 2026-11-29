@@ -426,7 +426,7 @@ func (s *Service) MetricsHistory(ctx context.Context, p management.Principal, ev
 	if err != nil {
 		return nil, err
 	}
-	if step < 0 {
+	if step < 0 || step > 3600 {
 		return nil, ErrInvalidArgument
 	}
 	if step == 0 {
@@ -434,6 +434,9 @@ func (s *Service) MetricsHistory(ctx context.Context, p management.Principal, ev
 	}
 	requested := step
 	span := window.To - window.From
+	// Bucket size is raised until the point count fits the hard cap. The raised
+	// step is allowed to exceed 3600 s for wide windows (e.g. 30 d → 4320 s), so
+	// the series is downsampled instead of silently dropping points.
 	minStep := (span + MaxChartPoints - 1) / MaxChartPoints
 	if minStep < 1 {
 		minStep = 1
@@ -441,9 +444,6 @@ func (s *Service) MetricsHistory(ctx context.Context, p management.Principal, ev
 	effectiveStep := step
 	if effectiveStep < minStep {
 		effectiveStep = minStep
-	}
-	if effectiveStep > 3600 {
-		effectiveStep = 3600
 	}
 	rows, err := s.store.MonitoringMetricHistory(ctx, p.AllowedEvents(), eventID, nodeID, window.From, window.To, effectiveStep, MaxChartPoints)
 	if err != nil {
@@ -471,7 +471,7 @@ func (s *Service) MetricsHistory(ctx context.Context, p management.Principal, ev
 	deriveNICRates(points, effectiveStep)
 	return &MetricsHistory{
 		NodeID: nodeID, From: window.From, To: window.To, StepSeconds: effectiveStep,
-		Points: points, Truncated: effectiveStep < requested,
+		Points: points, Truncated: effectiveStep > requested,
 	}, nil
 }
 
