@@ -89,7 +89,8 @@ cleanup() {
 trap cleanup EXIT
 
 section "principals, groups and runtime files"
-mkdir -p "$WORKDIR/bin" "$WORKDIR/center" "$WORKDIR/logs"
+mkdir -p "$WORKDIR/bin" "$WORKDIR/logs"
+install -d -m 0700 "$WORKDIR/center"
 chmod 0755 "$WORKDIR"
 if [ ! -x "$CENTER_BIN" ] || [ ! -x "$AGENT_BIN" ]; then
   ( cd "$ROOT/um" && go build -trimpath -o "$CENTER_BIN" ./cmd/um-center && \
