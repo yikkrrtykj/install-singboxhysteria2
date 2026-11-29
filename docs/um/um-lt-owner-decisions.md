@@ -1,9 +1,13 @@
 # UM-LT — Owner decisions, assumptions and requests
 
-Status: **CANDIDATE record for the rev-7 contract package — docs-only, pending
-independent review/CI and the Owner's conditional merge authorization. NOT
-published/frozen, NOT merged, NOT implemented. This file does not grant any
-deployment, merge or permission authorization.**
+Status: **PUBLISHED / FROZEN decision record for the rev-7 contract package on
+`main`** (merged via PR #135 ordinary Merge Commit
+`8a3759ba1e9b830dc0cf7f93c25b69b9096fc3e3` on 2026-11-28, reviewed contract HEAD
+`f24cc3d15ce87fa0ca746e199d3a3a5fef34b0ce`, tree
+`834d99610b93a1e2a1ba7918debe7420f8731043`). **Contract publication does not
+grant production deployment or `service.api` authorization.** Implementation
+and runtime acceptance evidence are tracked in Implementation PR #136
+(`um/docs/um-lt-implementation-evidence.md`) and Issue #127.
 
 ## 1. Decisions already made / carried into this revision
 
@@ -63,21 +67,23 @@ deployment, merge or permission authorization.**
    If the implementation chooses a different minimum version, that is a contract
    change requiring the same review, not a silent divergence.
 
-## 4. Conditional contract merge authorization (as understood; not exercised)
+## 4. Conditional contract merge authorization (exercised via PR #135)
 
-- The Owner conditionally authorizes merging **this contract PR only**, as the
-  rev-7 contract-release package, after: independent review PASS, no blocking
-  findings, exact baseline/branch match, all required checks green, and only
-  after the implementation evidence path is understood.
+- The Owner's conditional contract merge authorization for PR #135 was
+  exercised on 2026-11-28 by ordinary Merge Commit
+  `8a3759ba1e9b830dc0cf7f93c25b69b9096fc3e3` (parents
+  `3bf1fadf32f84aead0433b1534619cb9820d2e44` +
+  `f24cc3d15ce87fa0ca746e199d3a3a5fef34b0ce`, merged tree
+  `834d99610b93a1e2a1ba7918debe7420f8731043`) after exact-head CI 30/30
+  SUCCESS, independent delta review CLEAN, and Codex Review 0 findings, followed
+  by post-merge `main` CI all SUCCESS.
 - Normal Merge Commit only; no squash/rebase/force-push; no protected-branch
-  bypass. **The contract author does not perform the merge.**
-- This authorization does **not** approve: the implementation PR merge, any
-  production deployment, real R1, `singbox_api` enablement, monitor permission
-  expansion beyond OD-LT-13, UM-B4/C/D/E/F/G scope changes, or paid/cloud/VPS
-  resources.
-- Pre-merge status is not a publication claim. Only the merged `main` state makes
-  rev-7 **PUBLISHED / FROZEN**; until then it is a **candidate formal overlay
-  pending review/CI**.
+  bypass.
+- That contract merge made rev-7 **PUBLISHED / FROZEN** on `main`. It did
+  **not** by itself approve: Implementation PR #136 merge (which carries its
+  own separate conditional merge gates), any production deployment, real R1,
+  `singbox_api` enablement, monitor permission expansion beyond OD-LT-13,
+  UM-B4/C/D/E/F/G scope changes, or paid/cloud/VPS resources.
 
 ## 5. Explicit non-approvals / retained holds
 

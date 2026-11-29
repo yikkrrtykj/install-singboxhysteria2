@@ -1,10 +1,16 @@
-# UM-LT — Source authorization and audit (version 1, candidate)
+# UM-LT — Source authorization and audit (version 1)
 
-Status: **CANDIDATE versioned source-authorization audit for the rev-7 contract
-package — docs-only, pending independent review/CI and the Owner's conditional
-merge authorization. NOT published/frozen, NOT merged, NOT implemented, NOT a
-production authorization.** Implementation evidence is **NOT RUN** at contract-PR
-time (see §8). Normative protocol text:
+Status: **PUBLISHED / FROZEN versioned source-authorization audit for the rev-7
+contract package on `main`** (merged via PR #135 ordinary Merge Commit
+`8a3759ba1e9b830dc0cf7f93c25b69b9096fc3e3`, reviewed contract HEAD
+`f24cc3d15ce87fa0ca746e199d3a3a5fef34b0ce`, tree
+`834d99610b93a1e2a1ba7918debe7420f8731043`; exact-head contract CI 30/30 SUCCESS
+and post-merge `main` CI all SUCCESS; independent delta review CLEAN).
+**Contract publication is NOT a production deployment authorization.**
+Implementation and runtime verification evidence are tracked separately in
+Implementation PR #136 (`um/docs/um-lt-implementation-evidence.md`) and Issue
+#127; see §8 for contract-PR vs implementation-PR evidence separation.
+Normative protocol text:
 [`um-a/04-node-protocol-v1.rev7.md`](um-a/04-node-protocol-v1.rev7.md).
 Architecture: [`um-lt-architecture.md`](um-lt-architecture.md).
 
@@ -176,7 +182,7 @@ document/report and is audited; the value itself is never logged.
 | real center rev-7 ingest/validate/store/query tests | **NOT RUN** | required |
 | real monitor→export→agent→center end-to-end with synthetic traffic | **NOT RUN** | required lab |
 | real Reality/Hysteria2 inbound acceptance | **NOT RUN** | required before any production claim (Issue #127 blocker) |
-| independent review of this audit | pending with the contract PR | re-review of any implementation change |
+| independent review of this audit | **PASS (CLEAN)** on PR #135 (`f24cc3d1`); Codex Review completed with 0 findings | re-review of any implementation change |
 
 ## 9. Conclusion and conditions
 

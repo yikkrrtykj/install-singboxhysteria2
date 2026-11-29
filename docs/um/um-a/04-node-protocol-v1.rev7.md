@@ -1,19 +1,34 @@
 # UM-A 04 — Node protocol v1, revision 7 normative overlay (Linux read-only traffic observation)
 
-Status: **CANDIDATE revision-7 ADDITIVE OVERLAY — docs/schema/fixtures only,
-pending independent review, exact-head CI and the Owner's conditional merge
-authorization. NOT published, NOT frozen, NOT merged.** This file is the
-normative candidate overlay on revisions 5 and 6. It does not rewrite or delete
-revision-5/6 history; those documents remain the base contract. Nothing in this
-overlay authorizes production deployment, `singbox_api`, `service.api`, monitor
-permission widening, or a new write-capable credential holder.
+Status: **PUBLISHED / FROZEN revision-7 ADDITIVE OVERLAY on `main`** (merged via
+PR #135 ordinary Merge Commit `8a3759ba1e9b830dc0cf7f93c25b69b9096fc3e3` on
+2026-11-28, tree `834d99610b93a1e2a1ba7918debe7420f8731043`, reviewed contract
+HEAD `f24cc3d15ce87fa0ca746e199d3a3a5fef34b0ce`). This file is the normative
+overlay on revisions 5 and 6. It does not rewrite or delete revision-5/6 history;
+those documents remain the base contract. Nothing in this overlay authorizes
+production deployment, `singbox_api`, `service.api`, monitor permission widening,
+or a new write-capable credential holder.
 
 - Base contract: [`04-node-protocol-v1.md`](04-node-protocol-v1.md), revision 5,
   contract commit `048fc170685da5b7140bebd9e3347616cb3ec656`.
 - Restart/power-loss overlay: [`04-node-protocol-v1.rev6.md`](04-node-protocol-v1.rev6.md),
   merged by PR #132 (`a5ee4d8b0d11f15595c14db03d1f6df47de34868`).
-- Candidate base: `main` `3bf1fadf32f84aead0433b1534619cb9820d2e44` (UM-C
-  closure); this branch is `docs/um-127-linux-traffic-rev7`.
+- Published by: PR #135 (branch `docs/um-127-linux-traffic-rev7`, reviewed
+  contract HEAD `f24cc3d15ce87fa0ca746e199d3a3a5fef34b0ce`), merged onto `main`
+  `3bf1fadf32f84aead0433b1534619cb9820d2e44` by ordinary Merge Commit
+  `8a3759ba1e9b830dc0cf7f93c25b69b9096fc3e3` (merged tree
+  `834d99610b93a1e2a1ba7918debe7420f8731043`).
+- Publication verification: exact-head contract CI 30/30 SUCCESS (Unified
+  Monitor Go `46177462500`, p6b2 `46177462474`, monitor-packaging `46177462475`,
+  shell `46177462550`, HY2 `46177462527`, quality-receiver `46177462549`);
+  post-merge `main` CI at `8a3759ba` all SUCCESS (Unified Monitor Go
+  `46178501631`, p6b2 `46178501719`, monitor-packaging `46178501639`, shell
+  `46178501781`, quality `46178501663`, HY2 `46178501674`); independent delta
+  review verdict **CLEAN**; Codex Review completed with 0 findings on
+  `f24cc3d1`; Owner conditional merge authorization exercised on 2026-11-28.
+- Implementation & runtime acceptance record: tracked in Implementation PR #136
+  (`um/docs/um-lt-implementation-evidence.md`) and Issue #127. Production
+  deployment remains HOLD.
 - Read-only source investigation: [`../../../um/docs/um-b4-data-source-investigation.md`](../../../um/docs/um-b4-data-source-investigation.md)
   and the failed P1-10 audit [`../../../um/docs/um-b3-singbox-serviceapi-audit.md`](../../../um/docs/um-b3-singbox-serviceapi-audit.md).
 - Owner boundaries carried by this revision: the 2026-11-27 limited decisions in
@@ -21,7 +36,8 @@ permission widening, or a new write-capable credential holder.
   §3 must be read first. The Linux Reality/Hysteria2 real-traffic capability is
   the pre-production blocker on Issue #127; this overlay adds a **new, separate,
   audited local file source**, it does not unblock or enable `service.api`.
-- Machine-readable normative artifacts:
+- Machine-readable normative artifacts (frozen byte-identical to PR #135 merge
+  `8a3759ba`; internal pre-merge description strings preserved untouched):
   [`rev7/report-snapshot.rev7.schema.json`](../contracts/v1/rev7/report-snapshot.rev7.schema.json),
   [`rev7/agent-config.rev7.schema.json`](../contracts/v1/rev7/agent-config.rev7.schema.json),
   [`rev7/traffic-export.schema.json`](../contracts/v1/rev7/traffic-export.schema.json),
@@ -33,10 +49,8 @@ permission widening, or a new write-capable credential holder.
   compiles the overlay and validates the positive fixtures;
   [`um/internal/schema/rev7_negative_vectors_test.go`](../../../um/internal/schema/rev7_negative_vectors_test.go)
   executes the `json_schema` stage vectors (including raw-body lexical vectors).
-  Reviewed HEAD `1aa71abe` Unified Monitor Go CI run `46156909313` completed with
-  all five jobs success; this contract-PR revision is a subsequent review-fix
-  commit whose exact-head CI is recorded in the PR after the commit (the
-  contract does not claim a green run for an uncommitted tree).
+  Verified on reviewed contract HEAD `f24cc3d1` (Unified Monitor Go run
+  `46177462500`) and post-merge `main` `8a3759ba` (run `46178501631`).
 
 ## 0. Precedence and compatibility
 
@@ -89,7 +103,7 @@ Revision-7 resolves this by adding a new source and representation:
 | --- | --- | --- |
 | 5 | Base v1 contract (recovery, classes, Windows telemetry, numeric/storage rules) | PUBLISHED / FROZEN |
 | 6 | Restart/power-loss generation semantics (additive overlay) | PUBLISHED / FROZEN (PR #132) |
-| **7 (this file)** | **Linux read-only monitor-export traffic observation (additive overlay)** | **CANDIDATE — pending review/CI/owner merge; not published** |
+| **7 (this file)** | **Linux read-only monitor-export traffic observation (additive overlay)** | **PUBLISHED / FROZEN (PR #135, `8a3759ba`)** |
 
 ## 3. Source model and authorization
 
@@ -786,7 +800,7 @@ Closed failure → representation mapping (no new wire error codes):
 | `monitor_export` disabled / monitor in legacy collector-loop mode | rev-5 body with `traffic: []`, `availability.traffic=unavailable` |
 | node class violation | `400 platform_mismatch` |
 
-## 13. Conformance artifacts (candidate)
+## 13. Conformance artifacts (frozen)
 
 - [`rev7/report-snapshot.rev7.schema.json`](../contracts/v1/rev7/report-snapshot.rev7.schema.json),
   [`rev7/agent-config.rev7.schema.json`](../contracts/v1/rev7/agent-config.rev7.schema.json),
@@ -849,26 +863,32 @@ the persisted attempt/fingerprint are preserved byte-identically, the record is
 never rewritten or re-signed, and rev-5 spool records remain unaffected
 (OD-LT-14, [`../um-lt-compatibility.md`](../um-lt-compatibility.md) §5).
 
-## 15. Approval and provenance (candidate)
+## 15. Approval and provenance (published / frozen)
 
-- This file is a **candidate**; it is not normative until independently
-  reviewed, exact-head CI is green, the Owner's conditional merge authorization
-  is used, and the normal Merge Commit lands on `main`. Being PR-mergeable is not
-  publication; only merged `main` makes it **REV-7 PUBLISHED / FROZEN**.
-- PR #135 is the contract PR for this candidate. Reviewed HEAD `1aa71abe`
-  passed the Unified Monitor Go workflow (run `46156909313`: native
-  ubuntu/windows, linux-race, coverage, govulncheck all success) with the
-  contract-side schema tests in place; the review-fix commit that carries this
-  text gets its own exact-head checks recorded in the PR. No quality-owned
-  workflow and no implementation/lab gate is claimed green here.
-- Contract-side test-only files added by this package:
+- This overlay is **PUBLISHED / FROZEN** on `main` via PR #135 (ordinary Merge
+  Commit `8a3759ba1e9b830dc0cf7f93c25b69b9096fc3e3`, parents
+  `3bf1fadf32f84aead0433b1534619cb9820d2e44` +
+  `f24cc3d15ce87fa0ca746e199d3a3a5fef34b0ce`, merged tree
+  `834d99610b93a1e2a1ba7918debe7420f8731043`, merged 2026-11-28T18:56:05Z).
+- Exact-head contract CI at reviewed HEAD `f24cc3d1`: 30/30 SUCCESS (Unified
+  Monitor Go `46177462500`, p6b2 `46177462474`, monitor-packaging `46177462475`,
+  shell `46177462550`, HY2 `46177462527`, quality-receiver `46177462549`).
+  Post-merge `main` CI at `8a3759ba`: Unified Monitor Go `46178501631`, p6b2
+  `46178501719`, monitor-packaging `46178501639`, shell `46178501781`, quality
+  `46178501663`, HY2 `46178501674` — all SUCCESS.
+- Independent contract delta review verdict for `f24cc3d1`: **CLEAN**; Codex
+  Review completed with 0 findings; Owner conditional merge authorization
+  exercised via ordinary Merge Commit.
+- Contract-side test-only files added by PR #135:
   `um/internal/schema/rev7_schema_test.go` (overlay compile + positive fixtures)
   and `um/internal/schema/rev7_negative_vectors_test.go` (schema-stage execution
-  + structural/stage assertions + raw-body lexical cases). No Go production code
-  is added or changed by the contract PR.
-- Owner boundaries: contract PR only; no merge by the contract author; no
-  production resources; no Cloudflare/DNS/certificates/VPS/SSH/paid resources;
-  `PRODUCTION HOLD`, R1 production HOLD, `singbox_api` DISABLED, UM-F DEFERRED
-  all remain in force.
-- Decision requests and assumptions are recorded in
+  + structural/stage assertions + raw-body lexical cases). The frozen JSON
+  schemas, fixtures and `negative-vectors.json` under
+  `docs/um/contracts/v1/rev7/` remain byte-identical to `8a3759ba`.
+- Implementation and runtime acceptance evidence are tracked separately in
+  Implementation PR #136 (`um/docs/um-lt-implementation-evidence.md`) and Issue
+  #127. Contract publication does not authorize production rollout;
+  `PRODUCTION HOLD`, R1 production HOLD, `singbox_api` DISABLED, P1-10 FAIL and
+  UM-F DEFERRED all remain in force.
+- Owner decisions and recorded assumptions:
   [`../um-lt-owner-decisions.md`](../um-lt-owner-decisions.md).
