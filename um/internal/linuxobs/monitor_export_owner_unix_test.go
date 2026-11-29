@@ -40,7 +40,7 @@ func TestMonitorExportOwnerGroupModeChecks(t *testing.T) {
 
 	t.Run("file mode mismatch 0600", func(t *testing.T) {
 		col, _, _, _ := newFakeCollector(t)
-		path := setAuthorizedMonitorExport(t, col, validMonitorExport(testCollectedAt, 3, "eg"))
+		path := setAuthorizedMonitorExport(t, col, validMonitorExport(testCollectedAt, 3, "ed"))
 		if err := os.Chmod(path, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -255,7 +255,7 @@ func TestMonitorExportOwnerGroupModeChecks(t *testing.T) {
 
 	t.Run("matching owner group mode directory passes", func(t *testing.T) {
 		col, _, _, _ := newFakeCollector(t)
-		setAuthorizedMonitorExport(t, col, validMonitorExport(testCollectedAt-2, 3, "eh"))
+		setAuthorizedMonitorExport(t, col, validMonitorExport(testCollectedAt-2, 3, "ef"))
 		rc := reportContext([]string{sourceMonitorExport}, testExpectedTags())
 		observation, stage := col.trafficObservationDetailed(rc)
 		if stage != "" {

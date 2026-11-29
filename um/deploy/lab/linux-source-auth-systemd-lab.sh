@@ -267,6 +267,22 @@ chmod_assert() {
   [ "$actual" = "$3" ] || fail "chmod $2 on $1 produced mode $actual (expected $3)"
 }
 
+probe_alt_dir() {
+  # probe_alt_dir <dir-mode> <label> -- prove a wrong directory mode is rejected.
+  # A dedicated directory is created with install(1) so the setgid outcome is
+  # explicit rather than relying on chmod semantics for a directory the caller
+  # does not own.
+  local dir_mode="$1" label="$2"
+  local alt="/run/um-lt-lab-alt-export"
+  rm -rf "$alt"
+  install -d -m "$dir_mode" -o "$MONITOR_USER" -g "$EXPORT_GROUP" "$alt"
+  install -m 0640 -o "$MONITOR_USER" -g "$EXPORT_GROUP" "$EXPORT_FILE" "$alt/traffic.json"
+  set_expected "$alt/traffic.json"
+  expect_code dir_invalid "$label"
+  set_expected
+  rm -rf "$alt"
+}
+
 set_expected() {
   # Use `-` (not `:-`) so an explicitly empty path can be expressed for the
   # "export disabled" case; missing arguments still fall back to the defaults.
@@ -317,7 +333,7 @@ chmod_assert "$EXPORT_FILE" 0644 644; expect_code not_regular "file world-read 0
 chmod_assert "$EXPORT_FILE" 0640 640
 
 chmod_assert "$EXPORT_DIR" 2770 2770; expect_code dir_invalid "directory group-write 2770"
-chmod_assert "$EXPORT_DIR" 0750 750; expect_code dir_invalid "directory missing setgid 0750"
+probe_alt_dir 0750 "directory missing setgid 0750"
 chmod_assert "$EXPORT_DIR" 2755 2755; expect_code dir_invalid "directory world-readable 2755"
 chmod_assert "$EXPORT_DIR" 2750 2750
 
