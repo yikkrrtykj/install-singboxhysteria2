@@ -109,11 +109,7 @@ func newTestWebWithPasswordHook(t *testing.T, hook func()) *testWeb {
 func newTestWebWithHooks(t *testing.T, managementHook, passwordHook func()) *testWeb {
 	t.Helper()
 	dir := t.TempDir()
-	st, err := store.OpenSQLite(filepath.Join(dir, "private", "center.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
+	st := store.OpenForTestOnly(t)
 	keyPath := filepath.Join(dir, "master.key")
 	if err := umcauth.GenerateMasterKeyFile(keyPath); err != nil {
 		t.Fatal(err)

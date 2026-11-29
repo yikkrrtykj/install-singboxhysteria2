@@ -2,7 +2,7 @@ package web_test
 
 import (
 	"context"
-	"database/sql"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/store"
 	"net/http"
 	"testing"
 	"time"
@@ -22,10 +22,7 @@ func TestUMCLoginFailuresAreAnonymousAndRateBounded(t *testing.T) {
 	if lastStatus != http.StatusTooManyRequests {
 		t.Fatalf("login failure burst last status=%d, want 429", lastStatus)
 	}
-	db, err := sql.Open("sqlite", "file:"+tw.dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := store.RawForTest(t, tw.store)
 	defer db.Close()
 	rows, err := db.QueryContext(context.Background(),
 		`SELECT actor,role,target FROM admin_audit WHERE action='umc_login_failed'`)

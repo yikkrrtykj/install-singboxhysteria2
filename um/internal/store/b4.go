@@ -1023,7 +1023,7 @@ func (s *Store) SetAlias(ctx context.Context, eventID, targetType, targetKey, di
 		return Alias{}, fmt.Errorf("store: begin alias write: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := (&Tx{tx: tx}).EventActiveTx(ctx, eventID); err != nil {
+	if _, err := (&Tx{tx: tx, dialect: s.dialect}).EventActiveTx(ctx, eventID); err != nil {
 		return Alias{}, err
 	}
 	if targetType == AliasTargetNode {
@@ -1145,7 +1145,7 @@ func (s *Store) DeleteAlias(ctx context.Context, eventID, targetType, targetKey,
 		return fmt.Errorf("store: begin alias delete: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := (&Tx{tx: tx}).EventActiveTx(ctx, eventID); err != nil {
+	if _, err := (&Tx{tx: tx, dialect: s.dialect}).EventActiveTx(ctx, eventID); err != nil {
 		return err
 	}
 	result, err := tx.ExecContext(ctx,

@@ -72,6 +72,9 @@ type Store struct {
 	dialect      dialect
 	pgConfig     PGConfig
 	pgDurability PGDurability
+	// pgDSN is retained only so tests can open an independent connection for
+	// fault injection without starving the runtime pool.
+	pgDSN string
 	// retentionHook is a test-only fault injection point for bounded retention.
 	retentionHook func(string) error
 	// ingestHook is a test-only fault injection point inside the authenticated

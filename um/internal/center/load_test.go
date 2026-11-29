@@ -5,7 +5,6 @@ package center_test
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"sync"
 	"testing"
@@ -129,11 +128,7 @@ func TestB2SyntheticLoadSmoke(t *testing.T) {
 
 func queryRawInt(t *testing.T, tc *testCenter, query string, args ...any) int {
 	t.Helper()
-	db, err := sql.Open("sqlite", tc.dbPath+"?_pragma=busy_timeout(5000)")
-	if err != nil {
-		t.Fatalf("open raw: %v", err)
-	}
-	defer db.Close()
+	db := store.RawForTest(t, tc.store)
 	var n int
 	if err := db.QueryRow(query, args...).Scan(&n); err != nil {
 		t.Fatalf("query: %v", err)

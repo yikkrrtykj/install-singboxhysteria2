@@ -154,7 +154,7 @@ func OpenPostgres(ctx context.Context, cfg PGConfig) (*Store, error) {
 	db.SetConnMaxIdleTime(cfg.ConnMaxLifetime / 2)
 
 	store := &Store{
-		db: db, path: "", dialect: dialectPostgres, pgConfig: cfg,
+		db: db, path: "", dialect: dialectPostgres, pgConfig: cfg, pgDSN: cfg.DSN,
 	}
 	// Bound the whole startup (connect + durability check + schema) so a broken
 	// database cannot hang the service indefinitely.
@@ -502,6 +502,14 @@ func namedValueToValue(named []driver.NamedValue) ([]driver.Value, error) {
 // so a future complex path fails loudly instead of being silently mangled.
 var jsonExtractRe = regexp.MustCompile(`json_extract\(\s*([A-Za-z0-9_.]+)\s*,\s*'\$\.([A-Za-z0-9_]+)'\s*\)`)
 
+// jsonCastExpr builds the PostgreSQL form of json_extract for a column that is
+// BYTEA (the Center stores the raw signed report bytes, never a pre-parsed JSON
+// type). convert_from(...,'UTF8') keeps the byte identity in the table while
+// letting the projection be queried as JSONB.
+func jsonCastExpr(column, key string) string {
+	return "(convert_from(" + column + ", 'UTF8')::jsonb->>'" + key + "')"
+}
+
 // rewriteSQL translates the SQLite dialect used by the frozen query set into
 // PostgreSQL. It is deliberately conservative: only the constructs that the
 // store actually emits are translated, and everything else is passed through
@@ -509,12 +517,16 @@ var jsonExtractRe = regexp.MustCompile(`json_extract\(\s*([A-Za-z0-9_.]+)\s*,\s*
 func rewriteSQL(query string) string {
 	out := query
 	if strings.Contains(out, "json_extract(") {
-		out = jsonExtractRe.ReplaceAllString(out, "($1::jsonb->>'$2')")
+		out = jsonExtractRe.ReplaceAllStringFunc(out, func(match string) string {
+			groups := jsonExtractRe.FindStringSubmatch(match)
+			return jsonCastExpr(groups[1], groups[2])
+		})
 	}
 	if strings.Contains(out, "INSERT OR IGNORE INTO") {
 		out = strings.ReplaceAll(out, "INSERT OR IGNORE INTO", "INSERT INTO")
 		out = appendConflictClause(out, "ON CONFLICT DO NOTHING")
 	}
+	out = rewriteScalarExtrema(out)
 	if strings.Contains(out, "INSERT OR REPLACE INTO") {
 		// The only INSERT OR REPLACE site is the purge tombstone (PK event_id);
 		// it is rewritten explicitly rather than guessed here.
@@ -713,3 +725,14 @@ func (s *Store) TableSizes(ctx context.Context) (map[string]int64, error) {
 }
 
 var _ = sync.Mutex{}
+
+// TestDSN returns the PostgreSQL connection string for tests that need an
+// INDEPENDENT connection (fault injection must not consume the runtime pool).
+// It exists only for in-tree tests; callers outside _test files should never
+// need it, and it must not be logged or returned over any API.
+func (s *Store) TestDSN() string {
+	if s.dialect != dialectPostgres {
+		return s.path
+	}
+	return s.pgDSN
+}

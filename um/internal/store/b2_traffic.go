@@ -245,7 +245,7 @@ func (s *Store) GetLastAgentVersion(ctx context.Context, nodeID string) (string,
 		return "", err
 	}
 	defer func() { _ = tx.Rollback() }()
-	return (&Tx{tx: tx}).LastAgentVersionTx(ctx, nodeID)
+	return (&Tx{tx: tx, dialect: s.dialect}).LastAgentVersionTx(ctx, nodeID)
 }
 
 // insertTrafficObservationTx persists one normalized observation inside the
@@ -887,7 +887,7 @@ func (s *Store) SeedTrafficObservationForTest(ctx context.Context, rec SnapshotR
 		rec.BodySHA256, payload).Scan(&snapshotID); err != nil {
 		return fmt.Errorf("store: seed snapshot: %w", err)
 	}
-	t := &Tx{tx: tx}
+	t := &Tx{tx: tx, dialect: s.dialect}
 	if err := t.insertTrafficObservationTx(ctx, rec, snapshotID); err != nil {
 		return err
 	}

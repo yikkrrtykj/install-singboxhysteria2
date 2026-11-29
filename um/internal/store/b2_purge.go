@@ -308,8 +308,7 @@ func (s *Store) purgeEvent(ctx context.Context, eventID, actor string, confirm b
 					}
 				}
 				res, err := tx.ExecContext(ctx,
-					fmt.Sprintf(`DELETE FROM %s WHERE rowid IN (SELECT rowid FROM %s WHERE event_id=? ORDER BY rowid LIMIT %d)`, table, table, RetentionBatchRows),
-					eventID)
+					batchDeleteSQL(s.dialect, table, "event_id=?", RetentionBatchRows), eventID)
 				if err != nil {
 					_ = tx.Rollback()
 					op.Error = "telemetry batch failed: " + err.Error()

@@ -352,8 +352,14 @@ func TestPostgresSQLTranslatorCoverage(t *testing.T) {
 		{"SELECT ? + ?", "SELECT $1 + $2"},
 		{"SELECT '?' WHERE a=?", "SELECT '?' WHERE a=$1"},
 		{"SELECT 1 -- ? comment\n WHERE a=?", "SELECT 1 -- ? comment\n WHERE a=$1"},
+		// Payloads are BYTEA (raw signed bytes preserved); the projection is decoded
+		// before being cast so no byte identity is lost and no invalid text aborts.
 		{"SELECT json_extract(payload_json, '$.counter_epoch') FROM snapshots",
-			"SELECT (payload_json::jsonb->>'counter_epoch') FROM snapshots"},
+			"SELECT (convert_from(payload_json, 'UTF8')::jsonb->>'counter_epoch') FROM snapshots"},
+		// SQLite two-argument scalar max() is GREATEST() in PostgreSQL, while the
+		// one-argument aggregate max(x) must be left untouched.
+		{"SELECT MAX(a,0), MAX(b) FROM t", "SELECT greatest(a,0), MAX(b) FROM t"},
+		{"SELECT min(x, y) FROM t", "SELECT least(x, y) FROM t"},
 	}
 	for _, c := range cases {
 		if got := rewriteSQL(c.in); got != c.want {

@@ -739,7 +739,7 @@ func (s *Store) ApplyTransport(ctx context.Context, nodeID string, attempt proto
 			return protocol.Result{}, fmt.Errorf("store: update node last seen: %w", err)
 		}
 		if apply != nil {
-			if err := apply(&Tx{tx: tx}); err != nil {
+			if err := apply(&Tx{tx: tx, dialect: s.dialect}); err != nil {
 				// Deferred rollback reverts the high-water writes above. Return
 				// a zero Result: no caller may mistake this for a committed
 				// success or emit an ACK.
@@ -825,7 +825,7 @@ func (s *Store) createMappingVersion(ctx context.Context, eventID, windowsNodeID
 	defer func() { _ = tx.Rollback() }()
 	// A mapping write is a normal event mutation: it must obey the same durable
 	// purge/graveyard/archive lifecycle gate as ingest/enrollment/config writes.
-	if _, err := (&Tx{tx: tx}).EventActiveTx(ctx, eventID); err != nil {
+	if _, err := (&Tx{tx: tx, dialect: s.dialect}).EventActiveTx(ctx, eventID); err != nil {
 		return err
 	}
 

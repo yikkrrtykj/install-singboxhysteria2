@@ -896,7 +896,7 @@ func (s *Store) GetNodeConfig(ctx context.Context, nodeID string) (NodeConfig, e
 		return NodeConfig{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	return (&Tx{tx: tx}).ConfigTx(ctx, nodeID)
+	return (&Tx{tx: tx, dialect: s.dialect}).ConfigTx(ctx, nodeID)
 }
 
 // UpdateNodeConfig applies an admin config update and increments config_version.
@@ -911,7 +911,7 @@ func (s *Store) UpdateNodeConfig(ctx context.Context, nodeID string, sources map
 		return NodeConfig{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	t := &Tx{tx: tx}
+	t := &Tx{tx: tx, dialect: s.dialect}
 	node, err := t.NodeTx(ctx, nodeID)
 	if err != nil {
 		return NodeConfig{}, err
@@ -1147,7 +1147,7 @@ func (s *Store) ApplyIngest(
 			_ = tx.Rollback()
 		}
 	}()
-	t := &Tx{tx: tx}
+	t := &Tx{tx: tx, dialect: s.dialect}
 	if precheck != nil {
 		if err := precheck(t); err != nil {
 			return protocol.Result{}, "", err

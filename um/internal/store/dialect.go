@@ -128,3 +128,60 @@ func isUniqueViolation(err error) bool {
 	}
 	return false
 }
+
+// rewriteScalarExtrema converts SQLite's two-argument scalar max()/min() into
+// PostgreSQL GREATEST()/LEAST(). A scanner (not a regex) is used so the
+// single-argument aggregate form max(x) used by the monitoring queries is left
+// untouched.
+func rewriteScalarExtrema(query string) string {
+	lower := strings.ToLower(query)
+	if !strings.Contains(lower, "max(") && !strings.Contains(lower, "min(") {
+		return query
+	}
+	var out strings.Builder
+	out.Grow(len(query))
+	i := 0
+	for i < len(query) {
+		rest := lower[i:]
+		var fn, repl string
+		switch {
+		case strings.HasPrefix(rest, "max("):
+			fn, repl = "max(", "greatest("
+		case strings.HasPrefix(rest, "min("):
+			fn, repl = "min(", "least("
+		default:
+			out.WriteByte(query[i])
+			i++
+			continue
+		}
+		// Determine the argument count at this call's depth.
+		start := i + len(fn)
+		depth := 1
+		commas := 0
+		j := start
+		for j < len(query) && depth > 0 {
+			switch query[j] {
+			case '(':
+				depth++
+			case ')':
+				depth--
+			case ',':
+				if depth == 1 {
+					commas++
+				}
+			}
+			j++
+		}
+		if depth != 0 {
+			out.WriteString(query[i:])
+			break
+		}
+		if commas == 1 {
+			out.WriteString(repl)
+		} else {
+			out.WriteString(query[i : i+len(fn)])
+		}
+		i += len(fn)
+	}
+	return out.String()
+}
