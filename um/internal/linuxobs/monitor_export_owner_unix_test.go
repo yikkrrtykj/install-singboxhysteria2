@@ -267,7 +267,14 @@ func TestMonitorExportOwnerGroupModeChecks(t *testing.T) {
 			if info, err := os.Stat(filepath.Dir(path)); err == nil {
 				dirMode = info.Mode().String()
 			}
-			t.Fatalf("authorized export rejected at stage %q (diagnosis=%q dirMode=%s)", stage, diag.Code, dirMode)
+			readRaw, readErr := os.ReadFile(path)
+			_, parseErr := parseMonitorExport(readRaw)
+			preview := string(readRaw)
+			if len(preview) > 220 {
+				preview = preview[:220]
+			}
+			t.Fatalf("authorized export rejected at stage %q (diagnosis=%q dirMode=%s bytes=%d readErr=%v parseErr=%v preview=%q)",
+				stage, diag.Code, dirMode, len(readRaw), readErr, parseErr, preview)
 		}
 		if observation.Freshness != "fresh" || observation.Availability != "ok" {
 			t.Fatalf("authorized export observation is %s/%s", observation.Freshness, observation.Availability)

@@ -259,6 +259,14 @@ else:
 '
 }
 
+chmod_assert() {
+  # chmod_assert <path> <mode> <expected-stat-%a> -- verify the change took effect
+  chmod "$2" "$1"
+  local actual
+  actual="$(stat -c '%a' "$1")"
+  [ "$actual" = "$3" ] || fail "chmod $2 on $1 produced mode $actual (expected $3)"
+}
+
 set_expected() {
   # Use `-` (not `:-`) so an explicitly empty path can be expressed for the
   # "export disabled" case; missing arguments still fall back to the defaults.
@@ -304,18 +312,18 @@ set_expected "$EXPORT_FILE" "$MONITOR_UID" "$((EXPORT_GID + 1))" 0640
 expect_code dir_invalid "wrong group gid"
 
 publish_export 2 11000 22000 "$EXP_EPOCH"
-chmod 0660 "$EXPORT_FILE"; set_expected; expect_code not_regular "file group-write 0660"
-chmod 0644 "$EXPORT_FILE"; expect_code not_regular "file world-read 0644"
-chmod 0640 "$EXPORT_FILE"
+chmod_assert "$EXPORT_FILE" 0660 660; set_expected; expect_code not_regular "file group-write 0660"
+chmod_assert "$EXPORT_FILE" 0644 644; expect_code not_regular "file world-read 0644"
+chmod_assert "$EXPORT_FILE" 0640 640
 
-chmod 2770 "$EXPORT_DIR"; expect_code dir_invalid "directory group-write 2770"
-chmod 0750 "$EXPORT_DIR"; expect_code dir_invalid "directory missing setgid 0750"
-chmod 2755 "$EXPORT_DIR"; expect_code dir_invalid "directory world-readable 2755"
-chmod 2750 "$EXPORT_DIR"
+chmod_assert "$EXPORT_DIR" 2770 2770; expect_code dir_invalid "directory group-write 2770"
+chmod_assert "$EXPORT_DIR" 0750 750; expect_code dir_invalid "directory missing setgid 0750"
+chmod_assert "$EXPORT_DIR" 2755 2755; expect_code dir_invalid "directory world-readable 2755"
+chmod_assert "$EXPORT_DIR" 2750 2750
 
 setfacl -m u:nobody:r-- "$EXPORT_FILE"
 expect_code acl_present "foreign POSIX ACL on file"
-setfacl -b "$EXPORT_FILE"; chmod 0640 "$EXPORT_FILE"
+setfacl -b "$EXPORT_FILE"; chmod_assert "$EXPORT_FILE" 0640 640
 
 usermod -aG "$EXPORT_GROUP" nobody
 expect_code group_invalid "extra unauthorized export-group member"
@@ -325,7 +333,7 @@ preserved="$WORKDIR/preserved-export.json"
 mv "$EXPORT_FILE" "$preserved"
 ln -s "$preserved" "$EXPORT_FILE"
 set_expected; expect_code open_rejected "symlink final export file"
-rm -f "$EXPORT_FILE"; mv "$preserved" "$EXPORT_FILE"; chmod 0640 "$EXPORT_FILE"
+rm -f "$EXPORT_FILE"; mv "$preserved" "$EXPORT_FILE"; chmod_assert "$EXPORT_FILE" 0640 640
 
 export_epoch_symlink="$WORKDIR/export-symlink"
 ln -sfn "$EXPORT_DIR" "$export_epoch_symlink"
