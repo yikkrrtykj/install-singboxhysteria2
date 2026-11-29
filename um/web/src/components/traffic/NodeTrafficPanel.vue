@@ -283,7 +283,7 @@ const lastUpdated = computed(() => trafficLatest.lastUpdatedAt.value)
           </div>
           <div class="tiny muted">
             观测 {{ formatEpoch(summary.observedAt, { utc, withSeconds: true }) }}（{{ formatAge(summary.ageSeconds) }}）
-            <span> · 窗口 {{ summary.rateWindowSeconds === null ? '未知（历史行未提供）' : `${summary.rateWindowSeconds}s` }}</span>
+            <span> · 窗口 {{ summary.rateWindowSeconds === null ? (historical ? '未知（历史行未提供）' : '未知（观测未提供）') : `${summary.rateWindowSeconds}s` }}</span>
           </div>
           <div class="tiny faint mono">
             累计下界 {{ formatLowerBoundBytes(summary.uplinkLowerBoundBytes) }} /

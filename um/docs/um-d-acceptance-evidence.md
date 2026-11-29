@@ -466,7 +466,7 @@ timeouts occurred. No unbounded queue, duplicate request storm, chart leak
     (Windows terminals do), and historical aggregation still refuses mixed
     windows/quality (by design).
 - Post-fix re-verification: full Go suite (all packages), 34 traffic/query
-  frontend unit tests (143 Vitest total), 32/32 Playwright, CI matrix on the
+  frontend unit tests (145 Vitest total), 32/32 Playwright, CI matrix on the
   final head (recorded in the archive).
 
 <!-- FINAL_REVIEW_VERDICT -->

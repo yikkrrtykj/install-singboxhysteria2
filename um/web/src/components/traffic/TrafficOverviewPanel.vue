@@ -124,7 +124,7 @@ function nodeLink(nodeId: string, inboundTag: string): { name: string; params: {
         <span class="grow" />
         <span class="tiny faint">
           速率字段按字节/秒（B/s）展示；跨节点合计仅在采样窗口、质量与观测时间口径一致时给出，且始终是观测下界。
-          {{ historical ? '历史数据仅使用不晚于所选时点的观测。' : '' }}
+          {{ historical ? '历史数据仅使用不晚于所选时点的观测；事件总览历史流量使用近 24 h（服务端上限），不表示完整的所选窗口。' : '' }}
         </span>
       </div>
 
@@ -177,6 +177,7 @@ function nodeLink(nodeId: string, inboundTag: string): { name: string; params: {
             <th class="is-numeric">下行速率</th>
             <th class="is-numeric">活动连接</th>
             <th class="is-numeric">累计下界（上/下）</th>
+            <th>采样窗口</th>
             <th>观测时间</th>
             <th></th>
           </tr>

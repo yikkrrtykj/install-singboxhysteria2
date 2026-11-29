@@ -400,6 +400,10 @@ test('event overview shows traffic coverage and only compatible aggregation', as
   await expect(trafficPanel).toContainText('有观测的节点 2 / 事件节点 7')
   const nodeTable = trafficPanel.locator('table').filter({ hasText: '累计下界' })
   await expect(nodeTable).toContainText(state.monitoring.linux_online)
+  await expect(nodeTable.locator('thead')).toContainText('采样窗口')
+  const nodeHeaderCells = await nodeTable.locator('thead th').count()
+  const nodeBodyCells = await nodeTable.locator('tbody tr').first().locator('td').count()
+  expect(nodeHeaderCells).toBe(nodeBodyCells)
   await screenshot(adminPage, 'um-d-overview-traffic')
 })
 
@@ -495,6 +499,11 @@ test('historical UI mode renders as-of observations, never current data', async 
   await expect(historicalTraffic).not.toContainText('2.00 KiB/s')
   await expect(historicalTraffic).not.toContainText('invalid_step_seconds')
   await expect(historicalTraffic.locator('.alert-error')).toHaveCount(0)
+  const historicalNodeTable = historicalTraffic.locator('table').filter({ hasText: '累计下界' })
+  await expect(historicalNodeTable.locator('thead')).toContainText('采样窗口')
+  expect(await historicalNodeTable.locator('thead th').count()).toBe(
+    await historicalNodeTable.locator('tbody tr').first().locator('td').count(),
+  )
   await screenshot(adminPage, 'um-d-historical-node')
 })
 
