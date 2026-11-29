@@ -882,7 +882,11 @@ func normalizeTrafficObservation(collectedAt int64, body []byte, receivedAt int6
 		ActiveConnections: cloneInt64Pointer(observation.ActiveConnections),
 		RateWindowSeconds: cloneFloat64Pointer(observation.RateWindowSeconds),
 		CounterScope:      observation.CounterScope, Exactness: observation.Exactness,
-		BytesEstimate: int64(len(observation.Inbounds)) * 128,
+		// Raw-ring accounting is a bounded planning estimate: measured dbstat cost
+		// of the retained 64-report ring is ~420-430 B per inbound per report
+		// (tables + indexes). The 448-byte value is deliberately conservative so
+		// Policy-B overlap accounting does not undercount the retained ring.
+		BytesEstimate: int64(len(observation.Inbounds)) * 448,
 		Inbounds:      make([]store.TrafficInboundRecord, 0, len(observation.Inbounds)),
 	}
 	for _, inbound := range observation.Inbounds {

@@ -370,9 +370,11 @@ func trafficInboundHasMeasuredValues(inbound TrafficInboundRecord) bool {
 
 func trafficBucketBytesEstimate(inbound TrafficInboundRecord) int64 {
 	// Calibrated to actual SQLite dbstat measurement of traffic_observation_buckets
-	// table pages PLUS all three indexes (~421-439 B/row measured), so Policy-B
-	// overlap quota accounting cannot undercount bucket storage by omitting indexes.
-	estimate := int64(416 + len(inbound.InboundTag) + len(inbound.Kind))
+	// table pages PLUS all three indexes. Measured range: 421-439 B/row for stable
+	// epochs and 477-486 B/row for restart-churn fixtures, so the 496-byte base
+	// covers the measured worst case rather than undercounting churn bucket
+	// storage in Policy-B overlap quota accounting.
+	estimate := int64(496 + len(inbound.InboundTag) + len(inbound.Kind))
 	if inbound.UplinkObservedLowerBoundBytes != nil {
 		estimate += 8
 	}

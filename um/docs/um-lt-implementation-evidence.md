@@ -65,8 +65,8 @@ PRODUCTION HOLD, R1 PRODUCTION HOLD and UM-F DEFERRED remain in force.
   no-check path) and now green: all-unset, missing owner/group/mode, negative,
   zero/root, overflow, `0660`/`0644`/`0600`/`0750`/`04640`; system/services stay
   `ok` in every case; export-disabled behavior is unchanged and byte-identical.
-- `um/cmd/um-agent/monitor_export_cli_test.go`: 23 fail-closed parse cases plus
-  positive cases (3/4-digit octal, uint32 max) and `platformCollector` wiring.
+- `um/cmd/um-agent/monitor_export_cli_test.go`: 21 fail-closed parse cases plus
+  3 positive cases (0640/640/uint32-max ids) and `platformCollector` wiring.
 - `um/internal/linuxobs/monitor_export_owner_unix_test.go`: real POSIX matrix —
   wrong owner/group, `0600`/`0660`/`0644` file modes, `2770`/`0750`/`2755`
   directory modes, extra group member, foreign user with the group as primary
@@ -81,7 +81,7 @@ PRODUCTION HOLD, R1 PRODUCTION HOLD and UM-F DEFERRED remain in force.
   `sboxweb`, real `um-agent` binary. **34/34 PASS**, including:
   - positive authorized non-root read via `diagnose-export` → `ok`;
   - the full negative matrix with closed codes (disabled, path_invalid,
-    auth_config_invalid ×8, dir_invalid ×4, not_regular ×3, acl_present,
+    auth_config_invalid ×8, dir_invalid ×5, not_regular ×3, acl_present,
     group_invalid, open_rejected ×2, too_large, non-blocking FIFO);
   - real OS EACCES: `umagent` cannot write/delete the export, cannot create in
     the export directory, cannot read the monitor `service.api` secret or the
@@ -213,6 +213,11 @@ contract was changed.
 | frozen rev-7 overlay actually loaded | **FIXED** — center rev-7 tests load the **real** `docs/um/contracts/v1` + `rev7/` overlay via `Config.LoadContracts()` (no synthetic candidate schemas); lab self-check also validates the committed fixture |
 | bucket boundary dedupe | **FIXED/VERIFIED** — `traffic_history_view` correlation fix + L3 boundary test (§3) |
 | source-audit rollout version | **FIXED** — `-monitor-export-source-audit UM-LT-SOURCE-AUDIT-v1`; missing/mismatched value omits `collect.monitor_export` and rejects rev-7 ingest (tested) |
+| store quota calibration undercount (final-review P3) | **FIXED** — bucket base raised to 496 B (measured 421–486), report-ring inbound estimate raised 128→448 B |
+| in-place `traffic_history_view` edit inside unreleased migration v14 (final-review P3) | **DEFERRED WITH REASON** — schema v14 has never been released/deployed (implementation PR unmerged); append-only migration discipline applies to released schemas and the code now documents that any post-release view change must be a new v15 migration |
+| zero-epoch defense-in-depth guard test coverage (final-review P3) | **FIXED** — `TestTrafficL3ZeroEpochNeverKeyedAsBucket` proves a zero epoch with data never creates a bucket row |
+| rev-7 config omission caused by schema vs audit gate (final-review P3) | **VERIFIED** — the audit gate has its own isolated test (`TestRev7SourceAuditRolloutVersionGate`); the schema-gate test intentionally loads a center without the rev-7 overlay |
+| evidence run-ID/stage-count labels (final-review P3) | **FIXED** — counts corrected in this document and the final run IDs are bound to the final head |
 
 UM-D consumption contract: [`um-lt-umd-consumption-contract.md`](um-lt-umd-consumption-contract.md)
 defines latest/raw-ring vs 900 s bucket resolution (no 30-day 30 s raw history),

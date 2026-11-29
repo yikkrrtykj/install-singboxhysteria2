@@ -221,14 +221,43 @@ func TestTrafficL3LateReportSpoolReplayAndNullPreservation(t *testing.T) {
 	_ = ctx
 }
 
+// TestTrafficL3ZeroEpochNeverKeyedAsBucket proves the defense-in-depth guard: a
+// zero source_epoch record with a positive observed_at and observed inbounds
+// (which the contract validates upstream, so this is store-level defense in
+// depth) never creates an epoch/bucket row.
+func TestTrafficL3ZeroEpochNeverKeyedAsBucket(t *testing.T) {
+	s := openTestStore(t, tempStorePath(t))
+	bucketStart := int64(1_902_150_000) / 900 * 900
+	id := testEnroll(t, s, NodeClassLinuxVPS, bucketStart)
+	up := int64(1234)
+	down := int64(5678)
+	zeroEpochWithData := &TrafficObservationRecord{
+		Source: "monitor_readonly_export", SourceEpoch: zeroTrafficSourceEpoch,
+		Sequence: 1, ObservedAt: bucketStart + 30, CollectedAt: bucketStart + 30, ReceivedAt: bucketStart + 30,
+		Availability: "ok", Freshness: "fresh", CounterScope: "observation_epoch",
+		Exactness: "lower_bound", BytesEstimate: 256,
+		Inbounds: []TrafficInboundRecord{{
+			InboundTag: "vless-in", Kind: "reality", ObservedAt: bucketStart + 30,
+			Availability: "ok", Quality: "lower_bound",
+			UplinkObservedLowerBoundBytes: &up, DownlinkObservedLowerBoundBytes: &down,
+			ActiveConnections: 1,
+		}},
+	}
+	if disp := storeTrafficSnapshot(t, s, id, "zero-epoch-with-data", bucketStart+30, zeroEpochWithData); disp != DispositionAccepted {
+		t.Fatalf("zero-epoch seed disposition=%q, want accepted report row", disp)
+	}
+	if got := queryInt(t, s, `SELECT COUNT(*) FROM traffic_observation_buckets WHERE node_id=?`, id.NodeID); got != 0 {
+		t.Fatalf("zero source_epoch was keyed as %d bucket row(s)", got)
+	}
+}
+
 // TestTrafficL3BoundaryBucketDedupeAndUnavailableRawRow verifies:
 //  1. When the 64-report raw ring straddles a 900 s bucket boundary, no duplicate
 //     points appear in QueryTrafficHistory;
 //  2. An unavailable raw row (null counters/rates) inside a bucket whose earlier
 //     measured raw rows were pruned does NOT suppress the valid measured bucket row;
 //  3. Status-only real-epoch unavailable report supersedes latest values without
-//     creating any bucket row;
-//  4. Allowlist/tag changes preserve old tags while recording new tags.
+//     creating any bucket row.
 func TestTrafficL3BoundaryBucketDedupeAndUnavailableRawRow(t *testing.T) {
 	s := openTestStore(t, tempStorePath(t))
 	ctx := testContext()

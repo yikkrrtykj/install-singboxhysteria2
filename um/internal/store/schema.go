@@ -823,6 +823,13 @@ var migrations = []migration{
 		// Unified bounded history: recent raw rows (bounded ring) plus older
 		// 15-minute buckets. Buckets for a window still covered by a raw row are
 		// excluded, so the same observation is never returned twice.
+		//
+		// NOTE (implementation PR #136, unreleased schema v14): the correlation
+		// predicate below is corrected in place because v14 has never been
+		// released/deployed (the implementation PR is unmerged). Append-only
+		// migration discipline applies to RELEASED schemas; once v14 ships, any
+		// further view change must be a new migration (v15 with DROP VIEW +
+		// CREATE VIEW), never another in-place edit.
 		`CREATE VIEW IF NOT EXISTS traffic_history_view AS
 			SELECT r.event_id AS event_id, o.node_id AS node_id,
 			       o.inbound_tag AS inbound_tag, o.kind AS kind,
