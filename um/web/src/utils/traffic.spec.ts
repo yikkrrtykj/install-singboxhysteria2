@@ -368,4 +368,25 @@ describe('traffic coverage and aggregation compatibility', () => {
     expect(aggregate.aggregates.length).toBeGreaterThan(0)
     expect(aggregate.aggregateBlocked).toHaveLength(0)
   })
+
+
+  it('uses the real 5 s and 60 s windows without fabrication', () => {
+    const fast = [point({ observed_at: 5000, collected_at: 5001, rate_window_seconds: 5 })]
+    const fastObs = observationStateFromPoints(fast)
+    expect(fastObs[0].rate_window_seconds).toBe(5)
+    expect(observationStateFromPoints([point({ rate_window_seconds: 60 })])[0].rate_window_seconds).toBe(60)
+  })
+
+  it('reports unknown windows honestly and blocks aggregation', () => {
+    const unknown = [point({ observed_at: 5000, collected_at: 5001, rate_window_seconds: null })]
+    const observations = observationStateFromPoints(unknown)
+    expect(observations[0].rate_window_seconds).toBeNull()
+    const summaries = summarizeEventTraffic(unknown, observations, 5000)
+    expect(summaries[0].inbounds[0].state).toBe('ok')
+    expect(summaries[0].inbounds[0].rateWindowSeconds).toBeNull()
+    const aggregate = aggregateEventTraffic(summaries, observations)
+    expect(aggregate.aggregates).toHaveLength(0)
+    expect(aggregate.aggregateBlocked.join(' ')).toContain('采样窗口未知')
+  })
 })
+

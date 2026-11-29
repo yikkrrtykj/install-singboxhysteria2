@@ -257,7 +257,7 @@ const lastUpdated = computed(() => trafficLatest.lastUpdatedAt.value)
     <div v-else class="panel__body stack-lg">
       <div v-if="historical" class="alert alert-info">
         历史模式：以下入站卡片、汇总与图表均只使用不晚于窗口结束
-        {{ formatEpoch(window.to, { utc, withSeconds: true }) }} 的观测；节点派生状态与最新快照仍单独标注为当前状态。
+        {{ formatEpoch(window.to, { utc, withSeconds: true }) }} 的观测（事件总览面板历史流量使用近 24 h，受服务端上限约束）；节点派生状态与最新快照仍单独标注为当前状态。
       </div>
 
       <div class="inbound-cards">
@@ -283,7 +283,7 @@ const lastUpdated = computed(() => trafficLatest.lastUpdatedAt.value)
           </div>
           <div class="tiny muted">
             观测 {{ formatEpoch(summary.observedAt, { utc, withSeconds: true }) }}（{{ formatAge(summary.ageSeconds) }}）
-            <span v-if="summary.rateWindowSeconds"> · 窗口 {{ summary.rateWindowSeconds === null ? '未知' : `${summary.rateWindowSeconds}s` }}</span>
+            <span> · 窗口 {{ summary.rateWindowSeconds === null ? '未知（历史行未提供）' : `${summary.rateWindowSeconds}s` }}</span>
           </div>
           <div class="tiny faint mono">
             累计下界 {{ formatLowerBoundBytes(summary.uplinkLowerBoundBytes) }} /

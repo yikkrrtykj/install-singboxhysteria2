@@ -209,7 +209,7 @@ the end of this document.
 - New bounded store reads: `MonitoringSnapshotAsOf`,
   `MonitoringLatestSnapshotsAsOf` and `MonitoringCounterEpochs`. Schema v15
   provides the additive monitoring indexes (including the per-node
-  `idx_snapshots_node_collected` used by the bounded as-of lookup); schema **v16**
+  `idx_snapshots_node_collected` used by the bounded as-of lookup); schema **v17**
   adds a view-only migration (`DROP`/`CREATE traffic_history_view`) exposing the
   producer's real `rate_window_seconds` (NULL for older 900 s bucket rows instead
   of a fabricated value). No table data rewrite and no storage semantics change.
@@ -342,21 +342,21 @@ snapshots):
 
 | Query | iterations | p50 | p95 | max response | points |
 | --- | --- | --- | --- | --- | --- |
-| overview-A (250 nodes) | 10 | 6.6 ms | 8.6 ms | 8.7 kB | 250 |
-| overview-B (50 nodes) | 10 | 1.0 ms | 1.0 ms | 1.6 kB | 50 |
-| overview-historical-15d (as-of) | 10 | 5.6 ms | 7.4 ms | 1.8 kB | 250 |
-| nodes page (250) | 10 | 4.1 ms | 4.3 ms | 247 kB | 250 |
-| node detail | 20 | 0.0 ms | 1.5 ms | 2.5 kB | — |
-| metrics 30 d (requested 900 s) | 10 | 459.6 ms | 461.9 ms | 258 kB | 600 (served 4320 s) |
-| metrics 7 d (requested 30 s) | 10 | 248.2 ms | 252.7 ms | 243 kB | 600 (served 1008 s) |
-| timeline 30 d (non-empty) | 10 | 5.0 ms | 6.8 ms | 63 kB | 176 items |
-| windows wall (150) | 10 | 3.6 ms | 3.8 ms | 95 kB | 150 |
-| topology | 10 | 2.0 ms | 6.9 ms | 105 kB | — |
-| traffic latest | 20 | 2.0 ms | 8.4 ms | 22 kB | 40 |
-| traffic history 30 d (1 h step) | 10 | 1.0 ms | 2.4 ms | 22 kB | 40 |
-| concurrent queries during ingest | 160 | 935 ms | 1888 ms | — | 0 errors, 96 writes |
+| overview-A (250 nodes) | 10 | 6.6 ms | 10.5 ms | 8.7 kB | 250 |
+| overview-B (50 nodes) | 10 | 0.0 ms | 0.0 ms | 1.6 kB | 50 |
+| overview-historical-15d (as-of) | 10 | 6.5 ms | 10.9 ms | 1.8 kB | 250 |
+| nodes page (250) | 10 | 4.0 ms | 5.2 ms | 247 kB | 250 |
+| node detail | 20 | 0.0 ms | 1.0 ms | 2.5 kB | — |
+| metrics 30 d (requested 900 s) | 10 | 458.8 ms | 467.6 ms | 258 kB | 600 (served 4320 s) |
+| metrics 7 d (requested 30 s) | 10 | 248.4 ms | 251.5 ms | 243 kB | 600 (served 1008 s) |
+| timeline 30 d (non-empty) | 10 | 4.0 ms | 11.0 ms | 63 kB | 176 items |
+| windows wall (150) | 10 | 3.0 ms | 5.7 ms | 95 kB | 150 |
+| topology | 10 | 1.8 ms | 6.5 ms | 105 kB | — |
+| traffic latest | 20 | 2.0 ms | 6.3 ms | 23 kB | 40 |
+| traffic history 30 d (1 h step) | 10 | 2.0 ms | 2.5 ms | 47 kB | 80 |
+| concurrent queries during ingest | 160 | 933 ms | 1901 ms | — | 0 errors, 93 writes |
 
-Runtime heap after the run: alloc 1 MiB / heapInUse 3 MiB / sys 31 MiB. The
+Runtime heap after the run: alloc 3 MiB / heapInUse 4 MiB / sys 27 MiB. The
 600-point guard **raises buckets**: the “30 d at 900 s” request is served at
 4320 s and the “7 d at 30 s” request at 1008 s (600 points in both cases). The
 table states the served resolution; the console never claims 30-day/30 s
@@ -364,7 +364,7 @@ resolution. Query plans: metric history uses
 `idx_report_metrics_node_collected` (covering) and timeline uses
 `idx_report_events_event_at` (covering); the historical overview’s bounded
 per-node as-of lookup uses the v15 per-node snapshot index and measured
-p95 7.4 ms at 57,600 retained snapshots. SQLite serializes reader/writer work on
+p95 10.9 ms at 57,600 retained snapshots. SQLite serializes reader/writer work on
 one connection, which explains the concurrent-with-ingest p95; no errors/
 timeouts occurred. No unbounded queue, duplicate request storm, chart leak
 (browser metrics in D-F7) or wide-range query regression was observed.
@@ -445,9 +445,17 @@ timeouts occurred. No unbounded queue, duplicate request storm, chart leak
     rates and never aggregated. Both traffic panels now synthesize observation
     state from bounded history points; unit tests assert `ok`, non-null rates and
     aggregation eligibility when the window is known and compatible.
+  - G4 (third review round): the unknown-window label was dead code and the
+    claimed 5 s/unknown unit tests were missing. The window disclosure is now
+    unconditional (“窗口未知（历史行未提供）” for NULL), the event-overview
+    per-node table has its own 采样窗口 column, unit tests cover 5 s/60 s/NULL
+    (including blocked aggregation with the unknown-window reason), the
+    historical panel note states the 24 h server bound, and the migration is
+    renumbered to v17 (v16 was only used by an abandoned dev build and stays
+    unused; ascending migration order is restored).
   - G3 (second review round): the first G2 fix hard-coded a 60 s window that is
     not part of the rev-7 contract (real windows are producer-configured, e.g.
-    2 s/5 s/300 s). The traffic-history view (additive schema v16: DROP/CREATE
+    2 s/5 s/300 s). The traffic-history view (additive schema v17: DROP/CREATE
     VIEW only) now exposes the real per-row `rate_window_seconds`; raw rows use
     it, older 900 s bucket rows are `null` (unknown) and are shown as
     “窗口未知” with cross-node aggregation explicitly blocked. Unit tests cover
@@ -458,7 +466,7 @@ timeouts occurred. No unbounded queue, duplicate request storm, chart leak
     (Windows terminals do), and historical aggregation still refuses mixed
     windows/quality (by design).
 - Post-fix re-verification: full Go suite (all packages), 34 traffic/query
-  frontend unit tests (141 Vitest total), 32/32 Playwright, CI matrix on the
+  frontend unit tests (143 Vitest total), 32/32 Playwright, CI matrix on the
   final head (recorded in the archive).
 
 <!-- FINAL_REVIEW_VERDICT -->
@@ -468,7 +476,7 @@ timeouts occurred. No unbounded queue, duplicate request storm, chart leak
 - `go test ./...`, `go build ./...`, `go vet ./...`: pass.
 - `go mod verify`, `govulncheck`: CI.
 - Linux race/native, Windows native, install matrix, existing labs: CI.
-- Frontend `typecheck`, `lint`, `npm test` (143 unit tests), `npm audit`
+- Frontend `typecheck`, `lint`, `npm test` (145 unit tests), `npm audit`
   (CI), production build: pass.
 - Full Playwright suite (auth + monitoring): 32/32 locally on the final working
   tree before CI.

@@ -208,6 +208,7 @@ function nodeLink(nodeId: string, inboundTag: string): { name: string; params: {
                 {{ formatLowerBoundBytes(inbound.uplinkLowerBoundBytes) }} /
                 {{ formatLowerBoundBytes(inbound.downlinkLowerBoundBytes) }}
               </td>
+              <td class="tiny">{{ inbound.rateWindowSeconds === null ? '未知' : `${inbound.rateWindowSeconds}s` }}</td>
               <td class="mono tiny">
                 {{ formatEpoch(inbound.observedAt, { utc, withSeconds: true }) }}
                 <div class="faint">{{ formatAge(inbound.ageSeconds) }}</div>

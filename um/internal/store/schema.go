@@ -43,7 +43,7 @@ import (
 // reports/observations); v15 is the additive UM-D monitoring read-index
 // migration (historical snapshot-as-of reads use the per-node index from v15).
 // Earlier migration statements are never edited.
-const SchemaVersion = 16
+const SchemaVersion = 17
 
 // Node classes accepted by the rev-5 platform isolation contract.
 const (
@@ -868,12 +868,36 @@ var migrations = []migration{
 				       OR o2.uplink_observed_rate_bps IS NOT NULL
 				       OR o2.downlink_observed_rate_bps IS NOT NULL))`,
 	}},
+	{version: 15, statements: []string{
+		// UM-D additive read indexes. They only accelerate bounded, event-scoped
+		// monitoring queries; no data semantics, retention, capacity basis or
+		// frozen contract rule changes and no existing row is rewritten.
+		`CREATE INDEX IF NOT EXISTS idx_report_metrics_node_collected
+			ON report_metrics(node_id, collected_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_report_metrics_event_collected
+			ON report_metrics(event_id, collected_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_snapshots_node_collected
+			ON snapshots(node_id, collected_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_report_events_event_at
+			ON report_events(event_id, event_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_node_config_history_event_effective
+			ON node_config_history(event_id, effective_from DESC)`,
+	}},
 	{version: 16, statements: []string{
+		// Reserved version: v16 was only used by an abandoned, unmerged dev build
+		// (a then-removed snapshot index). It is a no-op so fresh databases remain
+		// contiguous and dev databases stamped at 16 still apply v17.
+		`SELECT 1`,
+	}},
+	{version: 17, statements: []string{
 		// UM-D final closure: expose the producer's real rate window in the
 		// history view so consumers never have to invent a 60 s window. Raw rows
 		// carry their stored per-row value; older 900 s bucket rows genuinely do
 		// not store it, so they expose NULL and the UI says "unknown" and blocks
 		// cross-node aggregation instead of fabricating compatibility.
+		// Version 16 was only ever used by an abandoned, unmerged dev build and is
+		// intentionally left unused; this view migration is v17 and applies to
+		// fresh databases, v15 databases and any dev database stamped at v16.
 		`DROP VIEW IF EXISTS traffic_history_view`,
 		`CREATE VIEW traffic_history_view AS
 			SELECT r.event_id AS event_id, o.node_id AS node_id,
@@ -911,21 +935,6 @@ var migrations = []migration{
 				       OR o2.downlink_observed_lower_bound_bytes IS NOT NULL
 				       OR o2.uplink_observed_rate_bps IS NOT NULL
 				       OR o2.downlink_observed_rate_bps IS NOT NULL))`,
-	}},
-	{version: 15, statements: []string{
-		// UM-D additive read indexes. They only accelerate bounded, event-scoped
-		// monitoring queries; no data semantics, retention, capacity basis or
-		// frozen contract rule changes and no existing row is rewritten.
-		`CREATE INDEX IF NOT EXISTS idx_report_metrics_node_collected
-			ON report_metrics(node_id, collected_at)`,
-		`CREATE INDEX IF NOT EXISTS idx_report_metrics_event_collected
-			ON report_metrics(event_id, collected_at)`,
-		`CREATE INDEX IF NOT EXISTS idx_snapshots_node_collected
-			ON snapshots(node_id, collected_at)`,
-		`CREATE INDEX IF NOT EXISTS idx_report_events_event_at
-			ON report_events(event_id, event_at)`,
-		`CREATE INDEX IF NOT EXISTS idx_node_config_history_event_effective
-			ON node_config_history(event_id, effective_from DESC)`,
 	}},
 }
 
