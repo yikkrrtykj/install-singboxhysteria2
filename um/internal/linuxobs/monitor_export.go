@@ -94,6 +94,14 @@ var (
 	errMonitorExportNotRegular  = errors.New("linuxobs: monitor export path is not a regular file")
 	errMonitorExportTooLarge    = errors.New("linuxobs: monitor export exceeds the bounded read size")
 	errMonitorExportEmpty       = errors.New("linuxobs: monitor export file is empty")
+
+	// Platform-conditional reader sentinels. They are declared here (not in a
+	// build-tagged file) so the closed-code diagnosis maps them identically on
+	// every platform; only the Unix/Linux open paths construct them.
+	errMonitorExportDirInvalid    = errors.New("linuxobs: monitor export directory failed authorization check")
+	errMonitorExportACLInvalid    = errors.New("linuxobs: monitor export has disallowed POSIX ACL")
+	errMonitorExportGroupMembers  = errors.New("linuxobs: monitor export group has unauthorized members")
+	errMonitorExportRootForbidden = errors.New("linuxobs: monitor export reader must not run as root")
 )
 
 // monitorTrafficExport is the strict on-disk monitor-v2 export shape.

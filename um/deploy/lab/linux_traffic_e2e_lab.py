@@ -1102,9 +1102,31 @@ class Lab:
                 "--monitor-export-group-gid", str(export_stat.st_gid),
                 "--monitor-export-mode", "0640"]
 
+    def diagnose_export(self) -> dict:
+        """Run the closed-code export diagnosis exactly as the agent would read it."""
+        result = lab.run_capture(
+            [self.agent_bin, "diagnose-export"] + self.agent_flags(),
+            timeout=60)
+        text = (result.stdout or "").strip()
+        try:
+            diagnosis = json.loads(text)
+        except ValueError:
+            diagnosis = {"code": "diagnose_command_failed",
+                         "stderr": (result.stderr or "")[-400:]}
+        self.measurements.setdefault("export_diagnoses", []).append(
+            {"stage": self.current_stage, "diagnosis": diagnosis})
+        return diagnosis
+
     def run_agent_once(self, stage_note: str,
-                       timeout: float = 180.0) -> dict:
+                       timeout: float = 180.0,
+                       expect_export_ok: bool = False) -> dict:
         """Run one real agent process cycle; return the captured report body."""
+        if expect_export_ok:
+            diagnosis = self.diagnose_export()
+            if diagnosis.get("code") != "ok":
+                raise lab.LabError(
+                    "monitor export diagnosis before %s is %r (expected ok)"
+                    % (stage_note, diagnosis.get("code")))
         before = self.proxy.report_count()
         result = lab.run_capture(
             [self.agent_bin, "run", "--once"] + self.agent_flags(),
@@ -1581,7 +1603,7 @@ class Lab:
         self.check_eq(normalized["active_connections"], 0,
                       "main-path export active_connections settles to 0")
         self.assert_monitor_alive("main-path")
-        report = self.run_agent_once("main-path")
+        report = self.run_agent_once("main-path", expect_export_ok=True)
         after = self.export_current()
         parsed = lab.validate_rev7_snapshot_report(report)
         self.check_eq(report.get("contract_revision"), 7,
@@ -1848,7 +1870,7 @@ class Lab:
         self.assert_no_fabricated_peak(normalized, lab.HYSTERIA2_TAG,
                                        "downlink", "monitor-restart")
         self.assert_monitor_alive("monitor-restart")
-        report = self.run_agent_once("monitor-restart")
+        report = self.run_agent_once("monitor-restart", expect_export_ok=True)
         parsed = lab.validate_rev7_snapshot_report(report)
         self.check_eq(parsed["source_epoch"], fresh["source_epoch"],
                       "agent report after monitor restart carries the new "

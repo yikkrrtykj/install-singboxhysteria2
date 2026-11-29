@@ -427,6 +427,17 @@ credential or listening socket.
   single-member `sboxmon-export` group membership. Run
   `um/deploy/linux/audit-monitor-export.sh` to audit the live boundary. No
   writing, no listener, no `service.api` secret.
+- **Closed-code diagnosis.** `um-agent diagnose-export` runs the SAME
+  fail-closed local source-authorization pipeline as snapshot collection (path,
+  non-root owner UID, dedicated group GID, exact `0640`, descriptor-relative
+  open, `fstat` owner/group/mode, no POSIX ACL, single-member group, non-blocking
+  FIFO rejection, 64 KiB bound, strict parse) and prints one JSON object with a
+  closed `code` only: `ok`, `disabled`, `path_invalid`, `auth_config_invalid`,
+  `missing`, `open_rejected`, `not_regular`, `dir_invalid`, `acl_present`,
+  `group_invalid`, `root_forbidden`, `too_large`, `empty`, `parse_invalid`.
+  It never prints file contents, paths, group names or secrets; exit 0 means
+  `ok`/`disabled`. Operators run
+  `um/deploy/linux/audit-monitor-export.sh` for the full live boundary audit.
 - **Center source switch & source-audit rollout gate.** `collect.monitor_export`
   (optional boolean, absence = false) is stored by the center and enabled by an
   admin config update. The center additionally requires the versioned

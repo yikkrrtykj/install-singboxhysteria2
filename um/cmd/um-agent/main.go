@@ -19,6 +19,7 @@ import (
 	"syscall"
 
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/agent"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/linuxobs"
 )
 
 // version is the reported agent.version. 1.1.0 is the first revision that
@@ -160,6 +161,8 @@ func main() {
 		os.Exit(runRotate(os.Args[2:]))
 	case "status":
 		os.Exit(runStatus(os.Args[2:]))
+	case "diagnose-export":
+		os.Exit(runDiagnoseExport(os.Args[2:]))
 	case "service":
 		os.Exit(runService(os.Args[2:]))
 	case "r1-provision":
@@ -173,7 +176,40 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: um-agent <enroll|run|rotate|status|service|r1-provision|version> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: um-agent <enroll|run|rotate|status|diagnose-export|service|r1-provision|version> [flags]")
+}
+
+// runDiagnoseExport reports a closed, payload-free diagnosis of the optional
+// rev-7 monitor-v2 export using the same fail-closed local source-authorization
+// pipeline as snapshot collection. It prints one JSON object and emits no file
+// contents, paths, group names or secrets. Exit 0 = ok/disabled; 2 = rejected.
+func runDiagnoseExport(args []string) int {
+	fs := flag.NewFlagSet("diagnose-export", flag.ContinueOnError)
+	var c commonFlags
+	addCommon(fs, &c)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	diagnosis := linuxobs.MonitorExportDiagnosis{Code: linuxobs.MonitorExportDiagDisabled}
+	if err := linuxobs.ValidateMonitorExportPath(c.monitorExportFile); err != nil {
+		diagnosis.Code = linuxobs.MonitorExportDiagPathInvalid
+	} else if c.monitorExportFile != "" {
+		ownerUID, groupGID, mode, authErr := c.resolveMonitorExportAuth()
+		if authErr != nil {
+			diagnosis.Code = linuxobs.MonitorExportDiagAuthInvalid
+		} else {
+			diagnosis = linuxobs.DiagnoseMonitorExport(c.monitorExportFile, ownerUID, groupGID, mode)
+		}
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(diagnosis); err != nil {
+		return 2
+	}
+	if diagnosis.Code == linuxobs.MonitorExportDiagOK || diagnosis.Code == linuxobs.MonitorExportDiagDisabled {
+		return 0
+	}
+	return 2
 }
 
 func runEnroll(args []string) int {

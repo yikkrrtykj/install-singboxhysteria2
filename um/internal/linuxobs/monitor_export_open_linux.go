@@ -4,7 +4,6 @@ package linuxobs
 
 import (
 	"bufio"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,13 +11,6 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
-)
-
-var (
-	errMonitorExportDirInvalid    = errors.New("linuxobs: monitor export directory failed authorization check")
-	errMonitorExportACLInvalid    = errors.New("linuxobs: monitor export has disallowed POSIX ACL")
-	errMonitorExportGroupMembers  = errors.New("linuxobs: monitor export group has unauthorized members")
-	errMonitorExportRootForbidden = errors.New("linuxobs: monitor export reader must not run as root")
 )
 
 // openAndVerifyMonitorExportFile opens the monitor export on Linux using
