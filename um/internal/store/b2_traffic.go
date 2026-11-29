@@ -616,16 +616,41 @@ func (s *Store) QueryLatestTraffic(ctx context.Context, scope TrafficEventScope,
 	scopeClause, scopeArgs := scope.clause("o.event_id")
 	filterClause, filterArgs := trafficFilterSQL(query, "o")
 	// Suppress value rows only when the NEWEST authenticated observation state
-	// for this node is unavailable. A retained older sentinel must not hide
-	// newer lower-bound values after the monitor recovers.
-	where := `WHERE NOT EXISTS (
+	// for this (event, node) INSIDE the requested observed_at range is
+	// unavailable. A retained older sentinel must not hide newer lower-bound
+	// values after the monitor recovers, and a later outage outside a requested
+	// historical range must not erase that range's valid values. The range
+	// predicates are therefore applied identically to the state selection here
+	// and to QueryLatestTrafficStates, so both surfaces describe the same window.
+	suppressWhere := `WHERE NOT EXISTS (
 		SELECT 1 FROM traffic_observation_reports st
-		WHERE st.node_id=o.node_id AND st.availability='unavailable'
+		WHERE st.node_id=o.node_id AND st.event_id=o.event_id AND st.availability='unavailable'`
+	suppressArgs := make([]any, 0, 4)
+	if query.From > 0 {
+		suppressWhere += " AND st.observed_at >= ?"
+		suppressArgs = append(suppressArgs, query.From)
+	}
+	if query.To > 0 {
+		suppressWhere += " AND st.observed_at <= ?"
+		suppressArgs = append(suppressArgs, query.To)
+	}
+	suppressWhere += `
 		  AND st.report_row_id = (
 			SELECT latest.report_row_id FROM traffic_observation_reports latest
-			WHERE latest.node_id=o.node_id
+			WHERE latest.node_id=o.node_id AND latest.event_id=o.event_id`
+	if query.From > 0 {
+		suppressWhere += " AND latest.observed_at >= ?"
+		suppressArgs = append(suppressArgs, query.From)
+	}
+	if query.To > 0 {
+		suppressWhere += " AND latest.observed_at <= ?"
+		suppressArgs = append(suppressArgs, query.To)
+	}
+	suppressWhere += `
 			ORDER BY latest.collected_at DESC, latest.report_row_id DESC LIMIT 1))`
-	args := make([]any, 0, len(scopeArgs)+len(filterArgs)+1)
+	where := suppressWhere
+	args := make([]any, 0, len(suppressArgs)+len(scopeArgs)+len(filterArgs)+2)
+	args = append(args, suppressArgs...)
 	if scopeClause != "" {
 		where += " AND " + scopeClause
 		args = append(args, scopeArgs...)

@@ -226,6 +226,24 @@ and no cross-epoch differencing, lower-bound labelling, freshness/staleness,
 gaps, unavailable vs zero, bounded per-window epoch samples and cross-node
 aggregation limits.
 
+## 5.1 Codex Review finding on the pre-merge head (FIXED)
+
+Codex Review completed on head `31302c09` with one **P2** finding: in
+`QueryLatestTraffic`, the "newest state is unavailable → suppress value rows"
+subquery did not apply the caller's requested `from`/`to` window, while
+`QueryLatestTrafficStates` did. A later outage could therefore erase valid
+values from an earlier requested historical range and disagree with the state
+header.
+
+Fix: the suppression sub-selection now applies the identical
+`(event_id, node_id, observed_at)` window predicates to both the candidate state
+and its newest-row choice, so `/web/api/traffic/latest` (points) and its
+`observations` header always describe the same window. Regression:
+`TestTrafficQueryLatestRespectsRangeForUnavailableSuppression` (unbounded
+suppresses after an outage; a window ending before the outage returns the value
+**and** the matching `ok` state; an outage-inclusive window suppresses).
+Re-reviewed after the fix (see final archive comment).
+
 ## 6. Exact-head quality evidence (final closure head)
 
 Branch head when this evidence was written: `b3eb7291f64512766567192e435d1d1479db4be3`

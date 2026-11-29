@@ -562,6 +562,64 @@ func TestTrafficSentinelSupersedesPreviousLatestValues(t *testing.T) {
 	}
 }
 
+func TestTrafficQueryLatestRespectsRangeForUnavailableSuppression(t *testing.T) {
+	s := openTestStore(t, tempStorePath(t))
+	ctx := testContext()
+	now := int64(1_901_600_000)
+	id := testEnroll(t, s, NodeClassLinuxVPS, now)
+	// A valid lower-bound value at t=now, then a newer real-epoch unavailable
+	// report at t=now+100. The later outage is outside a `to=now+50` query.
+	if disp := storeTrafficSnapshot(t, s, id, "value-before-outage", now,
+		testTrafficObservation(now, 1, "ab")); disp != DispositionAccepted {
+		t.Fatalf("value disposition = %q", disp)
+	}
+	statusOnly := &TrafficObservationRecord{
+		Source: "monitor_readonly_export", SourceEpoch: strings.Repeat("ab", 16),
+		Sequence: 2, ObservedAt: now + 100, CollectedAt: now + 100, ReceivedAt: now + 100,
+		Availability: "unavailable", Freshness: "unavailable",
+		CounterScope: "observation_epoch", Exactness: "lower_bound", BytesEstimate: 128,
+	}
+	if disp := storeTrafficSnapshot(t, s, id, "later-outage", now+100, statusOnly); disp != DispositionAccepted {
+		t.Fatalf("outage disposition = %q", disp)
+	}
+	// Unbounded latest: the newest state is unavailable, so values are suppressed.
+	points, err := s.QueryLatestTraffic(ctx, TrafficEventScope{AllEvents: true}, TrafficQuery{Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(points) != 0 {
+		t.Fatalf("unbounded latest kept %d points despite newer outage", len(points))
+	}
+	// Historical window ending BEFORE the outage: the value must be visible and
+	// the state header must agree with it (both bounded to the same window).
+	from, to := now-60, now+50
+	points, err = s.QueryLatestTraffic(ctx, TrafficEventScope{AllEvents: true},
+		TrafficQuery{From: from, To: to, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(points) != 1 || points[0].ObservedAt != now || points[0].Availability != "ok" {
+		t.Fatalf("bounded latest points = %+v, want the pre-outage value", points)
+	}
+	states, err := s.QueryLatestTrafficStates(ctx, TrafficEventScope{AllEvents: true},
+		TrafficQuery{From: from, To: to, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(states) != 1 || states[0].ObservedAt != now || states[0].Availability != "ok" {
+		t.Fatalf("bounded latest state = %+v, want the pre-outage ok state", states)
+	}
+	// Window covering the outage still suppresses and reports unavailable.
+	points, err = s.QueryLatestTraffic(ctx, TrafficEventScope{AllEvents: true},
+		TrafficQuery{From: now, To: now + 200, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(points) != 0 {
+		t.Fatalf("outage-inclusive window kept %d points, want suppression", len(points))
+	}
+}
+
 func TestTrafficHistoryFallsBackToBoundedBucketsAfterRawRingPrune(t *testing.T) {
 	s := openTestStore(t, filepath.Join(t.TempDir(), "private", "bucket.db"))
 	ctx := context.Background()
