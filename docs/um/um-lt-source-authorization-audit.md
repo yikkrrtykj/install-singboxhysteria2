@@ -175,7 +175,7 @@ document/report and is audited; the value itself is never logged.
 | Evidence | Contract PR | Implementation PR |
 | --- | --- | --- |
 | Versioned audit text (this file) | **PROVIDED (docs)** | must stay current and be referenced by the implementation/runbook |
-| `$id`/schema/base-shape/negative-vector consistency | **PROVIDED, executed**: `cd um && go test ./internal/schema -run 'TestRev7' -v` compiles the rev-7 overlay schemas (report/config/traffic-export), validates the positive fixtures, executes all `json_schema`-stage vectors and the two raw-body lexical cases; reviewed HEAD `1aa71abe` Unified Monitor Go run `46156909313` all five jobs success | full runner also executes implementation-semantic/platform/config-generation vectors and real ingest/storage/query behavior |
+| `$id`/schema/base-shape/negative-vector consistency | **PROVIDED, executed**: `cd um && go test ./internal/schema -run 'TestRev7' -v` compiles the rev-7 overlay schemas (report/config/traffic-export), validates the positive fixtures, executes all `json_schema`-stage vectors and the two raw-body lexical cases; verified at reviewed contract HEAD `f24cc3d1` (Unified Monitor Go `46177462500`, 30/30 CI SUCCESS) and post-merge `main` `8a3759ba` (`46178501631`, all CI SUCCESS) | full runner also executes implementation-semantic/platform/config-generation vectors and real ingest/storage/query behavior |
 | real file-ACL/group/symlink/atomicity tests on Linux | **NOT RUN** | required (installer + reader/writer negative matrix) |
 | real writer privacy sentinel tests (no raw fields) | **NOT RUN** | required |
 | real agent EACCES/no-read of monitor secret/data root | **NOT RUN** | required (Linux systemd lab) |

@@ -55,7 +55,7 @@ scope.
 | `docs/um/contracts/v1/rev7/examples/agent-config.json` | synthetic rev-7 config positive fixture |
 | `docs/um/contracts/v1/rev7/examples/traffic-export.json` | synthetic monitor export positive fixture |
 | `docs/um/contracts/v1/rev7/negative-vectors.json` | 55 machine-readable negative/gating vectors: 31 `json_schema`, 18 `implementation_semantic`, 1 `platform_isolation`, 5 `config_generation`; includes 18 export-file vectors and 5 `CFG-REV7` mappings |
-| `docs/um/um-a/04-node-protocol-v1.rev7.md` | candidate normative overlay (source, export transport, report semantics, numeric/epoch/freshness rules, center sentinel/storage/query rules, compatibility, no-weakening, conformance, provenance) |
+| `docs/um/um-a/04-node-protocol-v1.rev7.md` | published/frozen normative overlay (source, export transport, report semantics, numeric/epoch/freshness rules, center sentinel/storage/query rules, compatibility, no-weakening, conformance, provenance) |
 | `docs/um/um-lt-*.md` (architecture, data semantics, source audit, compatibility, capacity, runbook, scope/acceptance, owner decisions, this file) | design/audit/operations/acceptance/decision records |
 | `um/internal/schema/rev7_schema_test.go` | **test-only** contract conformance: compiles the rev-7 overlay and validates all three positive fixtures |
 | `um/internal/schema/rev7_negative_vectors_test.go` | **test-only** contract conformance: executes every `json_schema`-stage vector (report/config/export), pins unique ids/stage split/CFG rule mapping and the two raw-body lexical cases |
@@ -179,7 +179,9 @@ Holds: PRODUCTION HOLD / R1 HOLD / singbox_api DISABLED / P1-10 FAIL / UM-F DEFE
   preserves the frozen rev-5/rev-6 base shape and the no-weakening rules. The
   schema-stage vectors and positive fixtures are **executed** by the test-only
   contract conformance tests (`go test ./internal/schema -run 'TestRev7'`), and
-  the reviewed head's Unified Monitor Go CI run `46156909313` is green.
+  both reviewed contract HEAD `f24cc3d1` (Unified Monitor Go `46177462500`, 30/30
+  CI SUCCESS) and post-merge `main` `8a3759ba` (Unified Monitor Go `46178501631`,
+  all CI SUCCESS) are green.
 - The rev-7 contract package is **PUBLISHED / FROZEN** on `main` via PR #135
   (`8a3759ba1e9b830dc0cf7f93c25b69b9096fc3e3`, reviewed HEAD `f24cc3d1`, tree
   `834d9961`): exact-head CI 30/30 SUCCESS, post-merge `main` CI all SUCCESS,

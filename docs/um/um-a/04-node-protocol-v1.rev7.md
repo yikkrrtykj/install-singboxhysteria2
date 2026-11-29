@@ -829,10 +829,10 @@ Closed failure → representation mapping (no new wire error codes):
   schema/implementation split while the implementation must feed those exact
   committed bytes and reject them even though JSON Schema sees an integral
   number). Exact command: `cd um && go test ./internal/schema -run 'TestRev7' -v`.
-  Exact-head Unified Monitor Go CI run `46156909313` (HEAD `1aa71abe`) completed
-  all five jobs success; the review-fix commit's exact-head CI is recorded in the
-  PR after the commit and is not claimed here. Quality-owned workflows are not
-  claimed green by this contract PR.
+  Verified at reviewed contract HEAD `f24cc3d1` (Unified Monitor Go run
+  `46177462500`, exact-head contract CI 30/30 SUCCESS) and at post-merge `main`
+  `8a3759ba` (Unified Monitor Go run `46178501631`, all `main` CI workflows
+  SUCCESS).
 
 The contract-side tests prove the overlay schemas compile, the positive fixtures
 are valid and the schema-stage negative vectors are rejected by the real schema
