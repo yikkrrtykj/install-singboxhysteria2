@@ -34,14 +34,20 @@ type ServiceConfig struct {
 	Schemas    *schema.Set
 	Now        func() time.Time
 	ServerSPKI string // optional base64url SHA-256 SPKI pin
+	// MonitorExportSourceAuditVersion records the operator-acknowledged
+	// rev-7 source-authorization audit version (UM-LT-SOURCE-AUDIT-v1).
+	// Empty or mismatched values fail closed: collect.monitor_export is
+	// omitted from config responses and rev-7 snapshot bodies are rejected.
+	MonitorExportSourceAuditVersion string
 }
 
 // ServiceImpl is the real Center Service.
 type ServiceImpl struct {
-	store   *store.Store
-	schemas *schema.Set
-	now     func() time.Time
-	spki    string
+	store              *store.Store
+	schemas            *schema.Set
+	now                func() time.Time
+	spki               string
+	sourceAuditVersion string
 }
 
 // NewService constructs the real service. It requires an already-open store and
@@ -56,7 +62,13 @@ func NewService(cfg ServiceConfig) (*ServiceImpl, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &ServiceImpl{store: cfg.Store, schemas: cfg.Schemas, now: cfg.Now, spki: cfg.ServerSPKI}, nil
+	return &ServiceImpl{
+		store:              cfg.Store,
+		schemas:            cfg.Schemas,
+		now:                cfg.Now,
+		spki:               cfg.ServerSPKI,
+		sourceAuditVersion: strings.TrimSpace(cfg.MonitorExportSourceAuditVersion),
+	}, nil
 }
 
 func nowSeconds(t time.Time) int64 { return t.Unix() }
@@ -399,6 +411,13 @@ func (s *ServiceImpl) Report(ctx context.Context, req ReportRequest) (ReportResu
 			}
 			_ = json.Unmarshal(req.Body, &revisionProbe)
 			if revisionProbe.ContractRevision != nil && *revisionProbe.ContractRevision == contract.ContractRevision7 {
+				// Rev-7 §11 source-authorization audit rollout gate: a center that
+				// has not recorded the matching versioned source-authorization audit
+				// fails closed on rev-7 snapshot ingest.
+				if s.sourceAuditVersion != MonitorExportSourceAuditVersion {
+					validationRejected = true
+					return apiErr(400, "invalid_request", false)
+				}
 				// CFG-REV7 defense in depth: only a rev-7-capable signed agent may
 				// submit a rev-7 body, even if an operator/bug enabled the source for
 				// an older node. The config gate is the primary control; this check
@@ -765,6 +784,7 @@ func (s *ServiceImpl) Config(ctx context.Context, req ConfigRequest) (ConfigResu
 			}
 			includeMonitorExport := node.NodeClass == store.NodeClassLinuxVPS &&
 				cfg.Sources["monitor_export"] &&
+				s.sourceAuditVersion == MonitorExportSourceAuditVersion &&
 				s.schemas.Has(contract.AgentConfigRev7SchemaFile) &&
 				agentVersionAtLeast(reportedVersion, MinMonitorExportAgentVersion)
 			collect := cloneBoolMap(cfg.Sources)
@@ -807,20 +827,24 @@ func (s *ServiceImpl) Config(ctx context.Context, req ConfigRequest) (ConfigResu
 	return ConfigResult{Body: responseBody, ConfigVersion: configVersion, ServerTime: now}, nil
 }
 
-// projectSnapshotStorageBody removes only the top-level rev-7
-// traffic_observation object from an already validated signed snapshot before
-// it is persisted. All other report fields and the signed body hash are
-// untouched. The raw observation remains available only through the bounded
-// normalized tables; it is never written to snapshots.payload_json.
+// projectSnapshotStorageBody removes the top-level rev-7 extension fields
+// (traffic_observation and contract_revision) from an already validated signed
+// snapshot before it is persisted. All rev-5 base fields and the signed body
+// hash are untouched, so snapshots.payload_json stores a clean rev-5-shaped
+// base projection (no dangling contract_revision=7 without traffic_observation).
+// The observation remains available only through the bounded normalized tables.
 func projectSnapshotStorageBody(body []byte) ([]byte, error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(body, &fields); err != nil {
 		return nil, apiErr(400, "invalid_request", false)
 	}
-	if _, ok := fields["traffic_observation"]; !ok {
+	_, hasObs := fields["traffic_observation"]
+	_, hasRev := fields["contract_revision"]
+	if !hasObs && !hasRev {
 		return body, nil
 	}
 	delete(fields, "traffic_observation")
+	delete(fields, "contract_revision")
 	projected, err := json.Marshal(fields)
 	if err != nil {
 		return nil, apiErr(400, "invalid_request", false)

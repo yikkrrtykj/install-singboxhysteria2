@@ -32,6 +32,7 @@ const (
 	// TrafficQueryMaxStepSeconds caps the optional downsample step.
 	TrafficQueryMaxStepSeconds = int64(3600)
 	trafficMaxSafeInteger      = int64(9007199254740991)
+	zeroTrafficSourceEpoch     = "00000000000000000000000000000000"
 )
 
 // TrafficObservationRecord is the normalized revision-7 observation attached to
@@ -282,7 +283,7 @@ func (t *Tx) insertTrafficObservationTx(ctx context.Context, rec SnapshotRecord,
 			inbound.ActiveConnections); err != nil {
 			return fmt.Errorf("store: insert traffic observation: %w", err)
 		}
-		if inbound.ObservedAt <= 0 || !trafficInboundHasMeasuredValues(inbound) {
+		if obs.SourceEpoch == zeroTrafficSourceEpoch || inbound.ObservedAt <= 0 || !trafficInboundHasMeasuredValues(inbound) {
 			continue
 		}
 		const bucketSeconds int64 = 900
@@ -296,18 +297,19 @@ func (t *Tx) insertTrafficObservationTx(ctx context.Context, rec SnapshotRecord,
 			 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			 ON CONFLICT(node_id,inbound_tag,source_epoch,bucket_start) DO UPDATE SET
 				event_id=excluded.event_id,
-				observed_at=CASE WHEN excluded.observed_at >= traffic_observation_buckets.observed_at THEN excluded.observed_at ELSE traffic_observation_buckets.observed_at END,
-				collected_at=CASE WHEN excluded.observed_at >= traffic_observation_buckets.observed_at THEN excluded.collected_at ELSE traffic_observation_buckets.collected_at END,
-				received_at=CASE WHEN excluded.observed_at >= traffic_observation_buckets.observed_at THEN excluded.received_at ELSE traffic_observation_buckets.received_at END,
-				sequence=CASE WHEN excluded.observed_at >= traffic_observation_buckets.observed_at THEN excluded.sequence ELSE traffic_observation_buckets.sequence END,
-				availability=CASE WHEN excluded.observed_at >= traffic_observation_buckets.observed_at THEN excluded.availability ELSE traffic_observation_buckets.availability END,
-				freshness=CASE WHEN excluded.observed_at >= traffic_observation_buckets.observed_at THEN excluded.freshness ELSE traffic_observation_buckets.freshness END,
-				quality=CASE WHEN excluded.observed_at >= traffic_observation_buckets.observed_at THEN excluded.quality ELSE traffic_observation_buckets.quality END,
+				kind=CASE WHEN (excluded.observed_at > traffic_observation_buckets.observed_at OR (excluded.observed_at = traffic_observation_buckets.observed_at AND excluded.sequence >= traffic_observation_buckets.sequence)) THEN excluded.kind ELSE traffic_observation_buckets.kind END,
+				observed_at=CASE WHEN (excluded.observed_at > traffic_observation_buckets.observed_at OR (excluded.observed_at = traffic_observation_buckets.observed_at AND excluded.sequence >= traffic_observation_buckets.sequence)) THEN excluded.observed_at ELSE traffic_observation_buckets.observed_at END,
+				collected_at=CASE WHEN (excluded.observed_at > traffic_observation_buckets.observed_at OR (excluded.observed_at = traffic_observation_buckets.observed_at AND excluded.sequence >= traffic_observation_buckets.sequence)) THEN excluded.collected_at ELSE traffic_observation_buckets.collected_at END,
+				received_at=CASE WHEN (excluded.observed_at > traffic_observation_buckets.observed_at OR (excluded.observed_at = traffic_observation_buckets.observed_at AND excluded.sequence >= traffic_observation_buckets.sequence)) THEN excluded.received_at ELSE traffic_observation_buckets.received_at END,
+				sequence=CASE WHEN (excluded.observed_at > traffic_observation_buckets.observed_at OR (excluded.observed_at = traffic_observation_buckets.observed_at AND excluded.sequence >= traffic_observation_buckets.sequence)) THEN excluded.sequence ELSE traffic_observation_buckets.sequence END,
+				availability=CASE WHEN (excluded.observed_at > traffic_observation_buckets.observed_at OR (excluded.observed_at = traffic_observation_buckets.observed_at AND excluded.sequence >= traffic_observation_buckets.sequence)) THEN excluded.availability ELSE traffic_observation_buckets.availability END,
+				freshness=CASE WHEN (excluded.observed_at > traffic_observation_buckets.observed_at OR (excluded.observed_at = traffic_observation_buckets.observed_at AND excluded.sequence >= traffic_observation_buckets.sequence)) THEN excluded.freshness ELSE traffic_observation_buckets.freshness END,
+				quality=CASE WHEN (excluded.observed_at > traffic_observation_buckets.observed_at OR (excluded.observed_at = traffic_observation_buckets.observed_at AND excluded.sequence >= traffic_observation_buckets.sequence)) THEN excluded.quality ELSE traffic_observation_buckets.quality END,
 				uplink_observed_lower_bound_bytes=CASE WHEN traffic_observation_buckets.uplink_observed_lower_bound_bytes IS NULL AND excluded.uplink_observed_lower_bound_bytes IS NULL THEN NULL ELSE MAX(COALESCE(traffic_observation_buckets.uplink_observed_lower_bound_bytes,0),COALESCE(excluded.uplink_observed_lower_bound_bytes,0)) END,
 				downlink_observed_lower_bound_bytes=CASE WHEN traffic_observation_buckets.downlink_observed_lower_bound_bytes IS NULL AND excluded.downlink_observed_lower_bound_bytes IS NULL THEN NULL ELSE MAX(COALESCE(traffic_observation_buckets.downlink_observed_lower_bound_bytes,0),COALESCE(excluded.downlink_observed_lower_bound_bytes,0)) END,
-				uplink_observed_rate_bps=CASE WHEN excluded.observed_at >= traffic_observation_buckets.observed_at THEN excluded.uplink_observed_rate_bps ELSE traffic_observation_buckets.uplink_observed_rate_bps END,
-				downlink_observed_rate_bps=CASE WHEN excluded.observed_at >= traffic_observation_buckets.observed_at THEN excluded.downlink_observed_rate_bps ELSE traffic_observation_buckets.downlink_observed_rate_bps END,
-				active_connections=CASE WHEN excluded.observed_at >= traffic_observation_buckets.observed_at THEN excluded.active_connections ELSE traffic_observation_buckets.active_connections END,
+				uplink_observed_rate_bps=CASE WHEN (excluded.observed_at > traffic_observation_buckets.observed_at OR (excluded.observed_at = traffic_observation_buckets.observed_at AND excluded.sequence >= traffic_observation_buckets.sequence)) THEN excluded.uplink_observed_rate_bps ELSE traffic_observation_buckets.uplink_observed_rate_bps END,
+				downlink_observed_rate_bps=CASE WHEN (excluded.observed_at > traffic_observation_buckets.observed_at OR (excluded.observed_at = traffic_observation_buckets.observed_at AND excluded.sequence >= traffic_observation_buckets.sequence)) THEN excluded.downlink_observed_rate_bps ELSE traffic_observation_buckets.downlink_observed_rate_bps END,
+				active_connections=CASE WHEN (excluded.observed_at > traffic_observation_buckets.observed_at OR (excluded.observed_at = traffic_observation_buckets.observed_at AND excluded.sequence >= traffic_observation_buckets.sequence)) THEN excluded.active_connections ELSE traffic_observation_buckets.active_connections END,
 				bytes_estimate=MAX(traffic_observation_buckets.bytes_estimate,excluded.bytes_estimate)`,
 			rec.NodeID, rec.EventID, inbound.InboundTag, inbound.Kind, obs.SourceEpoch, bucketStart,
 			obs.Sequence, inbound.ObservedAt, obs.CollectedAt, obs.ReceivedAt,
@@ -341,7 +343,10 @@ func trafficInboundHasMeasuredValues(inbound TrafficInboundRecord) bool {
 }
 
 func trafficBucketBytesEstimate(inbound TrafficInboundRecord) int64 {
-	estimate := int64(192 + len(inbound.InboundTag) + len(inbound.Kind))
+	// Calibrated to actual SQLite dbstat measurement of traffic_observation_buckets
+	// table pages PLUS all three indexes (~421-439 B/row measured), so Policy-B
+	// overlap quota accounting cannot undercount bucket storage by omitting indexes.
+	estimate := int64(416 + len(inbound.InboundTag) + len(inbound.Kind))
 	if inbound.UplinkObservedLowerBoundBytes != nil {
 		estimate += 8
 	}

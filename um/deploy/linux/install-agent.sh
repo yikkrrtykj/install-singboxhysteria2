@@ -207,11 +207,13 @@ UM_AGENT_STATE_DIR=$STATE_DIR
 UM_AGENT_NODE_CLASS=linux_vps
 UM_AGENT_CENTER_URL=$CENTER_URL
 # Optional revision-7 read-only monitor-v2 traffic export (default disabled).
-# Operator-local fixed absolute path; the umagent user must have OS read access
-# (for example via the monitor's dedicated sboxmon-export group).
+# Operator-local fixed absolute path; ALL FOUR variables below are REQUIRED
+# together (fail-closed: missing, zero/root, negative, malformed or non-0640
+# values disable monitor export collection without affecting system/services;
+# there is no no-check bypass). Verify with audit-monitor-export.sh.
 # UM_AGENT_MONITOR_EXPORT_FILE=/run/singbox-monitor-export/traffic.json
-# UM_AGENT_MONITOR_EXPORT_OWNER_UID=<monitor uid>
-# UM_AGENT_MONITOR_EXPORT_GROUP_GID=<sboxmon-export gid>
+# UM_AGENT_MONITOR_EXPORT_OWNER_UID=<non-root monitor uid>
+# UM_AGENT_MONITOR_EXPORT_GROUP_GID=<dedicated sboxmon-export gid>
 # UM_AGENT_MONITOR_EXPORT_MODE=0640
 "
 if [ "$APPLY" -eq 1 ]; then

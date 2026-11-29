@@ -44,23 +44,25 @@ ExecStart=/usr/local/libexec/um-agent run
 #
 # Optional revision-7 read-only traffic export (DISABLED by default):
 #   UM_AGENT_MONITOR_EXPORT_FILE=/run/singbox-monitor-export/traffic.json
-#   UM_AGENT_MONITOR_EXPORT_OWNER_UID=<monitor uid>
-#   UM_AGENT_MONITOR_EXPORT_GROUP_GID=<sboxmon-export gid>
+#   UM_AGENT_MONITOR_EXPORT_OWNER_UID=<non-root monitor uid>
+#   UM_AGENT_MONITOR_EXPORT_GROUP_GID=<dedicated sboxmon-export gid>
 #   UM_AGENT_MONITOR_EXPORT_MODE=0640
-# The owner/group/mode variables are the frozen rev-7 POSIX permission check.
-# When the export is enabled the operator MUST set all four; leaving the
-# owner/group/mode values unset keeps the backward-compatible no-check mode used
-# by non-standard deployments and is recorded as a documented integration
-# follow-up, not a waiver of the monitor-side permission model.
-# The value is an operator-local FIXED ABSOLUTE PATH only; it is never accepted
+# All four variables are REQUIRED together when enabling the export (fail-closed
+# rev-7 §4.1 local source authorization; there is NO no-check bypass mode).
+# Missing, zero/root, negative, overflow, malformed or non-0640 values cause
+# the agent to skip monitor export collection and emit an honest unavailable
+# sentinel without disrupting system/services collection. The Linux reader opens
+# descriptor-relatively (openat O_DIRECTORY|O_NOFOLLOW per component, O_NONBLOCK
+# on the final file so a FIFO never blocks) and verifies fstat on the actual
+# opened parent directory (2750, owner, group, no POSIX ACL) and file (regular,
+# 0640, owner, group, no POSIX ACL, <=64 KiB) plus single-member export group.
+# The path is an operator-local FIXED ABSOLUTE PATH only; it is never accepted
 # from center config, a URL or a command. The non-root umagent service user must
-# be able to READ that one file; the monitor-v2 deployment notes create a
-# dedicated sboxmon-export group for exactly that read grant (an OS group read is
-# sufficient; no extra capability, credential or socket is needed). The agent
-# rejects symlinks/non-regular files/oversized files and never writes the file.
-# When unset, nothing is read even if the center enables collect.monitor_export:
-# the snapshot then carries an honest unavailable traffic observation. This is
-# NOT a sing-box service.api credential path; service.api stays disabled.
+# be the sole member of the dedicated sboxmon-export group for read-only access
+# (no extra capability, credential or socket is needed). When unset, nothing is
+# read even if the center enables collect.monitor_export: the snapshot then
+# carries an honest unavailable traffic observation. This is NOT a sing-box
+# service.api credential path; service.api stays disabled.
 #
 # OD-LT-14 agent-version gate (operator note): the center only sends the optional
 # collect.monitor_export switch to an agent that has reported agent.version >=

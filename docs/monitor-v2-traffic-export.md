@@ -152,6 +152,14 @@ install -d -m 2750 -o sboxweb -g sboxmon-export /run/singbox-monitor-export
 
 ## 5. Consumer contract for the local Go agent
 
+- The agent MUST fail closed unless all four operator-local parameters are set
+  and valid (`UM_AGENT_MONITOR_EXPORT_FILE`, non-root
+  `UM_AGENT_MONITOR_EXPORT_OWNER_UID > 0`, dedicated
+  `UM_AGENT_MONITOR_EXPORT_GROUP_GID > 0`, `UM_AGENT_MONITOR_EXPORT_MODE=0640`)
+  and verifies the actual opened directory (`2750`, owner, group, no POSIX ACL)
+  and regular file (`0640`, owner, group, no POSIX ACL, `<= 64 KiB`, non-FIFO)
+  via descriptor-relative `openat` + `fstat` plus single-member group audit
+  (`um/deploy/linux/audit-monitor-export.sh`).
 - Accept exactly `schema == "singbox-monitor-traffic-export"` and
   `schema_version == 1`; reject the file (freshness `unavailable`) otherwise.
 - Validate all 14 top-level members and all 9 inbound members as required

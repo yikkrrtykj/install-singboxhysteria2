@@ -15,6 +15,12 @@ package center
 // seven-key forms.
 const MinMonitorExportAgentVersion = "1.1.0"
 
+// MonitorExportSourceAuditVersion is the versioned source-authorization audit
+// identifier required by rev-7 §11 and docs/um/um-lt-source-authorization-audit.md
+// before the center rollout gate may emit collect.monitor_export or accept
+// rev-7 traffic observations. Empty or mismatched values fail closed.
+const MonitorExportSourceAuditVersion = "UM-LT-SOURCE-AUDIT-v1"
+
 // agentVersionAtLeast reports whether the reported contract agent.version is at
 // least the minimum revision, using semver ordering of the numeric core and
 // treating a prerelease of the exact minimum release as older (semver §11). An

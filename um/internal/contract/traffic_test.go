@@ -176,3 +176,20 @@ func TestValidateTrafficObservationFreshnessUsesEffectiveCadence(t *testing.T) {
 		t.Fatalf("cadence 300 (600 s bound) rejected age 300: %v", err)
 	}
 }
+
+func TestValidateTrafficObservationRejectsLexicalFloatIntegers(t *testing.T) {
+	// Rev-7 §6.1: JSON Schema classifies 1048576.0 as an integer, so the
+	// implementation MUST reject lexical floats on integer byte/sequence/time fields.
+	collectedAt := int64(1_700_000_000)
+	raw, err := json.Marshal(baseTrafficObservation(collectedAt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lexicalFloat := strings.Replace(string(raw), `"uplink_observed_lower_bound_bytes":1000`, `"uplink_observed_lower_bound_bytes":1000.0`, 1)
+	if lexicalFloat == string(raw) {
+		t.Fatal("failed to inject lexical float token")
+	}
+	if _, err := ValidateTrafficObservation(collectedAt, []byte(lexicalFloat)); err == nil {
+		t.Fatal("lexical float byte counter 1000.0 was accepted")
+	}
+}

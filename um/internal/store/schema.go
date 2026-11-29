@@ -850,9 +850,14 @@ var migrations = []migration{
 			WHERE NOT EXISTS (
 				SELECT 1 FROM traffic_observations o2
 				JOIN traffic_observation_reports r2 ON r2.report_row_id = o2.report_row_id
-				WHERE o2.node_id=b.node_id AND o2.inbound_tag=b.inbound_tag
+				WHERE o2.node_id=b.node_id AND o2.event_id=b.event_id
+				  AND o2.inbound_tag=b.inbound_tag AND o2.kind=b.kind
 				  AND r2.source_epoch=b.source_epoch
-				  AND (o2.observed_at/900)*900 = b.bucket_start)`,
+				  AND (o2.observed_at/900)*900 = b.bucket_start
+				  AND (o2.uplink_observed_lower_bound_bytes IS NOT NULL
+				       OR o2.downlink_observed_lower_bound_bytes IS NOT NULL
+				       OR o2.uplink_observed_rate_bps IS NOT NULL
+				       OR o2.downlink_observed_rate_bps IS NOT NULL))`,
 	}},
 }
 

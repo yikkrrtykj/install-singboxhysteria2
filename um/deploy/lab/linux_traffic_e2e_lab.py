@@ -636,6 +636,21 @@ class Lab:
                      self.agent_dir, self.monitor_data_dir,
                      self.monitor_export_dir, self.evidence_dir):
             lab.ensure_dir(path)
+        if os.name == "posix":
+            # Enforce the rev-7 §4.1 2750 setgid directory mode on the lab export
+            # directory; prefer the current user's personal group when present in
+            # supplementary groups so the single-member export group audit passes
+            # cleanly on CI runners whose primary group may be shared (e.g. docker).
+            try:
+                import grp
+                import pwd
+                user_name = pwd.getpwuid(os.getuid()).pw_name
+                personal_gid = grp.getgrnam(user_name).gr_gid
+                if personal_gid in set(os.getgroups()) | {os.getgid()}:
+                    os.chown(self.monitor_export_dir, -1, personal_gid)
+            except (ImportError, KeyError, OSError):
+                pass
+            os.chmod(self.monitor_export_dir, 0o2750)
         self.ports = None
         self.creds = None
         self.singbox_bin = None
@@ -985,6 +1000,7 @@ class Lab:
             "-access-jwks", "https://um-lt-lab.invalid/jwks",
             "-web-origin", "https://um-lt-lab.invalid",
             "-web-static", self.web_static_dir,
+            "-monitor-export-source-audit", "UM-LT-SOURCE-AUDIT-v1",
         ]
         self.center_proc = self._start_process("um-center", command)
         for name, port in (("ingest", self.ports.center_ingest),
@@ -1073,15 +1089,17 @@ class Lab:
 
     # -- agent / monitor / export helpers -----------------------------------
     def agent_flags(self) -> list:
+        export_stat = os.stat(self.monitor_export_dir)
         return ["--state-dir", self.agent_state_dir,
                 "--center", self.agent_center_url,
                 "--node-class", "linux_vps",
                 lab.AGENT_MONITOR_EXPORT_FLAG, self.export_path,
-                # The real agent enforces the frozen owner/group/mode checks.
-                # The lab's monitor and agent run as the same non-root runner
-                # user; the export writer creates the file 0640.
-                "--monitor-export-owner-uid", str(os.getuid()),
-                "--monitor-export-group-gid", str(os.getgid()),
+                # The real agent enforces the frozen fail-closed owner/group/mode
+                # checks on the opened directory (2750) and file (0640).
+                # Full multi-user non-root OS separation (sboxweb vs umagent) is
+                # proved by linux-source-auth-systemd-lab.sh.
+                "--monitor-export-owner-uid", str(export_stat.st_uid),
+                "--monitor-export-group-gid", str(export_stat.st_gid),
                 "--monitor-export-mode", "0640"]
 
     def run_agent_once(self, stage_note: str,
@@ -1726,16 +1744,15 @@ class Lab:
                    "normalized center rows store no raw export document, "
                    "secret sentinel or raw network literal",
                    evidence={"findings": db_leaks[:20]})
-        # Admin query surface: node-show must expose the rev-7 observation.
+        # Admin query surface: node-show must expose the bounded rev-5 base
+        # projection (both raw traffic_observation and dangling contract_revision
+        # stripped; normalized rev-7 tables are the sole observation store).
         node_view = self.admin(["node", "show", self.event_id, self.node_id])
         snapshot = lab.extract_latest_snapshot(node_view)
         self.check(snapshot is not None,
                    "admin node-show returns the node's latest snapshot")
-        revision = (snapshot or {}).get("contract_revision")
-        self.check_eq(revision, 7,
-                      "admin query surface returns the rev-7 snapshot header")
-        # The raw traffic_observation must not be retained in the 30-day snapshot
-        # payload; the bounded normalized tables are its only representation.
+        self.check("contract_revision" not in (snapshot or {}),
+                   "admin base projection omits dangling contract_revision")
         self.check("traffic_observation" not in (snapshot or {}),
                    "admin query surface returns the bounded base projection, "
                    "not a retained raw traffic_observation")

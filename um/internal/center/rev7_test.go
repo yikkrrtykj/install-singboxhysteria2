@@ -2,166 +2,51 @@ package center_test
 
 import (
 	"database/sql"
-	"encoding/json"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/center"
-	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/schema"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/store"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/wire"
 )
 
-// rev7ContractDir materializes a candidate revision-7 contract directory for
-// local tests only. The normative rev-7 schema files are authored in the frozen
-// contract change under docs/um/contracts/v1; until that lands this helper
-// derives the rev-7 snapshot/agent-config schemas from the frozen rev-5 files so
-// the center schema-selection path can be exercised without editing production
-// contract files. These files are written to a temp dir and are not committed.
-func rev7ContractDir(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	entries, err := os.ReadDir(contractsDir)
-	if err != nil {
-		t.Fatalf("read frozen contracts: %v", err)
-	}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".schema.json") {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(contractsDir, entry.Name()))
-		if err != nil {
-			t.Fatalf("read %s: %v", entry.Name(), err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, entry.Name()), raw, 0o600); err != nil {
-			t.Fatalf("copy %s: %v", entry.Name(), err)
-		}
-	}
-	// Derive report-snapshot.rev7.schema.json from the frozen rev-5 schema.
-	snapshot := readSchemaDoc(t, filepath.Join(contractsDir, "report-snapshot.schema.json"))
-	snapshot["$id"] = "https://um.invalid/contracts/v1/report-snapshot.rev7.schema.json"
-	props := snapshot["properties"].(map[string]any)
-	props["contract_revision"] = map[string]any{"const": 7}
-	props["traffic_observation"] = rev7TrafficObservationSchema()
-	snapshot["required"] = append(snapshot["required"].([]any), "contract_revision", "traffic_observation")
-	writeSchemaDoc(t, filepath.Join(dir, "report-snapshot.rev7.schema.json"), snapshot)
-	// Derive agent-config.rev7.schema.json with the OPTIONAL monitor_export switch.
-	agentConfig := readSchemaDoc(t, filepath.Join(contractsDir, "agent-config.schema.json"))
-	agentConfig["$id"] = "https://um.invalid/contracts/v1/agent-config.rev7.schema.json"
-	collect := agentConfig["properties"].(map[string]any)["collect"].(map[string]any)
-	collect["properties"].(map[string]any)["monitor_export"] = map[string]any{"type": "boolean"}
-	writeSchemaDoc(t, filepath.Join(dir, "agent-config.rev7.schema.json"), agentConfig)
-	return dir
-}
-
-func readSchemaDoc(t *testing.T, path string) map[string]any {
-	t.Helper()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatalf("parse %s: %v", path, err)
-	}
-	return doc
-}
-
-func writeSchemaDoc(t *testing.T, path string, doc map[string]any) {
-	t.Helper()
-	raw, err := json.Marshal(doc)
-	if err != nil {
-		t.Fatalf("marshal %s: %v", path, err)
-	}
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
-}
-
-func rev7TrafficObservationSchema() map[string]any {
-	return map[string]any{
-		"type": "object", "additionalProperties": false,
-		"required": []any{"source", "source_epoch", "sequence", "observed_at", "age_seconds",
-			"freshness", "availability", "counter_scope", "exactness", "active_connections",
-			"rate_window_seconds", "inbounds"},
-		"properties": map[string]any{
-			"source":        map[string]any{"const": "monitor_readonly_export"},
-			"source_epoch":  map[string]any{"type": "string", "pattern": "^[0-9a-f]{32}$"},
-			"sequence":      map[string]any{"type": "integer", "minimum": 0, "maximum": 9007199254740991},
-			"observed_at":   map[string]any{"type": "integer", "minimum": 0, "maximum": 1000000000000},
-			"age_seconds":   map[string]any{"type": "integer", "minimum": 0, "maximum": 86400},
-			"freshness":     map[string]any{"enum": []any{"fresh", "stale", "unavailable"}},
-			"availability":  map[string]any{"enum": []any{"ok", "partial", "unavailable"}},
-			"counter_scope": map[string]any{"const": "observation_epoch"},
-			"exactness":     map[string]any{"const": "lower_bound"},
-			"active_connections": map[string]any{"oneOf": []any{
-				map[string]any{"type": "integer", "minimum": 0, "maximum": 1000000},
-				map[string]any{"type": "null"},
-			}},
-			"rate_window_seconds": map[string]any{"oneOf": []any{
-				map[string]any{"type": "number", "exclusiveMinimum": 0, "maximum": 3600},
-				map[string]any{"type": "null"},
-			}},
-			"inbounds": map[string]any{
-				"type": "array", "minItems": 0, "maxItems": 16,
-				"items": map[string]any{
-					"type": "object", "additionalProperties": false,
-					"required": []any{"inbound_tag", "kind", "observed_at", "availability", "quality",
-						"uplink_observed_lower_bound_bytes", "downlink_observed_lower_bound_bytes",
-						"uplink_observed_rate_bps", "downlink_observed_rate_bps", "active_connections"},
-					"properties": map[string]any{
-						"inbound_tag": map[string]any{"type": "string", "maxLength": 64,
-							"pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"},
-						"kind":         map[string]any{"enum": []any{"reality", "hysteria2", "other"}},
-						"observed_at":  map[string]any{"type": "integer", "minimum": 0, "maximum": 1000000000000},
-						"availability": map[string]any{"enum": []any{"ok", "partial", "unavailable"}},
-						"quality":      map[string]any{"enum": []any{"lower_bound", "partial", "unavailable"}},
-						"uplink_observed_lower_bound_bytes": map[string]any{"oneOf": []any{
-							map[string]any{"type": "integer", "minimum": 0, "maximum": 9007199254740991},
-							map[string]any{"type": "null"},
-						}},
-						"downlink_observed_lower_bound_bytes": map[string]any{"oneOf": []any{
-							map[string]any{"type": "integer", "minimum": 0, "maximum": 9007199254740991},
-							map[string]any{"type": "null"},
-						}},
-						"uplink_observed_rate_bps": map[string]any{"oneOf": []any{
-							map[string]any{"type": "number", "minimum": 0, "maximum": 1000000000000},
-							map[string]any{"type": "null"},
-						}},
-						"downlink_observed_rate_bps": map[string]any{"oneOf": []any{
-							map[string]any{"type": "number", "minimum": 0, "maximum": 1000000000000},
-							map[string]any{"type": "null"},
-						}},
-						"active_connections": map[string]any{"type": "integer", "minimum": 0, "maximum": 1000000},
-					},
-				},
-			},
-		},
-	}
-}
-
 func startRev7TestCenter(t *testing.T) (*testCenter, string) {
 	t.Helper()
-	dir := rev7ContractDir(t)
+	return startRev7TestCenterWithAudit(t, center.MonitorExportSourceAuditVersion)
+}
+
+// startRev7TestCenterWithAudit boots a real center loading the actual frozen
+// docs/um/contracts/v1 + docs/um/contracts/v1/rev7 overlay via
+// center.Config.LoadContracts() (no synthetic candidate schemas).
+func startRev7TestCenterWithAudit(t *testing.T, auditVersion string) (*testCenter, string) {
+	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "private", "center.db")
 	st, err := store.Open(dbPath)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
-	schemas, err := schema.Load(dir)
+	cfg := center.Config{IngestAddr: "127.0.0.1:0", AdminAddr: "127.0.0.1:0",
+		DBPath: dbPath, ContractDir: contractsDir, RateLimitPerSecond: -1}
+	schemas, err := cfg.LoadContracts()
 	if err != nil {
-		t.Fatalf("load rev7 schemas: %v", err)
+		t.Fatalf("load frozen rev7 overlay contracts: %v", err)
 	}
-	svc, err := center.NewService(center.ServiceConfig{Store: st, Schemas: schemas})
+	for _, want := range []string{"report-snapshot.rev7.schema.json", "agent-config.rev7.schema.json", "traffic-export.schema.json"} {
+		if !schemas.Has(want) {
+			t.Fatalf("frozen rev-7 schema %q not loaded by LoadContracts()", want)
+		}
+	}
+	svc, err := center.NewService(center.ServiceConfig{
+		Store:                           st,
+		Schemas:                         schemas,
+		MonitorExportSourceAuditVersion: auditVersion,
+	})
 	if err != nil {
 		t.Fatalf("new service: %v", err)
 	}
-	cfg := center.Config{IngestAddr: "127.0.0.1:0", AdminAddr: "127.0.0.1:0",
-		DBPath: dbPath, ContractDir: dir, RateLimitPerSecond: -1}
 	srv, err := center.NewServer(cfg, svc)
 	if err != nil {
 		t.Fatalf("new server: %v", err)
@@ -171,7 +56,7 @@ func startRev7TestCenter(t *testing.T) (*testCenter, string) {
 	}
 	tc := &testCenter{store: st, server: srv, url: "http://" + srv.IngestAddr(), dbPath: dbPath}
 	t.Cleanup(func() { _ = srv.Close(); _ = st.Close() })
-	return tc, dir
+	return tc, contractsDir
 }
 
 func rev7Sources(monitorExport bool) map[string]bool {
@@ -475,6 +360,9 @@ func TestRev7SnapshotAcceptedStoredAndDeduped(t *testing.T) {
 	if strings.Contains(storedPayload, "traffic_observation") {
 		t.Fatalf("retained snapshot payload still contains the full traffic_observation: %.200s", storedPayload)
 	}
+	if strings.Contains(storedPayload, "contract_revision") {
+		t.Fatalf("retained snapshot base projection still carries dangling contract_revision: %.200s", storedPayload)
+	}
 	if !strings.Contains(storedPayload, `"type":"snapshot"`) || !strings.Contains(storedPayload, `"agent"`) {
 		t.Fatalf("base projection lost required snapshot fields: %.300s", storedPayload)
 	}
@@ -614,5 +502,36 @@ func TestRev5SnapshotStillAcceptedWithRev7SchemasLoaded(t *testing.T) {
 	status, resp, _ := reportAttempt(t, tc, linux, doc)
 	if status != http.StatusOK || resp["result"] != "accepted" {
 		t.Fatalf("rev5 snapshot under rev7 schema set status=%d resp=%v", status, resp)
+	}
+}
+
+func TestRev7SourceAuditRolloutVersionGate(t *testing.T) {
+	for _, tcCase := range []struct {
+		name  string
+		audit string
+	}{
+		{"missing audit version", ""},
+		{"mismatched audit version", "UM-LT-SOURCE-AUDIT-v0"},
+	} {
+		t.Run(tcCase.name, func(t *testing.T) {
+			tc, _ := startRev7TestCenterWithAudit(t, tcCase.audit)
+			linux := enrollAgent(t, tc, store.NodeClassLinuxVPS, "linux")
+			enableRev7Config(t, tc, linux, true)
+			base := b2BaseCollected(t)
+			bootstrapAgentVersion(t, tc, linux, base, "1.1.0")
+			// Config pull must omit monitor_export completely (six-key rev-5 config).
+			status, resp := pullConfig(t, tc, linux)
+			if status != http.StatusOK {
+				t.Fatalf("config pull status=%d resp=%v", status, resp)
+			}
+			requireSixKeyCollect(t, resp)
+			// Direct rev-7 snapshot submission must fail closed when audit version is absent/mismatched.
+			rev7At := base + 10
+			doc := rev7SnapshotDoc(t, rev7At, freshTrafficObservationDoc(rev7At))
+			status, resp, _ = reportAttempt(t, tc, linux, doc)
+			if status != http.StatusBadRequest || resp["error"] != "invalid_request" {
+				t.Fatalf("rev7 ingest without matching audit version status=%d resp=%v, want 400 invalid_request", status, resp)
+			}
+		})
 	}
 }

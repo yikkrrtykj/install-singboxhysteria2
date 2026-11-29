@@ -23,10 +23,8 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sync"
 
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/agent"
@@ -39,6 +37,13 @@ const (
 	monitorExportSchemaVersion = 1
 	monitorExportSource        = "monitor-v2"
 	monitorExportSourceToken   = "monitor_readonly_export"
+
+	// MonitorExportRequiredMode and MonitorExportRequiredDirMode freeze the
+	// audited rev-7 §4.1 POSIX permissions: non-root monitor owner, dedicated
+	// reader group, setgid 2750 directory and 0640 regular file, no world/group
+	// write and no extended POSIX ACLs.
+	MonitorExportRequiredMode    = uint32(0o640)
+	MonitorExportRequiredDirMode = uint32(0o2750)
 
 	maxMonitorExportBytes = int64(64 << 10)
 
@@ -85,6 +90,7 @@ var (
 // report only carries freshness=unavailable, never a path or reason string.
 var (
 	errMonitorExportPathInvalid = errors.New("linuxobs: monitor export path is not a fixed absolute path")
+	errMonitorExportAuthInvalid = errors.New("linuxobs: monitor export local source authorization config is missing or invalid")
 	errMonitorExportNotRegular  = errors.New("linuxobs: monitor export path is not a regular file")
 	errMonitorExportTooLarge    = errors.New("linuxobs: monitor export exceeds the bounded read size")
 	errMonitorExportEmpty       = errors.New("linuxobs: monitor export file is empty")
@@ -185,74 +191,58 @@ func ValidateMonitorExportPath(path string) error {
 	return nil
 }
 
-// readMonitorExportFile reads the configured export with a bounded read and
-// rejects symlinks, non-regular files and oversized contents. Every read is
-// checked, so a file replaced after startup is re-validated.
+// ValidateMonitorExportAuth enforces the rev-7 §4.1 fail-closed local source
+// authorization config: non-root monitor owner UID (>0, uint32), dedicated
+// export group GID (>0, uint32), and exact POSIX file mode 0640. There is NO
+// no-check or compatibility bypass mode.
+func ValidateMonitorExportAuth(expectedOwnerUID, expectedGroupGID int, expectedMode uint32) error {
+	if expectedOwnerUID <= 0 || int64(expectedOwnerUID) > math.MaxUint32 {
+		return errMonitorExportAuthInvalid
+	}
+	if expectedGroupGID <= 0 || int64(expectedGroupGID) > math.MaxUint32 {
+		return errMonitorExportAuthInvalid
+	}
+	if expectedMode != MonitorExportRequiredMode {
+		return errMonitorExportAuthInvalid
+	}
+	return nil
+}
+
+// readMonitorExportFile reads the configured export with fail-closed local
+// source authorization, descriptor-relative traversal (on Linux), fstat checks
+// on the opened descriptors, non-blocking FIFO protection, and a 64 KiB read
+// cap. Every read is re-validated so post-startup swaps are caught.
 func readMonitorExportFile(path string, expectedOwnerUID, expectedGroupGID int, expectedMode uint32) ([]byte, error) {
+	return readMonitorExportFileWithIdentity(path, expectedOwnerUID, expectedGroupGID, expectedMode, "", "")
+}
+
+func readMonitorExportFileWithIdentity(
+	path string,
+	expectedOwnerUID, expectedGroupGID int,
+	expectedMode uint32,
+	groupFile, passwdFile string,
+) ([]byte, error) {
+	if path == "" {
+		return nil, errMonitorExportPathInvalid
+	}
 	if err := ValidateMonitorExportPath(path); err != nil {
 		return nil, err
 	}
-	// Reject a symlinked parent or final component. The unix open path also uses
-	// O_NOFOLLOW for the final component, so a swap between Lstat and Open cannot
-	// follow a symlink there; checking every ancestor closes the parent-directory
-	// redirection variant before the bounded read.
-	clean := filepath.Clean(path)
-	for current := clean; ; current = filepath.Dir(current) {
-		component, statErr := os.Lstat(current)
-		if statErr != nil {
-			return nil, statErr
-		}
-		if component.Mode()&os.ModeSymlink != 0 {
-			return nil, errMonitorExportNotRegular
-		}
-		if parent := filepath.Dir(current); parent == current {
-			break
-		}
-	}
-	// Reject a symlink final component before opening. The unix open path also
-	// uses O_NOFOLLOW, so the check cannot be bypassed by a swap between Lstat
-	// and Open.
-	info, err := os.Lstat(path)
-	if err != nil {
+	if err := ValidateMonitorExportAuth(expectedOwnerUID, expectedGroupGID, expectedMode); err != nil {
 		return nil, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return nil, errMonitorExportNotRegular
-	}
-	file, err := openMonitorExportFile(path)
+	file, opened, err := openAndVerifyMonitorExportFile(
+		path,
+		uint32(expectedOwnerUID),
+		uint32(expectedGroupGID),
+		expectedMode,
+		groupFile,
+		passwdFile,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	opened, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !opened.Mode().IsRegular() {
-		return nil, errMonitorExportNotRegular
-	}
-	// POSIX permissions are meaningful only on Unix; Windows ACLs are checked by
-	// the OS group/ACL deployment, and Go reports synthetic modes there.
-	if runtime.GOOS != "windows" {
-		if opened.Mode().Perm()&0o007 != 0 {
-			return nil, errMonitorExportNotRegular
-		}
-		if expectedMode != 0 && uint32(opened.Mode().Perm()) != expectedMode {
-			return nil, errMonitorExportNotRegular
-		}
-		if expectedOwnerUID != 0 || expectedGroupGID != 0 {
-			uid, gid, ok := monitorExportPOSIXOwner(opened)
-			if !ok {
-				return nil, errMonitorExportNotRegular
-			}
-			if expectedOwnerUID != 0 && uid != uint32(expectedOwnerUID) {
-				return nil, errMonitorExportNotRegular
-			}
-			if expectedGroupGID != 0 && gid != uint32(expectedGroupGID) {
-				return nil, errMonitorExportNotRegular
-			}
-		}
-	}
 	if opened.Size() > maxMonitorExportBytes {
 		return nil, errMonitorExportTooLarge
 	}
@@ -475,7 +465,14 @@ func (c *Collector) trafficObservation(rc agent.ReportContext) *trafficObservati
 	if c.MonitorExportFile == "" {
 		return unavailable
 	}
-	raw, err := readMonitorExportFile(c.MonitorExportFile, c.MonitorExportOwnerUID, c.MonitorExportGroupGID, c.MonitorExportMode)
+	raw, err := readMonitorExportFileWithIdentity(
+		c.MonitorExportFile,
+		c.MonitorExportOwnerUID,
+		c.MonitorExportGroupGID,
+		c.MonitorExportMode,
+		c.monitorExportGroupFile,
+		c.monitorExportPasswdFile,
+	)
 	if err != nil {
 		return unavailable
 	}

@@ -295,13 +295,13 @@ class TrafficExportWriter:
 
 
 def _set_final_mode(fd, temporary):
-    """Best-effort 0640 on the temp file BEFORE the atomic rename."""
-    if hasattr(os, "fchmod"):
-        try:
+    """Enforce 0640 on the temp file BEFORE the atomic rename (fail-closed on POSIX)."""
+    if os.name == "posix":
+        if hasattr(os, "fchmod"):
             os.fchmod(fd, FINAL_FILE_MODE)
-            return
-        except OSError:
-            pass
+        else:
+            os.chmod(temporary, FINAL_FILE_MODE)
+        return
     try:
         os.chmod(temporary, FINAL_FILE_MODE)
     except OSError:

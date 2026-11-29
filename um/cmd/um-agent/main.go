@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -43,10 +44,13 @@ type commonFlags struct {
 	// enabled (the report then carries an honest unavailable observation).
 	monitorExportFile string
 	// The expected POSIX owner/group/mode of the export are local operator
-	// flags, never center-supplied; non-zero values are enforced by the reader.
-	monitorExportOwnerUID int
-	monitorExportGroupGID int
-	monitorExportModeText string
+	// flags, never center-supplied. When monitorExportFile is set, ALL THREE
+	// must be present and valid (non-root owner UID > 0, dedicated export group
+	// GID > 0, exact octal mode 0640); missing or malformed values fail closed
+	// so the export source is not collected (no no-check compatibility bypass).
+	monitorExportOwnerUIDText string
+	monitorExportGroupGIDText string
+	monitorExportModeText     string
 }
 
 func addCommon(fs *flag.FlagSet, c *commonFlags) {
@@ -55,12 +59,12 @@ func addCommon(fs *flag.FlagSet, c *commonFlags) {
 	fs.StringVar(&c.nodeClass, "node-class", envOr("UM_AGENT_NODE_CLASS", ""), "linux_vps or windows_terminal")
 	fs.StringVar(&c.monitorExportFile, "monitor-export-file", envOr("UM_AGENT_MONITOR_EXPORT_FILE", ""),
 		"optional fixed absolute path of the monitor-v2 read-only traffic export (linux_vps only; empty disables)")
-	fs.IntVar(&c.monitorExportOwnerUID, "monitor-export-owner-uid", envIntOr("UM_AGENT_MONITOR_EXPORT_OWNER_UID", 0),
-		"expected numeric owner uid of the export (0 disables the owner check)")
-	fs.IntVar(&c.monitorExportGroupGID, "monitor-export-group-gid", envIntOr("UM_AGENT_MONITOR_EXPORT_GROUP_GID", 0),
-		"expected numeric group gid of the export (0 disables the group check)")
+	fs.StringVar(&c.monitorExportOwnerUIDText, "monitor-export-owner-uid", envOr("UM_AGENT_MONITOR_EXPORT_OWNER_UID", ""),
+		"required non-root numeric owner uid of the export when monitor-export-file is set (fail-closed if missing/invalid)")
+	fs.StringVar(&c.monitorExportGroupGIDText, "monitor-export-group-gid", envOr("UM_AGENT_MONITOR_EXPORT_GROUP_GID", ""),
+		"required dedicated numeric export group gid when monitor-export-file is set (fail-closed if missing/invalid)")
 	fs.StringVar(&c.monitorExportModeText, "monitor-export-mode", envOr("UM_AGENT_MONITOR_EXPORT_MODE", ""),
-		"expected exact octal POSIX mode of the export (e.g. 0640; empty disables the mode check)")
+		"required exact octal POSIX mode of the export when monitor-export-file is set (must be 0640; fail-closed if missing/invalid)")
 }
 
 func (c commonFlags) validate() error {
@@ -73,33 +77,61 @@ func (c commonFlags) validate() error {
 	if c.nodeClass != "linux_vps" && c.nodeClass != "windows_terminal" {
 		return errors.New("--node-class must be linux_vps or windows_terminal")
 	}
-	if _, err := c.monitorExportMode(); err != nil {
-		return err
-	}
 	return nil
 }
 
-func (c commonFlags) monitorExportMode() (uint32, error) {
-	if strings.TrimSpace(c.monitorExportModeText) == "" {
-		return 0, nil
+// resolveMonitorExportAuth parses and validates the required local POSIX source
+// authorization config when monitor-export-file is set. It never falls back to
+// a skip-check zero value on empty, negative, zero (root), overflow, non-octal
+// or non-0640 input.
+func (c commonFlags) resolveMonitorExportAuth() (ownerUID, groupGID int, mode uint32, err error) {
+	uid, err := parsePositivePOSIXID(c.monitorExportOwnerUIDText)
+	if err != nil {
+		return 0, 0, 0, errors.New("invalid or missing monitor export owner uid")
 	}
-	value, err := strconv.ParseUint(c.monitorExportModeText, 0, 32)
-	if err != nil || value > 0o777 {
-		return 0, errors.New("--monitor-export-mode must be an octal POSIX mode in [0,0777]")
+	gid, err := parsePositivePOSIXID(c.monitorExportGroupGIDText)
+	if err != nil {
+		return 0, 0, 0, errors.New("invalid or missing monitor export group gid")
 	}
-	return uint32(value), nil
+	parsedMode, err := parseMonitorExportMode(c.monitorExportModeText)
+	if err != nil {
+		return 0, 0, 0, errors.New("invalid or missing monitor export mode (must be 0640)")
+	}
+	return int(uid), int(gid), parsedMode, nil
 }
 
-func envIntOr(name string, fallback int) int {
-	raw := strings.TrimSpace(os.Getenv(name))
-	if raw == "" {
-		return fallback
+func parsePositivePOSIXID(raw string) (uint32, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, errors.New("missing")
 	}
-	value, err := strconv.Atoi(raw)
-	if err != nil {
-		return fallback
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, errors.New("non-decimal")
+		}
 	}
-	return value
+	v, err := strconv.ParseUint(s, 10, 32)
+	if err != nil || v == 0 || v > math.MaxUint32 {
+		return 0, errors.New("out of range")
+	}
+	return uint32(v), nil
+}
+
+func parseMonitorExportMode(raw string) (uint32, error) {
+	s := strings.TrimSpace(raw)
+	if len(s) < 3 || len(s) > 4 {
+		return 0, errors.New("invalid length")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '7' {
+			return 0, errors.New("non-octal")
+		}
+	}
+	v, err := strconv.ParseUint(s, 8, 32)
+	if err != nil || v != 0o640 {
+		return 0, errors.New("mode must be 0640")
+	}
+	return uint32(v), nil
 }
 
 func newRuntime(c commonFlags, once bool) (*agent.Runtime, error) {

@@ -20,13 +20,19 @@ func platformCollector(c commonFlags) (agent.Collector, error) {
 		return nil, err
 	}
 	col.MonitorExportFile = c.monitorExportFile
-	mode, err := c.monitorExportMode()
-	if err != nil {
-		return nil, err
+	if c.monitorExportFile != "" {
+		ownerUID, groupGID, mode, authErr := c.resolveMonitorExportAuth()
+		if authErr != nil {
+			// Fail closed for monitor export collection without disrupting
+			// system/services or other authorized sources. Never log raw env
+			// values or paths.
+			fmt.Fprintln(os.Stderr, "um-agent: monitor export source authorization missing or invalid; monitor export disabled (fail-closed)")
+		} else {
+			col.MonitorExportOwnerUID = ownerUID
+			col.MonitorExportGroupGID = groupGID
+			col.MonitorExportMode = mode
+		}
 	}
-	col.MonitorExportOwnerUID = c.monitorExportOwnerUID
-	col.MonitorExportGroupGID = c.monitorExportGroupGID
-	col.MonitorExportMode = mode
 	// The systemd probe is read-only and non-root. If the system bus is
 	// unavailable, keep the honest unavailable default rather than failing the
 	// whole agent; services are source-gated by center config.

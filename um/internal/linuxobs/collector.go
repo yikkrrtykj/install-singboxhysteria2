@@ -174,12 +174,17 @@ type Collector struct {
 	// accepted from center config, a URL or a command.
 	MonitorExportFile string
 	// MonitorExportOwnerUID / MonitorExportGroupGID / MonitorExportMode are the
-	// operator-configured expected owner, group and exact POSIX mode of the
-	// export. Non-zero values are enforced on POSIX; a mismatch fails closed to
-	// unavailable. They are local operator flags, never center-supplied.
+	// required operator-configured expected non-root owner, dedicated export
+	// group and exact POSIX mode (0640) of the export. Missing, zero, negative,
+	// overflow or mismatched values fail closed to unavailable (no no-check
+	// bypass exists). They are local operator flags, never center-supplied.
 	MonitorExportOwnerUID int
 	MonitorExportGroupGID int
 	MonitorExportMode     uint32
+	// Package-internal test overrides for /etc/group and /etc/passwd when
+	// verifying export group membership without root privileges.
+	monitorExportGroupFile  string
+	monitorExportPasswdFile string
 	// monitorExport is the in-memory monotonic epoch/sequence guard for the
 	// optional export. It is never persisted and never a data source.
 	monitorExport monitorExportTracker

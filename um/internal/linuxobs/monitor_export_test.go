@@ -3,6 +3,7 @@ package linuxobs
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,7 +22,7 @@ func TestMonitorExportDisabledSnapshotIsByteIdentical(t *testing.T) {
 	}
 	// A configured local export path must not change the disabled rev-5 body:
 	// byte-identical means no contract_revision/traffic_observation members.
-	col.MonitorExportFile = writeMonitorExport(t, validMonitorExport(testCollectedAt, 7, "aa"))
+	setAuthorizedMonitorExport(t, col, validMonitorExport(testCollectedAt, 7, "aa"))
 	after, err := col.Snapshot(context.Background(), rc)
 	if err != nil {
 		t.Fatalf("snapshot: %v", err)
@@ -44,7 +45,7 @@ func TestMonitorExportDisabledSnapshotIsByteIdentical(t *testing.T) {
 
 func TestMonitorExportValidFreshObservation(t *testing.T) {
 	col, _, _, _ := newFakeCollector(t)
-	col.MonitorExportFile = writeMonitorExport(t, validMonitorExport(testCollectedAt-2, 7, "aa"))
+	setAuthorizedMonitorExport(t, col, validMonitorExport(testCollectedAt-2, 7, "aa"))
 	raw, err := col.Snapshot(context.Background(), reportContext([]string{sourceMonitorExport}, testExpectedTags()))
 	if err != nil {
 		t.Fatalf("snapshot: %v", err)
@@ -103,7 +104,7 @@ func TestMonitorExportStaleAndMonitorStale(t *testing.T) {
 	t.Run("old observed_at is stale", func(t *testing.T) {
 		col, _, _, _ := newFakeCollector(t)
 		export := validMonitorExport(testCollectedAt-200, 3, "bb")
-		col.MonitorExportFile = writeMonitorExport(t, export)
+		setAuthorizedMonitorExport(t, col, export)
 		raw, err := col.Snapshot(context.Background(), reportContext([]string{sourceMonitorExport}, testExpectedTags()))
 		if err != nil {
 			t.Fatalf("snapshot: %v", err)
@@ -126,7 +127,7 @@ func TestMonitorExportStaleAndMonitorStale(t *testing.T) {
 		export["monitor_stale"] = true
 		lastSuccess := testCollectedAt - 600
 		export["monitor_last_success_at"] = lastSuccess
-		col.MonitorExportFile = writeMonitorExport(t, export)
+		setAuthorizedMonitorExport(t, col, export)
 		raw, err := col.Snapshot(context.Background(), reportContext([]string{sourceMonitorExport}, testExpectedTags()))
 		if err != nil {
 			t.Fatalf("snapshot: %v", err)
@@ -184,15 +185,16 @@ func TestMonitorExportInvalidInputsDegradeToUnavailable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			col, _, _, _ := newFakeCollector(t)
 			if tc.raw != "" {
-				path := filepath.Join(t.TempDir(), "export.json")
-				if err := os.WriteFile(path, []byte(tc.raw), 0o600); err != nil {
+				dir := makeExportTestDir(t)
+				path := filepath.Join(dir, "export.json")
+				if err := os.WriteFile(path, []byte(tc.raw), 0o640); err != nil {
 					t.Fatalf("write export: %v", err)
 				}
-				col.MonitorExportFile = path
+				authorizeMonitorExportPath(t, col, path)
 			} else {
 				export := validMonitorExport(testCollectedAt, 5, "dd")
 				tc.mutate(t, export)
-				col.MonitorExportFile = writeMonitorExport(t, export)
+				setAuthorizedMonitorExport(t, col, export)
 			}
 			raw, err := col.Snapshot(context.Background(), reportContext([]string{sourceMonitorExport}, testExpectedTags()))
 			if err != nil {
@@ -247,12 +249,13 @@ func TestMonitorExportFileGuards(t *testing.T) {
 	})
 	t.Run("oversized", func(t *testing.T) {
 		col, _, _, _ := newFakeCollector(t)
-		path := filepath.Join(t.TempDir(), "export.json")
+		dir := makeExportTestDir(t)
+		path := filepath.Join(dir, "export.json")
 		content := strings.Repeat(" ", int(maxMonitorExportBytes)) + "{}"
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte(content), 0o640); err != nil {
 			t.Fatalf("write oversized export: %v", err)
 		}
-		col.MonitorExportFile = path
+		authorizeMonitorExportPath(t, col, path)
 		assertUnavailableObservation(t, col)
 	})
 	t.Run("symlink", func(t *testing.T) {
@@ -260,12 +263,13 @@ func TestMonitorExportFileGuards(t *testing.T) {
 			t.Skip("symlink creation requires privileges on this host")
 		}
 		col, _, _, _ := newFakeCollector(t)
-		dir := t.TempDir()
+		dir := makeExportTestDir(t)
 		target := writeMonitorExportAt(t, dir, "target.json", validMonitorExport(testCollectedAt, 6, "ee"))
 		link := filepath.Join(dir, "export.json")
 		if err := os.Symlink(target, link); err != nil {
 			t.Skipf("symlink unsupported: %v", err)
 		}
+		authorizeMonitorExportPath(t, col, target)
 		col.MonitorExportFile = link
 		assertUnavailableObservation(t, col)
 	})
@@ -277,12 +281,11 @@ func TestMonitorExportFileGuards(t *testing.T) {
 			t.Skip("root bypasses file modes")
 		}
 		col, _, _, _ := newFakeCollector(t)
-		path := writeMonitorExport(t, validMonitorExport(testCollectedAt, 8, "ff"))
+		path := setAuthorizedMonitorExport(t, col, validMonitorExport(testCollectedAt, 8, "ff"))
 		if err := os.Chmod(path, 0o000); err != nil {
 			t.Skipf("chmod unsupported: %v", err)
 		}
-		t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
-		col.MonitorExportFile = path
+		t.Cleanup(func() { _ = os.Chmod(path, 0o640) })
 		assertUnavailableObservation(t, col)
 	})
 }
@@ -290,7 +293,7 @@ func TestMonitorExportFileGuards(t *testing.T) {
 func TestMonitorExportSequenceAndEpochGuard(t *testing.T) {
 	t.Run("replay of the same sequence is not fresh", func(t *testing.T) {
 		col, _, _, _ := newFakeCollector(t)
-		col.MonitorExportFile = writeMonitorExport(t, validMonitorExport(testCollectedAt, 9, "ab"))
+		setAuthorizedMonitorExport(t, col, validMonitorExport(testCollectedAt, 9, "ab"))
 		first := snapshotTraffic(t, col)
 		if first.Freshness != "fresh" {
 			t.Fatalf("first export freshness = %s", first.Freshness)
@@ -305,22 +308,22 @@ func TestMonitorExportSequenceAndEpochGuard(t *testing.T) {
 	})
 	t.Run("sequence regression is unavailable", func(t *testing.T) {
 		col, _, _, _ := newFakeCollector(t)
-		col.MonitorExportFile = writeMonitorExport(t, validMonitorExport(testCollectedAt, 9, "ac"))
+		setAuthorizedMonitorExport(t, col, validMonitorExport(testCollectedAt, 9, "ac"))
 		if obs := snapshotTraffic(t, col); obs.Freshness != "fresh" {
 			t.Fatalf("first export freshness = %s", obs.Freshness)
 		}
-		col.MonitorExportFile = writeMonitorExport(t, validMonitorExport(testCollectedAt, 8, "ac"))
+		setAuthorizedMonitorExport(t, col, validMonitorExport(testCollectedAt, 8, "ac"))
 		if obs := snapshotTraffic(t, col); obs.Freshness != "unavailable" {
 			t.Fatalf("regressed export rendered as %s", obs.Freshness)
 		}
 	})
 	t.Run("source epoch change is accepted", func(t *testing.T) {
 		col, _, _, _ := newFakeCollector(t)
-		col.MonitorExportFile = writeMonitorExport(t, validMonitorExport(testCollectedAt-200, 9, "ad"))
+		setAuthorizedMonitorExport(t, col, validMonitorExport(testCollectedAt-200, 9, "ad"))
 		if obs := snapshotTraffic(t, col); obs.Freshness != "stale" {
 			t.Fatalf("first export freshness = %s", obs.Freshness)
 		}
-		col.MonitorExportFile = writeMonitorExport(t, validMonitorExport(testCollectedAt, 1, "ae"))
+		setAuthorizedMonitorExport(t, col, validMonitorExport(testCollectedAt, 1, "ae"))
 		obs := snapshotTraffic(t, col)
 		if obs.Freshness != "fresh" || obs.Availability != "ok" {
 			t.Fatalf("new epoch rendered as %s/%s", obs.Freshness, obs.Availability)
@@ -333,13 +336,13 @@ func TestMonitorExportSequenceAndEpochGuard(t *testing.T) {
 		col, _, _, _ := newFakeCollector(t)
 		bad := validMonitorExport(testCollectedAt, 5, "b1")
 		bad["inbounds"].([]map[string]any)[0]["quality"] = "bogus"
-		col.MonitorExportFile = writeMonitorExport(t, bad)
+		setAuthorizedMonitorExport(t, col, bad)
 		if obs := snapshotTraffic(t, col); obs.Freshness != "unavailable" {
 			t.Fatalf("malformed export rendered as %s", obs.Freshness)
 		}
 		// The corrected file keeps the same sequence: the rejected publication
 		// must not have advanced the in-memory guard.
-		col.MonitorExportFile = writeMonitorExport(t, validMonitorExport(testCollectedAt, 5, "b1"))
+		setAuthorizedMonitorExport(t, col, validMonitorExport(testCollectedAt, 5, "b1"))
 		obs := snapshotTraffic(t, col)
 		if obs.Freshness != "fresh" || obs.Availability != "ok" {
 			t.Fatalf("corrected export rendered as %s/%s", obs.Freshness, obs.Availability)
@@ -347,11 +350,11 @@ func TestMonitorExportSequenceAndEpochGuard(t *testing.T) {
 	})
 	t.Run("epoch change with backwards observed_at is rejected", func(t *testing.T) {
 		col, _, _, _ := newFakeCollector(t)
-		col.MonitorExportFile = writeMonitorExport(t, validMonitorExport(testCollectedAt, 9, "af"))
+		setAuthorizedMonitorExport(t, col, validMonitorExport(testCollectedAt, 9, "af"))
 		if obs := snapshotTraffic(t, col); obs.Freshness != "fresh" {
 			t.Fatalf("first export freshness = %s", obs.Freshness)
 		}
-		col.MonitorExportFile = writeMonitorExport(t, validMonitorExport(testCollectedAt-30, 1, "b0"))
+		setAuthorizedMonitorExport(t, col, validMonitorExport(testCollectedAt-30, 1, "b0"))
 		if obs := snapshotTraffic(t, col); obs.Freshness != "unavailable" {
 			t.Fatalf("backwards epoch change rendered as %s", obs.Freshness)
 		}
@@ -363,7 +366,7 @@ func TestMonitorExportMissingExpectedTagIsPartial(t *testing.T) {
 	export := validMonitorExport(testCollectedAt, 11, "ba")
 	export["inbounds"] = export["inbounds"].([]map[string]any)[:1] // only vless-in
 	export["active_connections"] = int64(2)
-	col.MonitorExportFile = writeMonitorExport(t, export)
+	setAuthorizedMonitorExport(t, col, export)
 	raw, err := col.Snapshot(context.Background(), reportContext([]string{sourceMonitorExport}, testExpectedTags()))
 	if err != nil {
 		t.Fatalf("snapshot: %v", err)
@@ -400,7 +403,7 @@ func TestMonitorExportPartialQualityWithNullCounters(t *testing.T) {
 	inbounds[1]["observed_uplink_bytes"] = nil
 	inbounds[1]["observed_downlink_bytes"] = nil
 	export["inbounds"] = inbounds
-	col.MonitorExportFile = writeMonitorExport(t, export)
+	setAuthorizedMonitorExport(t, col, export)
 	raw, err := col.Snapshot(context.Background(), reportContext([]string{sourceMonitorExport}, testExpectedTags()))
 	if err != nil {
 		t.Fatalf("snapshot: %v", err)
@@ -421,7 +424,7 @@ func TestMonitorExportPartialQualityWithNullCounters(t *testing.T) {
 
 func TestMonitorExportNotReadForMetricsOrEvents(t *testing.T) {
 	col, _, _, _ := newFakeCollector(t)
-	col.MonitorExportFile = writeMonitorExport(t, validMonitorExport(testCollectedAt, 12, "bb"))
+	setAuthorizedMonitorExport(t, col, validMonitorExport(testCollectedAt, 12, "bb"))
 	rc := reportContext([]string{sourceMonitorExport}, testExpectedTags())
 	for name, bodyFn := range map[string]func() ([]byte, error){
 		"metrics": func() ([]byte, error) { return col.Metrics(context.Background(), rc) },
@@ -478,9 +481,23 @@ func validMonitorExport(observedAt, sequence int64, epochSeed string) map[string
 	}
 }
 
+func makeExportTestDir(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "singbox-monitor-export")
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		t.Fatalf("mkdir export dir: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(dir, os.ModeSetgid|0o750); err != nil {
+			t.Fatalf("chmod export dir 2750: %v", err)
+		}
+	}
+	return dir
+}
+
 func writeMonitorExport(t *testing.T, export map[string]any) string {
 	t.Helper()
-	return writeMonitorExportAt(t, t.TempDir(), "export.json", export)
+	return writeMonitorExportAt(t, makeExportTestDir(t), "export.json", export)
 }
 
 func writeMonitorExportAt(t *testing.T, dir, name string, export map[string]any) string {
@@ -490,10 +507,60 @@ func writeMonitorExportAt(t *testing.T, dir, name string, export map[string]any)
 		t.Fatalf("marshal export: %v", err)
 	}
 	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
+	if err := os.WriteFile(path, raw, 0o640); err != nil {
 		t.Fatalf("write export: %v", err)
 	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(path, 0o640); err != nil {
+			t.Fatalf("chmod export 0640: %v", err)
+		}
+	}
 	return path
+}
+
+func setAuthorizedMonitorExport(t *testing.T, col *Collector, export map[string]any) string {
+	t.Helper()
+	path := writeMonitorExport(t, export)
+	authorizeMonitorExportPath(t, col, path)
+	return path
+}
+
+func authorizeMonitorExportPath(t *testing.T, col *Collector, path string) {
+	t.Helper()
+	col.MonitorExportFile = path
+	col.MonitorExportMode = MonitorExportRequiredMode
+	if runtime.GOOS == "windows" {
+		col.MonitorExportOwnerUID = 1001
+		col.MonitorExportGroupGID = 1001
+		return
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat export fixture: %v", err)
+	}
+	uid, gid, ok := monitorExportPOSIXOwner(info)
+	if !ok {
+		t.Fatalf("cannot extract POSIX owner/group for %s", path)
+	}
+	col.MonitorExportOwnerUID = int(uid)
+	col.MonitorExportGroupGID = int(gid)
+	// Write a clean synthetic /etc/group and /etc/passwd fixture matching the
+	// current non-root test user and export GID so unit tests are portable
+	// across CI runners regardless of the runner user's primary group members.
+	metaDir := t.TempDir()
+	euid := os.Geteuid()
+	passwdPath := filepath.Join(metaDir, "passwd")
+	groupPath := filepath.Join(metaDir, "group")
+	passwdBody := fmt.Sprintf("root:x:0:0:root:/root:/bin/sh\numagent:x:%d:%d:UM agent:/nonexistent:/usr/sbin/nologin\n", euid, gid)
+	groupBody := fmt.Sprintf("root:x:0:\nsboxmon-export:x:%d:umagent\n", gid)
+	if err := os.WriteFile(passwdPath, []byte(passwdBody), 0o600); err != nil {
+		t.Fatalf("write passwd fixture: %v", err)
+	}
+	if err := os.WriteFile(groupPath, []byte(groupBody), 0o600); err != nil {
+		t.Fatalf("write group fixture: %v", err)
+	}
+	col.monitorExportPasswdFile = passwdPath
+	col.monitorExportGroupFile = groupPath
 }
 
 func snapshotTraffic(t *testing.T, col *Collector) *trafficObservationBody {

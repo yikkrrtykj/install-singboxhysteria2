@@ -39,7 +39,7 @@
     },
     {
       "name": "traffic",
-      "description": "Bounded read-only normalized traffic observation queries (observation_lower_bound data; observed_at is the traffic clock)"
+      "description": "Bounded read-only normalized traffic observation queries (observed lower_bound bytes in observation_epoch; *_rate_bps fields are in bytes/second; observed_at is the traffic clock; recent 64-report raw ring + 900s 30-day history buckets — NOT 30-day 30s raw history; see um/docs/um-lt-umd-consumption-contract.md)"
     }
   ],
   "paths": {

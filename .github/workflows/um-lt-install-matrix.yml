@@ -11,7 +11,13 @@ on:
   workflow_dispatch:
   push:
     branches:
+      - main
       - codex/um-linux-traffic-export
+    paths:
+      - "monitor-v2/deploy/**"
+      - "monitor-v2/**"
+      - "tests/test-monitor-packaging.sh"
+      - ".github/workflows/um-lt-install-matrix.yml"
   pull_request:
     paths:
       - "monitor-v2/deploy/**"

@@ -407,19 +407,34 @@ Status: OPTIONAL, default DISABLED, additive to the rev-5 agent protocol. It is
 not a production authorization, does not change `singbox_api`, and creates no
 credential or listening socket.
 
-- **Agent local input only.** The non-root agent reads one operator-local,
-  fixed absolute path supplied by `--monitor-export-file` or
-  `UM_AGENT_MONITOR_EXPORT_FILE` (for example
+- **Agent local input only (fail-closed source authorization).** The non-root
+  agent reads one operator-local, fixed absolute path supplied by
+  `--monitor-export-file` / `UM_AGENT_MONITOR_EXPORT_FILE` (for example
   `/run/singbox-monitor-export/traffic.json`), produced by the separately
   deployed non-root monitor-v2. The path is never accepted from center config, a
-  URL or a command. The file is read read-only under a 64 KiB cap; symlinks,
-  non-regular files and oversized documents are rejected and degrade to an
-  honest `unavailable` observation (never zero, never a previous value reused as
-  fresh). No new group/capability/secret is required by the agent: OS read
-  permission is enough (the monitor packaging notes describe a dedicated
-  `sboxmon-export` read group). No writing, no listener, no service.api secret.
-- **Center source switch.** `collect.monitor_export` (optional boolean, absence =
-  false) is stored by the center and enabled by an admin config update. While it
+  URL or a command. Whenever `UM_AGENT_MONITOR_EXPORT_FILE` is set, ALL THREE
+  local authorization parameters are REQUIRED together (no no-check fallback):
+  `UM_AGENT_MONITOR_EXPORT_OWNER_UID` (non-root monitor UID > 0),
+  `UM_AGENT_MONITOR_EXPORT_GROUP_GID` (dedicated `sboxmon-export` GID > 0), and
+  `UM_AGENT_MONITOR_EXPORT_MODE=0640`. Missing, zero/root, negative, overflow,
+  malformed, or non-`0640` values fail closed (monitor export is not collected
+  and degrades to an honest `unavailable` sentinel without disrupting
+  `system`/`services`). On Linux the reader opens descriptor-relatively
+  (`openat` with `O_DIRECTORY|O_NOFOLLOW` per component and `O_NONBLOCK` on the
+  final file so a FIFO never blocks) and verifies `fstat` on the actual opened
+  parent directory (`2750`, owner, group, no extended POSIX ACL) and regular
+  file (`0640`, owner, group, no extended POSIX ACL, `<= 64 KiB`) plus
+  single-member `sboxmon-export` group membership. Run
+  `um/deploy/linux/audit-monitor-export.sh` to audit the live boundary. No
+  writing, no listener, no `service.api` secret.
+- **Center source switch & source-audit rollout gate.** `collect.monitor_export`
+  (optional boolean, absence = false) is stored by the center and enabled by an
+  admin config update. The center additionally requires the versioned
+  source-authorization audit ID to be explicitly configured at startup
+  (`-monitor-export-source-audit UM-LT-SOURCE-AUDIT-v1` /
+  `UM_CENTER_MONITOR_EXPORT_SOURCE_AUDIT=UM-LT-SOURCE-AUDIT-v1`); when unset or
+  mismatched, the center fails closed by omitting `collect.monitor_export` and
+  rejecting rev-7 snapshot bodies. While it
   is disabled, the agent reads nothing and its snapshot remains byte-identical to
   the frozen rev-5 body. When enabled and a valid fresh export exists, the agent
   emits `contract_revision: 7` plus a per-inbound `traffic_observation` of
