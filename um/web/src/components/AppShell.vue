@@ -34,24 +34,30 @@ const router = useRouter()
 const { sidebarCollapsed, mobileNavOpen, selectedEventId } = storeToRefs(ui)
 
 const signingOut = ref(false)
-const MONITORING_ROUTES = new Set(['event-overview', 'vps-nodes', 'node-detail', 'windows-wall', 'topology', 'timeline'])
+let leaving = false
+const MONITORING_ROUTES = new Set(['dashboard', 'event-overview', 'vps-nodes', 'node-detail', 'windows-wall', 'topology', 'timeline'])
 const isMonitoringRoute = computed(() => MONITORING_ROUTES.has(String(route.name)))
 
 const canManage = computed(() => auth.role === 'platform_admin' || auth.role === 'event_admin')
 const canAdminister = computed(() => auth.isPlatformAdmin)
 
+// The B4 event catalogue is already server-scoped (platform_admin global, other
+// roles only their assigned events) and carries display names, which
+// /auth/context does not return for scoped roles.
 const catalogQuery = useQuery<{ events: Array<{ event_id: string; display_name: string; state: string }> }>(
-  () => (auth.isPlatformAdmin ? 'mgmt:events:catalog' : ''),
+  () => 'mgmt:events:catalog',
   (_signal) => listEvents(100, 0),
-  { ttlMs: 30_000, refreshMs: 0, immediate: auth.isPlatformAdmin },
+  { ttlMs: 30_000, refreshMs: 0 },
 )
 
 const eventOptions = computed<EventScope[]>(() => {
-  if (auth.isPlatformAdmin) {
-    const events = catalogQuery.data.value?.events ?? []
-    return events
-      .filter((event) => event.state === 'active' || event.state === 'archived')
-      .map((event) => ({ id: event.event_id, name: event.display_name }))
+  const permitted = new Set(auth.allowedEvents.map((event) => event.id))
+  const catalog = (catalogQuery.data.value?.events ?? []).filter(
+    (event) => event.state === 'active' || event.state === 'archived',
+  )
+  if (catalog.length > 0) {
+    const visible = auth.isPlatformAdmin ? catalog : catalog.filter((event) => permitted.has(event.event_id))
+    return visible.map((event) => ({ id: event.event_id, name: event.display_name }))
   }
   return auth.allowedEvents
 })
@@ -71,7 +77,7 @@ const roleLabel = computed(() => {
 
 const navSections = computed(() => {
   const monitoring = [
-    { name: 'event-overview', label: '事件总览', glyph: '◫' },
+    { name: 'dashboard', label: '事件总览', glyph: '◫' },
     { name: 'vps-nodes', label: 'VPS 节点', glyph: '▤' },
     { name: 'windows-wall', label: 'Windows 终端', glyph: '▦' },
     { name: 'topology', label: 'A/B 关联', glyph: '⇄' },
@@ -85,7 +91,7 @@ const navSections = computed(() => {
     : [{ name: 'manage-events', label: '事件目录', glyph: '⚙' }]
   const system = canAdminister.value
     ? [
-        { name: 'admin-users', label: '用户与角色', glyph: '♟' },
+        { name: 'admin-users', label: '用户管理', glyph: '♟' },
         { name: 'system', label: '系统状态', glyph: '⌁' },
       ]
     : []
@@ -133,12 +139,18 @@ function applyUrlScope(): void {
 }
 
 function syncUrlScope(): void {
+  // Only monitoring pages carry global event/time scope in the URL. Management /
+  // account pages must keep a clean URL so logout redirects and bookmarks stay
+  // canonical.
+  if (leaving || !isMonitoringRoute.value) return
+  // Canonical scope query: rebuild from scratch so stale from/to keys never
+  // survive a switch back to a preset window (or vice versa).
   const query: Record<string, string> = {}
   if (selectedEventId.value) query.event = selectedEventId.value
   if (ui.timePreset === 'custom') {
     query.from = String(ui.window.from)
     query.to = String(ui.window.to)
-  } else {
+  } else if (ui.timePreset !== '6h') {
     query.preset = ui.timePreset
   }
   if (ui.mode === 'historical') query.mode = 'historical'
@@ -150,7 +162,7 @@ function syncUrlScope(): void {
     String(current.to ?? '') === String(query.to ?? '') &&
     String(current.mode ?? '') === String(query.mode ?? '')
   if (unchanged) return
-  void router.replace({ query: { ...current, ...query } })
+  void router.replace({ query })
 }
 
 function onEventChange(eventId: string): void {
@@ -174,10 +186,17 @@ watch(
   () => [ui.timePreset, ui.customFrom, ui.customTo, ui.mode],
   () => syncUrlScope(),
 )
+watch(
+  () => route.name,
+  () => {
+    if (isMonitoringRoute.value) syncUrlScope()
+  },
+)
 
 function signOut(): void {
   if (signingOut.value) return
   signingOut.value = true
+  leaving = true
   void auth
     .logout()
     .then(() => {
@@ -286,12 +305,22 @@ onBeforeUnmount(() => mediaQuery.removeEventListener('change', onBreakpoint))
             <span class="badge badge--accent" :title="`角色：${roleLabel}`">{{ roleLabel }}</span>
             <span class="user-chip__name" :title="auth.displayName">{{ auth.displayName }}</span>
           </div>
-          <button type="button" class="btn btn-sm" :disabled="signingOut" @click="signOut">退出</button>
+          <button type="button" class="btn btn-sm" :disabled="signingOut" @click="signOut">退出登录</button>
         </div>
       </header>
 
       <main class="content">
         <RouterView />
+        <footer class="app-footer">
+          <span>事件范围 {{ auth.allowedEvents.length }} 个</span>
+          <ul v-if="auth.allowedEvents.length" class="chip-list">
+            <li v-for="event in auth.allowedEvents" :key="event.id" class="chip mono" :title="event.name">
+              {{ event.id }}
+            </li>
+          </ul>
+          <span class="grow" />
+          <span class="tiny faint">UM-D · 监控只读视图不改变授权边界</span>
+        </footer>
       </main>
     </div>
   </div>

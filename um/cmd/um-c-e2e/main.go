@@ -71,8 +71,13 @@ const (
 	// API deliberately cannot create platform_admins).
 	e2eOwnerUsername = "e2e-owner"
 	e2eOwnerPassword = "E2E-UM-C-Owner-Password-2026!"
-	e2eEventAName    = "E2E Event A"
-	e2eEventBName    = "E2E Event B"
+	// e2eMonitorUsername is a third platform_admin reserved for the UM-D
+	// monitoring browser lab; auth.spec never enrols this authenticator, so the
+	// monitoring suite always starts from a deterministic forced-TOTP-setup login.
+	e2eMonitorUsername = "e2e-monitor-admin"
+	e2eMonitorPassword = "E2E-UM-D-Monitor-Password-2026!"
+	e2eEventAName      = "E2E Event A"
+	e2eEventBName      = "E2E Event B"
 )
 
 func main() {
@@ -115,6 +120,16 @@ func main() {
 	}); err != nil {
 		log.Fatal(err)
 	}
+	monitorHash, err := umcauth.HashPassword(e2eMonitorPassword, umcauth.DefaultPasswordParams())
+	if err != nil {
+		log.Fatal(err)
+	}
+	if _, err := st.CreateAuthUser(ctx, store.AuthUserInput{
+		Username: e2eMonitorUsername, PasswordHash: monitorHash, Role: store.AuthRolePlatformAdmin,
+		Now: time.Now().Unix(),
+	}); err != nil {
+		log.Fatal(err)
+	}
 	eventA := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 	eventB := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 	for _, event := range []struct{ id, name string }{
@@ -124,6 +139,12 @@ func main() {
 		if _, err := st.CreateEvent(ctx, event.id, event.name, time.Now().Unix()); err != nil {
 			log.Fatal(err)
 		}
+	}
+	// UM-D monitoring fixtures: contract-shaped synthetic nodes/snapshots/metrics/
+	// events/mappings/traffic so the browser lab drives the real monitoring API.
+	monitoring, err := seedMonitoringFixtures(ctx, st, time.Now().Unix(), eventA)
+	if err != nil {
+		log.Fatal(err)
 	}
 	msvc, err := management.NewService(st)
 	if err != nil {
@@ -185,10 +206,12 @@ func main() {
 	fixtures := &labFixtures{
 		clock: clock, localBearer: localBearer, localAdminURL: origin + "/__lab/b4",
 		ownerUsername: e2eOwnerUsername, ownerPassword: e2eOwnerPassword,
+		monitorUsername: e2eMonitorUsername, monitorPassword: e2eMonitorPassword,
 		events: map[string]labEvent{
 			"a": {ID: eventA, Name: e2eEventAName},
 			"b": {ID: eventB, Name: e2eEventBName},
 		},
+		monitoring: monitoring,
 	}
 
 	if err := web.InitializeMasterKeyForExistingDB(ctx, st, master); err != nil {
@@ -292,12 +315,15 @@ type labEvent struct {
 // production Web handler (so no Cloudflare Access verification is required) and
 // lives only in this command.
 type labFixtures struct {
-	clock         *labClock
-	localBearer   string
-	localAdminURL string
-	ownerUsername string
-	ownerPassword string
-	events        map[string]labEvent
+	clock           *labClock
+	localBearer     string
+	localAdminURL   string
+	ownerUsername   string
+	ownerPassword   string
+	monitorUsername string
+	monitorPassword string
+	events          map[string]labEvent
+	monitoring      *labMonitoringFixtures
 }
 
 const maxLabClockAdvance = 24 * 60 * 60
@@ -312,11 +338,13 @@ func (l *labFixtures) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"now_unix":           l.clock.Now().Unix(),
-			"b4_local_bearer":    l.localBearer,
-			"b4_local_admin_url": l.localAdminURL,
-			"platform_admin":     map[string]string{"username": l.ownerUsername, "password": l.ownerPassword},
-			"events":             l.events,
+			"now_unix":               l.clock.Now().Unix(),
+			"b4_local_bearer":        l.localBearer,
+			"b4_local_admin_url":     l.localAdminURL,
+			"platform_admin":         map[string]string{"username": l.ownerUsername, "password": l.ownerPassword},
+			"monitor_platform_admin": map[string]string{"username": l.monitorUsername, "password": l.monitorPassword},
+			"events":                 l.events,
+			"monitoring":             l.monitoring,
 		})
 	case "/__lab/advance":
 		if r.Method != http.MethodPost {

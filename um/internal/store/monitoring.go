@@ -136,6 +136,26 @@ func monitoringScopeClause(column string, scope []string) (string, []any) {
 	return column + " IN (" + strings.Join(placeholders, ",") + ")", args
 }
 
+// QueryPlanForTest returns EXPLAIN QUERY PLAN rows for a monitoring query so
+// performance tests can prove that an additive read index is used.
+func (s *Store) QueryPlanForTest(ctx context.Context, query string, args ...any) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: explain query plan: %w", err)
+	}
+	defer rows.Close()
+	out := make([]string, 0, 8)
+	for rows.Next() {
+		var id, parent, notUsed int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notUsed, &detail); err != nil {
+			return nil, fmt.Errorf("store: scan query plan: %w", err)
+		}
+		out = append(out, detail)
+	}
+	return out, rows.Err()
+}
+
 // SeedNodeConfigForTest creates the default node_configs/node_config_history rows
 // for a node inserted directly by a test fixture. Production nodes receive these
 // rows through Enroll; runtime code never calls this helper.

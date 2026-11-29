@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { REFRESH_OPTIONS, useUiStore } from '@/stores/ui'
+import { queryClient } from '@/api/query'
 import { formatAge } from '@/utils/format'
 
 const ui = useUiStore()
@@ -24,6 +25,13 @@ onBeforeUnmount(() => {
   if (timer !== null) window.clearInterval(timer)
 })
 
+function refreshNow(): void {
+  // Manual refresh must bypass the client cache, otherwise a click within the
+  // TTL window would be served from memory and issue no request.
+  queryClient.invalidate('mon:')
+  ui.requestRefresh()
+}
+
 function onInterval(event: Event): void {
   const value = Number((event.target as HTMLSelectElement).value)
   ui.setRefreshInterval(value)
@@ -37,7 +45,7 @@ function onInterval(event: Event): void {
       class="btn btn-sm"
       :disabled="ui.isRefreshing"
       title="立即重新读取当前范围的数据（会绕过前端缓存）"
-      @click="ui.requestRefresh()"
+      @click="refreshNow"
     >
       <span v-if="ui.isRefreshing" class="spinner" aria-hidden="true" />
       <span v-else aria-hidden="true">⟳</span>

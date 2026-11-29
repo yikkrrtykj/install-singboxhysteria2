@@ -57,10 +57,11 @@ async function loadNodes(): Promise<void> {
   nodesLoading.value = true
   loadError.value = ''
   try {
-    const response = await listNodes(eventId.value, { class: classFilter.value || undefined, limit: 200 })
+    const response = await listNodes(eventId.value, { class: classFilter.value || undefined, limit: 100 })
     nodes.value = response.nodes
   } catch (error) {
     loadError.value = toApiError(error).message
+
   } finally {
     nodesLoading.value = false
   }
