@@ -26,7 +26,7 @@ const authGuard: NavigationGuardWithThis<undefined> = async (to) => {
   // /auth/context unavailable (network/edge outage): let public pages render
   // with their own error state, but never assume a protected page is allowed.
   if (!auth.initialized) {
-    if (to.meta.requiresAuth || to.meta.requiresPlatformAdmin) {
+    if (to.meta.requiresAuth || to.meta.requiresPlatformAdmin || to.meta.requiresManage) {
       return {
         name: 'login',
         query: {
@@ -47,6 +47,9 @@ const authGuard: NavigationGuardWithThis<undefined> = async (to) => {
       if (to.meta.requiresPlatformAdmin && !auth.isPlatformAdmin) {
         return { name: 'forbidden' }
       }
+      if (to.meta.requiresManage && auth.role !== 'platform_admin' && auth.role !== 'event_admin') {
+        return { name: 'forbidden' }
+      }
       if (to.meta.guestOnly) {
         return { name: 'dashboard' }
       }
@@ -62,7 +65,7 @@ const authGuard: NavigationGuardWithThis<undefined> = async (to) => {
       return ALLOWED_WHILE_SETUP.has(routeName(to.name)) ? true : { name: 'totp-setup' }
     }
     default: {
-      if (to.meta.requiresAuth || to.meta.requiresPlatformAdmin) {
+      if (to.meta.requiresAuth || to.meta.requiresPlatformAdmin || to.meta.requiresManage) {
         return {
           name: 'login',
           query: to.fullPath !== '/' ? { redirect: to.fullPath } : {},
