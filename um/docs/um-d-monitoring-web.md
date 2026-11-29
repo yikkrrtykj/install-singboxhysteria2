@@ -59,8 +59,8 @@ Event-scoped, bounded, stable-ordered queries; one query per concern; no writes:
   `MonitoringMappingChanges` (each bounded),
 - `MonitoringObservationGaps` (900 s bucket derivation, window ≤7 d, bounded).
 
-Schema v15 is an **additive index-only** migration; schema v16 adds the
-historical snapshot-as-of index. No data rewrite and no storage semantics change:
+Schema v15 is the current **additive index-only** migration. No data rewrite and
+no storage semantics change:
 
 ```
 v15: idx_report_metrics_node_collected(node_id, collected_at)
@@ -68,7 +68,6 @@ v15: idx_report_metrics_node_collected(node_id, collected_at)
      idx_snapshots_node_collected(node_id, collected_at)
      idx_report_events_event_at(event_id, event_at)
      idx_node_config_history_event_effective(event_id, effective_from DESC)
-v16: idx_snapshots_event_collected(event_id, collected_at)
 ```
 
 Historical reads (`MonitoringSnapshotAsOf`, `MonitoringLatestSnapshotsAsOf`,

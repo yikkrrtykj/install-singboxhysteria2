@@ -207,9 +207,10 @@ the end of this document.
 ## D-F2 — historical observation + A/B mapping time semantics — FIXED / VERIFIED
 
 - New bounded store reads: `MonitoringSnapshotAsOf`,
-  `MonitoringLatestSnapshotsAsOf` and `MonitoringCounterEpochs`; schema **v16**
-  adds the additive `idx_snapshots_event_collected(event_id, collected_at)`
-  index (no data rewrite, no semantics change).
+  `MonitoringLatestSnapshotsAsOf` and `MonitoringCounterEpochs`; schema stays
+  **v15** (the additive monitoring index migration already provides the per-node
+  `idx_snapshots_node_collected` used by the bounded as-of lookup; no new
+  migration/data rewrite).
 - Historical pages never fall back to a later/current snapshot:
   `NodeDetail`, `WindowsWall` and `Topology` accept `at`; snapshots are selected
   at-or-before the requested instant; nodes that did not exist / were revoked at

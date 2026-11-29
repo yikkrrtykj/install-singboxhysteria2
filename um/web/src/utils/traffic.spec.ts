@@ -8,6 +8,7 @@ import {
   latestPerSeries,
   summarizeEventTraffic,
   summarizeNodeTraffic,
+  observationStateFromPoints,
   trafficCoverage,
   trafficSeriesKey,
   type TrafficInboundSummary,
@@ -350,5 +351,19 @@ describe('traffic coverage and aggregation compatibility', () => {
     // 90 s spread > 60 s rate window: incompatible, so no event-level total.
     expect(result.aggregates).toHaveLength(0)
     expect(result.aggregateBlocked.join(' ')).toContain('采样窗口')
+  })
+
+  it('synthesizes usable observation state from bounded history points', () => {
+    const points = [point({ observed_at: 5000, collected_at: 5001 })]
+    const observations = observationStateFromPoints(points)
+    expect(observations).toHaveLength(1)
+    expect(observations[0].freshness).toBe('fresh')
+    const summaries = summarizeEventTraffic(points, observations, 5000)
+    expect(summaries[0].inbounds[0].state).toBe('ok')
+    expect(summaries[0].inbounds[0].uplinkRateBps).toBe(1024)
+    expect(summaries[0].state).toBe('ok')
+    const aggregate = aggregateEventTraffic(summaries, observations)
+    expect(aggregate.aggregates.length).toBeGreaterThan(0)
+    expect(aggregate.aggregateBlocked).toHaveLength(0)
   })
 })

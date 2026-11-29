@@ -18,6 +18,7 @@ import {
   formatLowerBoundBytes,
   formatObservedRate,
   kindLabel,
+  observationStateFromPoints,
   summarizeEventTraffic,
   trafficCoverage,
 } from '@/utils/traffic'
@@ -47,10 +48,12 @@ const traffic = useQuery(
       return fetchTrafficLatest({ eventId: props.eventId, limit: 2000 }, signal)
     }
     // Historical panel: bounded history ending at the requested instant; rows
-    // later than `at` are never requested.
-    const from = Math.max(0, props.at - 30 * 24 * 3600)
+    // later than `at` are never requested. The traffic-history contract caps
+    // step_seconds at 3600, so clamp it explicitly (otherwise the API returns
+    // 400 invalid_request for long historical windows).
+    const from = Math.max(0, props.at - 24 * 3600)
     const span = Math.max(60, props.at - from)
-    const step = Math.max(60, Math.ceil(span / 600))
+    const step = Math.min(3600, Math.max(60, Math.ceil(span / 600)))
     return fetchTrafficHistory(
       { eventId: props.eventId, from, to: props.at, limit: 2000, stepSeconds: step },
       signal,
@@ -62,7 +65,12 @@ const traffic = useQuery(
 const now = computed(() => Math.floor(Date.now() / 1000))
 const referenceAt = computed(() => (props.historical ? props.at : now.value))
 const points = computed(() => traffic.data.value?.points ?? [])
-const observations = computed(() => (props.historical ? [] : traffic.data.value?.observations ?? []))
+const observations = computed(() => {
+  if (!props.historical) return traffic.data.value?.observations ?? []
+  // History rows carry point-level freshness/quality; synthesize the equivalent
+  // observation state so fresh historical data is not reported unavailable.
+  return observationStateFromPoints(points.value)
+})
 const summaries = computed(() => summarizeEventTraffic(points.value, observations.value, referenceAt.value))
 const aggregation = computed(() => aggregateEventTraffic(summaries.value, observations.value))
 const coverage = computed(() => {

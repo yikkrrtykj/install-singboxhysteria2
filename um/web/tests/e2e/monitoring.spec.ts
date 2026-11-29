@@ -489,7 +489,10 @@ test('historical UI mode renders as-of observations, never current data', async 
   await adminPage.goto(`${BASE_URL}/?event=${state.events.a.id}&from=${t1 - 60}&to=${t1}`)
   await expect(adminPage.getByText(/历史截至/).first()).toBeVisible({ timeout: 20_000 })
   const historicalTraffic = adminPage.locator('.panel').filter({ hasText: '协议流量（rev-7 观测）' })
+  await expect(historicalTraffic).toContainText('512 B/s')
   await expect(historicalTraffic).not.toContainText('2.00 KiB/s')
+  await expect(historicalTraffic).not.toContainText('invalid_step_seconds')
+  await expect(historicalTraffic.locator('.alert-error')).toHaveCount(0)
   await screenshot(adminPage, 'um-d-historical-node')
 })
 
@@ -772,7 +775,11 @@ test('visual acceptance screenshots across viewports with browser performance me
 
     await writeFile(
       path.join(outRoot, 'browser-performance.json'),
-      JSON.stringify({ generatedAt: new Date().toISOString(), head: process.env.GITHUB_SHA ?? 'local', metrics }, null, 2),
+      JSON.stringify(
+        { generatedAt: new Date().toISOString(), head: process.env.HEAD_SHA ?? process.env.GITHUB_SHA ?? 'local', metrics },
+        null,
+        2,
+      ),
     )
     await adminPage.setViewportSize({ width: 1440, height: 900 })
   } finally {

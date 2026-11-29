@@ -336,6 +336,9 @@ func TestMonitoringOverviewHonestAggregates(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("overview status=%d body=%v", status, doc)
 	}
+	if basis, _ := doc["coverage_basis"].(string); basis != "current_window" {
+		t.Fatalf("live overview coverage_basis = %q", doc["coverage_basis"])
+	}
 	nodes, _ := doc["nodes"].(map[string]any)
 	if nodes["total"].(float64) != 6 || nodes["linux_vps"].(float64) != 3 || nodes["windows_terminal"].(float64) != 3 {
 		t.Fatalf("node totals = %v", nodes)

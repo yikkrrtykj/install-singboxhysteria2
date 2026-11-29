@@ -104,6 +104,10 @@ jobs:
           export UM_C_E2E_PASSWORD="$(printf '%s' "$READY" | jq -r '.password')"
           cd web
           npx playwright test tests/e2e --reporter=list --workers=1
+        env:
+          # For pull_request events GITHUB_SHA is the synthetic merge commit; the
+          # evidence must bind to the reviewed branch head.
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Build visual evidence integrity manifest
         if: always()
         working-directory: um/web
@@ -116,7 +120,7 @@ jobs:
               | sort -z \
               | xargs -0 -r sha256sum > test-results/visual/SHA256SUMS || true
           fi
-          printf '%s\n' "${{ github.sha }}" > test-results/visual/HEAD
+          printf '%s\n' "${{ github.event.pull_request.head.sha || github.sha }}" > test-results/visual/HEAD
           ls -la test-results/visual | head -n 40
       - name: Upload browser evidence
         if: always()

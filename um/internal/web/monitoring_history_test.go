@@ -280,6 +280,18 @@ func TestMonitoringHistoryNodeDetailNoFutureLeak(t *testing.T) {
 			beforeReg["snapshot"], beforeReg["observation_at"])
 	}
 	// Windows wall historical selection/log timestamps are as-of, not current.
+	// Historical overview reports as-of coverage/freshness and never claims
+	// current-window basis for a past window.
+	if status, overview := monRequest(t, tw,
+		fmt.Sprintf("/web/api/monitoring/overview?event_id=%s&from=%d&to=%d", historyEventA, t1-3600, t1)); status != http.StatusOK {
+		t.Fatalf("historical overview status=%d body=%v", status, overview)
+	} else if basis, _ := overview["coverage_basis"].(string); basis != "as_of" {
+		t.Fatalf("historical overview coverage_basis = %v", overview["coverage_basis"])
+	} else if coverage, _ := overview["coverage"].(map[string]any); coverage != nil {
+		if reported, _ := coverage["reported_in_window"].(float64); reported <= 0 {
+			t.Fatalf("historical overview reported_in_window = %v", coverage["reported_in_window"])
+		}
+	}
 	status, wall := monRequest(t, tw, fmt.Sprintf("/web/api/monitoring/windows?event_id=%s&at=%d", historyEventA, t1))
 	if status != http.StatusOK {
 		t.Fatalf("historical wall status=%d body=%v", status, wall)

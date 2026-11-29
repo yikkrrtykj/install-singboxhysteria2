@@ -228,6 +228,35 @@ export function trafficState(point: TrafficPoint | null, state: TrafficObservati
   return state.freshness === 'fresh' ? 'ok' : 'stale'
 }
 
+/**
+ * The history endpoint returns points (no separate observation objects). Build
+ * the equivalent observation state from each series' newest bounded row so a
+ * historical panel can label freshness/quality and aggregate honestly instead of
+ * degrading fresh rows to "unknown".
+ */
+export function observationStateFromPoints(
+  points: TrafficPoint[],
+  // History rows do not carry rate_window_seconds. The frozen rev-7 consumer
+  // contract defines the daemon rate export window as 60 s; use that documented
+  // value rather than leaving historical aggregation permanently blocked.
+  rateWindowSeconds: number | null = 60,
+): TrafficObservationState[] {
+  return [...latestPerSeries(points).values()].map((point) => ({
+    event_id: point.event_id,
+    node_id: point.node_id,
+    source_epoch: point.source_epoch,
+    sequence: point.sequence,
+    observed_at: point.observed_at,
+    collected_at: point.collected_at,
+    availability: point.availability,
+    freshness: point.freshness,
+    active_connections: point.active_connections,
+    rate_window_seconds: rateWindowSeconds,
+    counter_scope: point.counter_scope,
+    exactness: point.exactness,
+  }))
+}
+
 /** Per-node/per-inbound summary for the VPS detail page. */
 export interface TrafficInboundSummary {
   key: string

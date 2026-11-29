@@ -13,7 +13,6 @@ import { useQuery } from '@/composables/useQuery'
 import {
   fetchTrafficHistory,
   fetchTrafficLatest,
-  type TrafficObservationState,
   type TrafficPoint,
 } from '@/api/traffic'
 import type { TimeWindow } from '@/api/monitoring'
@@ -22,7 +21,7 @@ import {
   formatLowerBoundBytes,
   formatObservedRate,
   kindLabel,
-  latestPerSeries,
+  observationStateFromPoints,
   summarizeNodeTraffic,
   type TrafficInboundSummary,
 } from '@/utils/traffic'
@@ -46,7 +45,21 @@ const router = useRouter()
 
 const trafficLatest = useQuery(
   () => (props.eventId && props.nodeId ? `mon:traffic:node:${props.nodeId}` : ''),
-  (signal) => fetchTrafficLatest({ eventId: props.eventId, nodeId: props.nodeId, limit: 2000 }, signal),
+  (signal) => {
+    if (props.historical) {
+      // Historical mode must not issue a current/latest traffic request at all;
+      // the bounded history query below is the single source for this panel.
+      return Promise.resolve({
+        points: [],
+        observations: [],
+        truncated: false,
+        limit: 2000,
+        from: null,
+        to: null,
+      })
+    }
+    return fetchTrafficLatest({ eventId: props.eventId, nodeId: props.nodeId, limit: 2000 }, signal)
+  },
   { ttlMs: 10_000, watchSources: props.refreshSources },
 )
 
@@ -77,26 +90,9 @@ const summaries = computed(() => {
     const points = (trafficHistory.data.value?.points ?? []).filter(
       (point) => point.observed_at <= props.window.to,
     )
-    // History rows carry the point-level state but no separate observation
-    // object; synthesize the equivalent observation state from each series'
-    // latest bounded row so the card can label freshness/rate honestly.
-    const historicalObservations: TrafficObservationState[] = [...latestPerSeries(points).values()].map(
-      (point) => ({
-        event_id: point.event_id,
-        node_id: point.node_id,
-        source_epoch: point.source_epoch,
-        sequence: point.sequence,
-        observed_at: point.observed_at,
-        collected_at: point.collected_at,
-        availability: point.availability,
-        freshness: point.freshness,
-        active_connections: point.active_connections,
-        rate_window_seconds: null,
-        counter_scope: point.counter_scope,
-        exactness: point.exactness,
-      }),
-    )
-    return summarizeNodeTraffic(points, historicalObservations, props.window.to)
+    // History rows carry point-level state; synthesize the equivalent
+    // observation state from each series' latest bounded row.
+    return summarizeNodeTraffic(points, observationStateFromPoints(points), props.window.to)
   }
   return summarizeNodeTraffic(
     trafficLatest.data.value?.points ?? [],

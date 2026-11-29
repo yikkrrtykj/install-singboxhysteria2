@@ -225,6 +225,34 @@ describe('useQuery scope isolation', () => {
     scope.stop()
   })
 
+  it('reloads when the query key changes without an explicit scope reset', async () => {
+    const { useQuery } = await import('@/composables/useQuery')
+    const nodeId = ref('node-a')
+    const first = deferred<string>()
+    const second = deferred<string>()
+    const scope = effectScope()
+    const result = scope.run(() =>
+      useQuery(
+        () => `node:${nodeId.value}`,
+        () => (nodeId.value === 'node-a' ? first.promise : second.promise),
+        { ttlMs: 0 },
+      ),
+    )
+    await tick()
+    first.resolve('A data')
+    await tick()
+    expect(result!.data.value).toBe('A data')
+    nodeId.value = 'node-b'
+    await nextTick()
+    first.resolve('A late')
+    await tick()
+    second.resolve('B data')
+    await tick()
+    await nextTick()
+    expect(result!.data.value).toBe('B data')
+    scope.stop()
+  })
+
   it('never writes an old event response after switching to a new event', async () => {
     const { useQuery } = await import('@/composables/useQuery')
     const { queryClient } = await import('@/api/query')

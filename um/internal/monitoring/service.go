@@ -120,7 +120,7 @@ func (s *Service) loadNodeData(ctx context.Context, p management.Principal, even
 	// Fast path: an instant at/near "now" is current state; node_latest is the
 	// authoritative cheap projection. Only genuinely historical instants take the
 	// bounded per-node as-of lookup.
-	currentInstant := at == 0 || at >= s.nowSeconds()-300
+	currentInstant := at == 0 || at >= s.nowSeconds()-5
 	if currentInstant {
 		snapshotRows, err = s.store.MonitoringLatestSnapshots(ctx, p.AllowedEvents(), eventID, store.MonitoringMaxNodes)
 	} else {
@@ -1154,10 +1154,15 @@ func (s *Service) Topology(ctx context.Context, p management.Principal, eventID 
 		if row.NodeClass != store.NodeClassWindowsTerminal {
 			continue
 		}
-		topology.Summary.WindowsNodes++
 		existedAt := row.CreatedAt <= at
 		if row.RetiredAt != nil && at >= *row.RetiredAt {
 			existedAt = false
+		}
+		if existedAt {
+			// Historical summaries only count terminals that existed at the
+			// requested instant; non-existing rows are still returned, with
+			// ExistedAt=false, so the operator can see the gap honestly.
+			topology.Summary.WindowsNodes++
 		}
 		node := TopologyWindowsNode{
 			NodeID: row.NodeID, DisplayAlias: row.Alias, DerivedStatus: derivedStatus(row, now),
@@ -1210,16 +1215,18 @@ func (s *Service) Topology(ctx context.Context, p management.Principal, eventID 
 				node.UnmappedTokens = append(node.UnmappedTokens, token)
 			}
 		}
-		if len(node.UnmappedTokens) == 4 {
-			topology.Summary.Unmapped++
-		} else {
-			topology.Summary.Mapped++
-		}
-		if node.RouteUnbound {
-			topology.Summary.RouteUnbound++
-		}
-		if node.Mismatch {
-			topology.Summary.Mismatch++
+		if existedAt {
+			if len(node.UnmappedTokens) == 4 {
+				topology.Summary.Unmapped++
+			} else {
+				topology.Summary.Mapped++
+			}
+			if node.RouteUnbound {
+				topology.Summary.RouteUnbound++
+			}
+			if node.Mismatch {
+				topology.Summary.Mismatch++
+			}
 		}
 		for token, target := range node.ResolvedRoutes {
 			topology.Edges = append(topology.Edges, TopologyEdge{
