@@ -1,8 +1,12 @@
 # UM-LT — Traffic data semantics (observed observation-epoch lower bounds)
 
-Status: **CANDIDATE normative semantics for the rev-7 contract package —
-docs-only, pending independent review/CI and the Owner's conditional merge
-authorization. NOT published/frozen, NOT merged, NOT implemented.**
+Status: **PUBLISHED / FROZEN normative semantics for the rev-7 contract package
+on `main`** (merged via PR #135 ordinary Merge Commit
+`8a3759ba1e9b830dc0cf7f93c25b69b9096fc3e3` on 2026-11-28, reviewed contract HEAD
+`f24cc3d15ce87fa0ca746e199d3a3a5fef34b0ce`, tree
+`834d99610b93a1e2a1ba7918debe7420f8731043`). Implementation and runtime
+verification evidence are tracked in Implementation PR #136
+(`um/docs/um-lt-implementation-evidence.md`) and Issue #127.
 Normative protocol text: [`um-a/04-node-protocol-v1.rev7.md`](um-a/04-node-protocol-v1.rev7.md).
 Architecture: [`um-lt-architecture.md`](um-lt-architecture.md).
 

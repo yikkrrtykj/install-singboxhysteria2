@@ -1,9 +1,13 @@
 # UM-LT — Owner decisions, assumptions and requests
 
-Status: **CANDIDATE record for the rev-7 contract package — docs-only, pending
-independent review/CI and the Owner's conditional merge authorization. NOT
-published/frozen, NOT merged, NOT implemented. This file does not grant any
-deployment, merge or permission authorization.**
+Status: **PUBLISHED / FROZEN decision record for the rev-7 contract package on
+`main`** (merged via PR #135 ordinary Merge Commit
+`8a3759ba1e9b830dc0cf7f93c25b69b9096fc3e3` on 2026-11-28, reviewed contract HEAD
+`f24cc3d15ce87fa0ca746e199d3a3a5fef34b0ce`, tree
+`834d99610b93a1e2a1ba7918debe7420f8731043`). **Contract publication does not
+grant production deployment or `service.api` authorization.** Implementation
+and runtime acceptance evidence are tracked in Implementation PR #136
+(`um/docs/um-lt-implementation-evidence.md`) and Issue #127.
 
 ## 1. Decisions already made / carried into this revision
 
@@ -18,7 +22,7 @@ deployment, merge or permission authorization.**
 | OD-LT-07 | The contract PR is **conditionally mergeable but not merged by its author**; independent review PASS + exact-head CI + Owner conditional authorization + normal Merge Commit only | goal brief; §4 below |
 | OD-LT-08 | The implementation PR is a separate deliverable and is **not merged/authorized** by this contract PR; real labs and production remain unauthorized | goal brief; [`um-lt-scope-and-acceptance.md`](um-lt-scope-and-acceptance.md) |
 | OD-LT-18 | Explicit rev-7 agent-version gate (`CFG-REV7`): the rev-7 Linux agent build advertises signed `agent.version >= 1.1.0` (`MIN_REV7_AGENT_VERSION`; current rev-5 agent is `1.0.0`). The center tracks the latest version from a successfully authenticated signed snapshot and MUST omit `collect.monitor_export` entirely—not emit `false`—while the version is unknown, missing or older; once a signed snapshot reports `>=1.1.0`, a stored source-enable flag becomes effective at the next config pull, and a later older reported version (agent rollback) makes the center omit the key again. This is a compatibility gate, not an authorization; comparison is numeric `major.minor.patch` (eligible iff `major > 1` or `major == 1 and minor >= 1`) | lead review correction 2026-11-28; normative in overlay §11.1, config schema description, `rev7/negative-vectors.json` `gating_rules`/`NEG7-CFG-04..07`, compatibility §2–§3 and runbook §0/§3/§8 |
-| OD-LT-19 | Independent-review correction record (PR #135, reviewed HEAD `1aa71abe`): (P1) export permission model corrected to operator-created `/run/singbox-monitor-export/` owned by the non-root monitor user, group `sboxmon-export` containing only the non-root agent user, `2750`/`0640`, no ACL (the earlier root-owned directory could not be written by the non-root monitor and would have required agent group-write); (P2) `rev7/traffic-export.schema.json` + positive/negative export vectors added and executed to the schema stage, export fixture/report fixture `agent.version` set to `1.1.0`, `EXPORT_MAX_AGE_SECONDS=86400` defined with age measured from `observed_at`, observation-epoch pre-epoch-totals caveat made explicit, center sentinel/status-only storage/query rules added with expected implementation tests, A5/rev-5-config failure mode corrected (immediate config retry, no backoff, no new snapshots), raw-body lexical vector form added, evidence/provenance refreshed with the schema-stage runner command and reviewed-head Unified Go run `46156909313`; (P3) rate/window wording, `CFG-REV7-05` mapping, fixture pointers, quarantine exception, capacity units/bucket policy, effective-dated-cadence freshness, schema descriptions, structural/stage vector assertions, lexical-field list and monitor collector-loop behavior corrected | applied in the review-fix commit on this branch; still docs/schema/test-only, no push/merge by the author |
+| OD-LT-19 | Independent-review correction record (PR #135, reviewed HEAD `1aa71abe`): (P1) export permission model corrected to operator-created `/run/singbox-monitor-export/` owned by the non-root monitor user, group `sboxmon-export` containing only the non-root agent user, `2750`/`0640`, no ACL (the earlier root-owned directory could not be written by the non-root monitor and would have required agent group-write); (P2) `rev7/traffic-export.schema.json` + positive/negative export vectors added and executed to the schema stage, export fixture/report fixture `agent.version` set to `1.1.0`, `EXPORT_MAX_AGE_SECONDS=86400` defined with age measured from `observed_at`, observation-epoch pre-epoch-totals caveat made explicit, center sentinel/status-only storage/query rules added with expected implementation tests, A5/rev-5-config failure mode corrected (immediate config retry, no backoff, no new snapshots), raw-body lexical vector form added, evidence/provenance refreshed with the schema-stage runner command and reviewed-head Unified Go run `46156909313`; (P3) rate/window wording, `CFG-REV7-05` mapping, fixture pointers, quarantine exception, capacity units/bucket policy, effective-dated-cadence freshness, schema descriptions, structural/stage vector assertions, lexical-field list and monitor collector-loop behavior corrected | applied in PR #135 prior to merge at `8a3759ba` (docs/schema/test-only contract package) |
 
 ## 2. Decisions requested (review/owner confirmation)
 
@@ -63,21 +67,23 @@ deployment, merge or permission authorization.**
    If the implementation chooses a different minimum version, that is a contract
    change requiring the same review, not a silent divergence.
 
-## 4. Conditional contract merge authorization (as understood; not exercised)
+## 4. Conditional contract merge authorization (exercised via PR #135)
 
-- The Owner conditionally authorizes merging **this contract PR only**, as the
-  rev-7 contract-release package, after: independent review PASS, no blocking
-  findings, exact baseline/branch match, all required checks green, and only
-  after the implementation evidence path is understood.
+- The Owner's conditional contract merge authorization for PR #135 was
+  exercised on 2026-11-28 by ordinary Merge Commit
+  `8a3759ba1e9b830dc0cf7f93c25b69b9096fc3e3` (parents
+  `3bf1fadf32f84aead0433b1534619cb9820d2e44` +
+  `f24cc3d15ce87fa0ca746e199d3a3a5fef34b0ce`, merged tree
+  `834d99610b93a1e2a1ba7918debe7420f8731043`) after exact-head CI 30/30
+  SUCCESS, independent delta review CLEAN, and Codex Review 0 findings, followed
+  by post-merge `main` CI all SUCCESS.
 - Normal Merge Commit only; no squash/rebase/force-push; no protected-branch
-  bypass. **The contract author does not perform the merge.**
-- This authorization does **not** approve: the implementation PR merge, any
-  production deployment, real R1, `singbox_api` enablement, monitor permission
-  expansion beyond OD-LT-13, UM-B4/C/D/E/F/G scope changes, or paid/cloud/VPS
-  resources.
-- Pre-merge status is not a publication claim. Only the merged `main` state makes
-  rev-7 **PUBLISHED / FROZEN**; until then it is a **candidate formal overlay
-  pending review/CI**.
+  bypass.
+- That contract merge made rev-7 **PUBLISHED / FROZEN** on `main`. It did
+  **not** by itself approve: Implementation PR #136 merge (which carries its
+  own separate conditional merge gates), any production deployment, real R1,
+  `singbox_api` enablement, monitor permission expansion beyond OD-LT-13,
+  UM-B4/C/D/E/F/G scope changes, or paid/cloud/VPS resources.
 
 ## 5. Explicit non-approvals / retained holds
 

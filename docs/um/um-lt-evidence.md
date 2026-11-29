@@ -1,22 +1,39 @@
-# UM-LT — Evidence record (contract PR only; implementation/lab evidence NOT RUN)
+# UM-LT — Evidence record (contract PR #135 publication archive; implementation evidence tracked in PR #136)
 
-Status: **CANDIDATE contract-PR evidence template for the rev-7 package —
-docs/schema/fixtures plus test-only schema conformance. NOT published/frozen,
-NOT merged, NOT implemented.** This file records what the contract PR can
-actually prove and explicitly marks everything that requires the implementation
-PR or real labs as **NOT RUN**. No PASS is claimed for a NOT RUN item.
+Status: **PUBLISHED / FROZEN contract-PR evidence record for the rev-7 package
+on `main`** (PR #135 merged via ordinary Merge Commit
+`8a3759ba1e9b830dc0cf7f93c25b69b9096fc3e3` on 2026-11-28, tree
+`834d99610b93a1e2a1ba7918debe7420f8731043`). This file records what Contract
+PR #135 actually proved (docs/schema/fixtures plus test-only schema-stage
+conformance) and separates it from the implementation-PR and real-lab evidence
+tracked in Implementation PR #136 (`um/docs/um-lt-implementation-evidence.md`)
+and Issue #127. No PASS is claimed here for items outside Contract PR #135's
+scope.
 
-- Branch / PR: `docs/um-127-linux-traffic-rev7`, PR #135 (Draft).
+- Branch / PR: `docs/um-127-linux-traffic-rev7`, PR #135 (**MERGED**).
 - Base: `main` `3bf1fadf32f84aead0433b1534619cb9820d2e44` (UM-C closure).
-- Independently reviewed HEAD: `1aa71abedc782e69b1cfcb5d3efe63d1cbc4ed3e`
-  (tree `29bd804c5f305fc405f921130aaa69828d8d964c`, 6 commits from base).
-  Its exact-head **Unified Monitor Go** workflow run `46156909313` completed all
-  five jobs success (`native` ubuntu-24.04 + windows-2022, `linux-race`,
-  `coverage`, `govulncheck`). This review-fix commit follows that head; its own
-  exact-head CI and PR head/tree/commit count are recorded in the PR body after
-  the commit and are not self-referenced here. Quality-owned workflows are not
-  claimed green by this contract PR (the Windows EXE/quality job was rerun and is
-  outside this package's claim).
+- Reviewed contract HEAD: `f24cc3d15ce87fa0ca746e199d3a3a5fef34b0ce`
+  (merged via ordinary Merge Commit `8a3759ba1e9b830dc0cf7f93c25b69b9096fc3e3`,
+  parents `3bf1fadf32f84aead0433b1534619cb9820d2e44` +
+  `f24cc3d15ce87fa0ca746e199d3a3a5fef34b0ce`, merged tree
+  `834d99610b93a1e2a1ba7918debe7420f8731043`).
+- Exact-head contract CI (`f24cc3d1`): **30/30 SUCCESS** (Unified Monitor Go
+  `46177462500`, p6b2 `46177462474`, monitor-packaging `46177462475`, shell
+  `46177462550`, HY2 `46177462527`, quality-receiver `46177462549`).
+- Post-merge `main` CI (`8a3759ba`): **all SUCCESS** (Unified Monitor Go
+  `46178501631`, p6b2 `46178501719`, monitor-packaging `46178501639`, shell
+  `46178501781`, quality `46178501663`, HY2 `46178501674`).
+- Reviews & merge authorization: independent contract delta review verdict
+  **CLEAN** (`f24cc3d1`); Codex Review completed with 0 findings; Owner
+  conditional merge authorization exercised on 2026-11-28.
+- Earlier reviewed intermediate HEAD `1aa71abedc782e69b1cfcb5d3efe63d1cbc4ed3e`
+  (tree `29bd804c5f305fc405f921130aaa69828d8d964c`, Unified Monitor Go run
+  `46156909313`) preceded the review-fix commits that culminated in `f24cc3d1`.
+- Frozen machine-readable artifacts under `docs/um/contracts/v1/rev7/` remain
+  byte-identical to `8a3759ba` (internal pre-merge status/description strings
+  left untouched).
+- Implementation & runtime acceptance record: Implementation PR #136
+  (`um/docs/um-lt-implementation-evidence.md`) and Issue #127.
 - Normative texts: [`um-a/04-node-protocol-v1.rev7.md`](um-a/04-node-protocol-v1.rev7.md),
   [`contracts/v1/rev7/`](contracts/v1/rev7/),
   [`um-lt-architecture.md`](um-lt-architecture.md),
@@ -38,7 +55,7 @@ PR or real labs as **NOT RUN**. No PASS is claimed for a NOT RUN item.
 | `docs/um/contracts/v1/rev7/examples/agent-config.json` | synthetic rev-7 config positive fixture |
 | `docs/um/contracts/v1/rev7/examples/traffic-export.json` | synthetic monitor export positive fixture |
 | `docs/um/contracts/v1/rev7/negative-vectors.json` | 55 machine-readable negative/gating vectors: 31 `json_schema`, 18 `implementation_semantic`, 1 `platform_isolation`, 5 `config_generation`; includes 18 export-file vectors and 5 `CFG-REV7` mappings |
-| `docs/um/um-a/04-node-protocol-v1.rev7.md` | candidate normative overlay (source, export transport, report semantics, numeric/epoch/freshness rules, center sentinel/storage/query rules, compatibility, no-weakening, conformance, provenance) |
+| `docs/um/um-a/04-node-protocol-v1.rev7.md` | published/frozen normative overlay (source, export transport, report semantics, numeric/epoch/freshness rules, center sentinel/storage/query rules, compatibility, no-weakening, conformance, provenance) |
 | `docs/um/um-lt-*.md` (architecture, data semantics, source audit, compatibility, capacity, runbook, scope/acceptance, owner decisions, this file) | design/audit/operations/acceptance/decision records |
 | `um/internal/schema/rev7_schema_test.go` | **test-only** contract conformance: compiles the rev-7 overlay and validates all three positive fixtures |
 | `um/internal/schema/rev7_negative_vectors_test.go` | **test-only** contract conformance: executes every `json_schema`-stage vector (report/config/export), pins unique ids/stage split/CFG rule mapping and the two raw-body lexical cases |
@@ -114,9 +131,9 @@ exact-command evidence before any production claim.
 | E-10 | Capacity/perf: measured row/byte ratio, 150-node/30-day accelerated retention, query p95, disk-pressure/backup interplay | **NOT RUN** (production acceptance = **UM-E**) |
 | E-11 | End-to-end real protocol lab (synthetic local): monitor → export → agent → center → query, including epoch reset and stale/unavailable/status-only paths (`um/deploy/lab/**`, `tests/um-lt/**` planned by the lab workstream) | **NOT RUN** |
 | E-12 | Real Reality/Hysteria2 inbound acceptance (Issue #127 blocker) | **NOT RUN** — must not be claimed until executed |
-| E-13 | Independent review of the rev-7 contract and of the implementation security/semantics | **PENDING** (contract PR) / NOT RUN (implementation) |
-| E-14 | Exact-head CI for the review-fix commit of this contract PR (all required checks) | **PENDING** — recorded in PR #135 after the commit, not claimed here; reviewed head `1aa71abe` Unified Go run `46156909313` is the last green Unified run cited |
-| E-15 | Owner conditional merge authorization exercised by the normal Merge Commit | **PENDING** — author does not merge; pre-merge is not publication |
+| E-13 | Independent review of the rev-7 contract and of the implementation security/semantics | **PASS (CLEAN)** for Contract PR #135 (`f24cc3d1`; Codex Review 0 findings) / tracked in Implementation PR #136 |
+| E-14 | Exact-head CI for Contract PR #135 (`f24cc3d1`) and post-merge `main` (`8a3759ba`) | **PASS** — exact-head 30/30 SUCCESS (`46177462500` et al.) and post-merge `main` all SUCCESS (`46178501631` et al.) |
+| E-15 | Owner conditional merge authorization exercised by the normal Merge Commit | **PASS (MERGED)** — ordinary Merge Commit `8a3759ba1e9b830dc0cf7f93c25b69b9096fc3e3` on 2026-11-28 |
 | E-16 | `CFG-REV7` real center config-generation test: unknown/`<1.1.0` ⇒ `monitor_export` key absent entirely; signed `>=1.1.0` ⇒ included on the next pull; later older version ⇒ absent again; key never emitted for Windows/unknown class; comparator boundary cases (`1.0.999`, `1.1.0`, `2.0.0`, suffix handling) | **NOT RUN** (contract-PR documents/vectors only) |
 | E-17 | Sentinel/status-only storage/query: sentinel stores status metadata only and zero epoch never keyed in `traffic_epoch`/bucket rows; status-only real-epoch form creates no value/bucket rows; both supersede previous latest as unavailable; query renders UNKNOWN/UNAVAILABLE; all-unavailable valid export path | **NOT RUN** (documented rules only) |
 
@@ -162,8 +179,15 @@ Holds: PRODUCTION HOLD / R1 HOLD / singbox_api DISABLED / P1-10 FAIL / UM-F DEFE
   preserves the frozen rev-5/rev-6 base shape and the no-weakening rules. The
   schema-stage vectors and positive fixtures are **executed** by the test-only
   contract conformance tests (`go test ./internal/schema -run 'TestRev7'`), and
-  the reviewed head's Unified Monitor Go CI run `46156909313` is green.
-- It is a **candidate formal overlay pending review/CI**, not published/frozen;
-  the implementation-semantic evidence and every real lab remain **NOT RUN**.
-- The contract author does not merge, does not enable the source in any
-  environment, and makes no production claim.
+  both reviewed contract HEAD `f24cc3d1` (Unified Monitor Go `46177462500`, 30/30
+  CI SUCCESS) and post-merge `main` `8a3759ba` (Unified Monitor Go `46178501631`,
+  all CI SUCCESS) are green.
+- The rev-7 contract package is **PUBLISHED / FROZEN** on `main` via PR #135
+  (`8a3759ba1e9b830dc0cf7f93c25b69b9096fc3e3`, reviewed HEAD `f24cc3d1`, tree
+  `834d9961`): exact-head CI 30/30 SUCCESS, post-merge `main` CI all SUCCESS,
+  independent delta review CLEAN, Codex Review completed with 0 findings.
+- Contract PR #135 remained contract-only; runtime implementation, real-protocol
+  labs, installation matrix and source-authorization execution evidence are
+  tracked separately in Implementation PR #136
+  (`um/docs/um-lt-implementation-evidence.md`) and Issue #127. No production
+  claim is made by this contract record.

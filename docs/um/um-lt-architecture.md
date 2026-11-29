@@ -1,8 +1,12 @@
 # UM-LT — Linux read-only traffic data source: architecture and trust boundaries
 
-Status: **CANDIDATE design for the rev-7 contract package — docs/schema/fixtures
-only, pending independent review/CI and the Owner's conditional merge
-authorization. NOT published/frozen, NOT merged, NOT implemented.** No
+Status: **PUBLISHED / FROZEN architecture for the rev-7 contract package on
+`main`** (merged via PR #135 ordinary Merge Commit
+`8a3759ba1e9b830dc0cf7f93c25b69b9096fc3e3` on 2026-11-28, reviewed contract HEAD
+`f24cc3d15ce87fa0ca746e199d3a3a5fef34b0ce`, tree
+`834d99610b93a1e2a1ba7918debe7420f8731043`). Implementation and runtime
+acceptance evidence are tracked separately in Implementation PR #136
+(`um/docs/um-lt-implementation-evidence.md`) and Issue #127. No
 production deployment, no `service.api` enablement, no new write-capable
 credential holder and no paid/VPS/Cloudflare resource is authorized or used.
 Normative protocol text: [`um-a/04-node-protocol-v1.rev7.md`](um-a/04-node-protocol-v1.rev7.md).
