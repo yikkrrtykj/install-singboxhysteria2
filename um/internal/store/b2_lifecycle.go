@@ -388,7 +388,7 @@ func (s *Store) ArchiveEvent(ctx context.Context, eventID string, now int64) err
 		EventArchived, now, purgeAfter, now, eventID); err != nil {
 		return fmt.Errorf("store: archive event: %w", err)
 	}
-	if _, err := appendLedgerTx(ctx, tx, now, "event_archived", eventID, ledgerDetailHash(fmt.Sprintf("T=%d", now))); err != nil {
+	if _, err := appendLedgerTx(ctx, tx, s, now, "event_archived", eventID, ledgerDetailHash(fmt.Sprintf("T=%d", now))); err != nil {
 		return err
 	}
 	if err := appendAuditFromContextTxFields(ctx, tx, "ok", "event", eventID); err != nil {

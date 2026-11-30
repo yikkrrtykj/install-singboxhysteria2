@@ -114,6 +114,13 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("open security ledger: %w", err)
 	}
+	// Wire the independent ledger as the store's fact sink. From here on EVERY
+	// security mutation appends its fact to this file (fsynced) BEFORE the database
+	// commit, so after a restore the ledger can prove which revocations happened even
+	// though the database rewind lost them. Without this the ledger stays empty and
+	// the restore gate has nothing to reconcile against.
+	st.SetLedgerAppender(securityLedger)
+
 	ledgerSeq, ledgerHead := securityLedger.Head()
 	log.Printf("um-center: security ledger verified seq=%d head=%s engine=%s",
 		ledgerSeq, ledgerHead[:16], st.RuntimeDialect())

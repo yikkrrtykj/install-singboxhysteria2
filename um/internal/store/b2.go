@@ -145,7 +145,7 @@ func (s *Store) CreateEnrollToken(ctx context.Context, tokenHash, eventID, nodeC
 		}
 		return fmt.Errorf("store: create enrollment token: %w", err)
 	}
-	if _, err := appendLedgerTx(ctx, tx, now, "enroll_token_created", eventID, ledgerDetailHash(tokenHash+"|"+nodeClass)); err != nil {
+	if _, err := appendLedgerTx(ctx, tx, s, now, "enroll_token_created", eventID, ledgerDetailHash(tokenHash+"|"+nodeClass)); err != nil {
 		return err
 	}
 	if err := appendAuditFromContextTxFields(ctx, tx, "ok", "enroll_token", eventID); err != nil {
@@ -264,7 +264,7 @@ func (s *Store) Enroll(ctx context.Context, tokenHash, nodeClass, hostOS, public
 	if err := insertNodeConfig(ctx, tx, cfg); err != nil {
 		return EnrolledIdentity{}, err
 	}
-	if _, err := appendLedgerTx(ctx, tx, now, "node_enrolled", nodeID,
+	if _, err := appendLedgerTx(ctx, tx, s, now, "node_enrolled", nodeID,
 		ledgerDetailHash(tokenEvent+"|"+nodeClass+"|"+keyID)); err != nil {
 		return EnrolledIdentity{}, err
 	}
@@ -503,7 +503,7 @@ func (t *Tx) AbortRotationTx(ctx context.Context, nodeID, nonce string, now int6
 		RotationAborted, nodeID, nonce); err != nil {
 		return fmt.Errorf("store: abort rotation: %w", err)
 	}
-	if _, err := appendLedgerTx(ctx, t.tx, now, "rotation_aborted", nodeID, ledgerDetailHash(nonce+"|"+r.NewKeyID)); err != nil {
+	if _, err := appendLedgerTx(ctx, t.tx, t.store, now, "rotation_aborted", nodeID, ledgerDetailHash(nonce+"|"+r.NewKeyID)); err != nil {
 		return err
 	}
 	return nil
@@ -513,7 +513,7 @@ func (t *Tx) AbortRotationTx(ctx context.Context, nodeID, nonce string, now int6
 // It must be used instead of Store.AppendLedger while a transaction is open (the
 // store has one SQLite writer connection).
 func (t *Tx) AppendLedger(ctx context.Context, at int64, kind, subject, detailSHA string) error {
-	_, err := appendLedgerTx(ctx, t.tx, at, kind, subject, detailSHA)
+	_, err := appendLedgerTx(ctx, t.tx, t.store, at, kind, subject, detailSHA)
 	return err
 }
 
@@ -580,7 +580,7 @@ func (t *Tx) CreateRotationTx(ctx context.Context, r RotationRecord, newPublicKe
 		}
 		return fmt.Errorf("store: create rotation: %w", err)
 	}
-	if _, err := appendLedgerTx(ctx, t.tx, r.CreatedAt, "rotation_started", r.NodeID, ledgerDetailHash(r.Nonce+"|"+keyID)); err != nil {
+	if _, err := appendLedgerTx(ctx, t.tx, t.store, r.CreatedAt, "rotation_started", r.NodeID, ledgerDetailHash(r.Nonce+"|"+keyID)); err != nil {
 		return err
 	}
 	return nil
@@ -621,7 +621,7 @@ func (t *Tx) ConfirmRotationTx(ctx context.Context, nodeID, nonce string, now in
 	}
 	r.State = RotationConfirmed
 	r.ConfirmedAt = &now
-	if _, err := appendLedgerTx(ctx, t.tx, now, "rotation_confirmed", nodeID, ledgerDetailHash(nonce+"|"+r.NewKeyID)); err != nil {
+	if _, err := appendLedgerTx(ctx, t.tx, t.store, now, "rotation_confirmed", nodeID, ledgerDetailHash(nonce+"|"+r.NewKeyID)); err != nil {
 		return RotationRecord{}, err
 	}
 	return r, nil
@@ -662,7 +662,7 @@ func (s *Store) AbortExpiredRotations(ctx context.Context, now int64) (int, erro
 			RotationAborted, e.node, e.nonce); err != nil {
 			return 0, err
 		}
-		if _, err := appendLedgerTx(ctx, tx, now, "rotation_aborted", e.node,
+		if _, err := appendLedgerTx(ctx, tx, s, now, "rotation_aborted", e.node,
 			ledgerDetailHash(e.nonce)); err != nil {
 			return 0, err
 		}
@@ -707,7 +707,7 @@ func (s *Store) RevokeNode(ctx context.Context, nodeID string, now int64) error 
 		return fmt.Errorf("store: abort node rotations: %w", err)
 	}
 	actor := auditActorFromContext(ctx, "admin")
-	if _, err := appendLedgerTx(ctx, tx, now, "node_revoked", nodeID, ledgerDetailHash(actor)); err != nil {
+	if _, err := appendLedgerTx(ctx, tx, s, now, "node_revoked", nodeID, ledgerDetailHash(actor)); err != nil {
 		return err
 	}
 	if err := appendAuditFromContextTxFields(ctx, tx, "ok", "node", eventID); err != nil {
@@ -748,7 +748,7 @@ func (s *Store) RevokeKey(ctx context.Context, nodeID, keyID string, now int64) 
 		RotationAborted, nodeID, keyID, keyID, RotationAwaitingProof); err != nil {
 		return fmt.Errorf("store: abort key rotation: %w", err)
 	}
-	if _, err := appendLedgerTx(ctx, tx, now, "key_revoked", nodeID, ledgerDetailHash(keyID)); err != nil {
+	if _, err := appendLedgerTx(ctx, tx, s, now, "key_revoked", nodeID, ledgerDetailHash(keyID)); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -963,7 +963,7 @@ func (s *Store) UpdateNodeConfig(ctx context.Context, nodeID string, sources map
 		nodeID, node.EventID, cfg.ConfigVersion, now, string(src), string(tagsJSON), cfg.CadenceSeconds, cfg.DeviceSalt); err != nil {
 		return NodeConfig{}, fmt.Errorf("store: insert config history: %w", err)
 	}
-	if _, err := appendLedgerTx(ctx, tx, now, "config_update", nodeID, ledgerDetailHash(fmt.Sprintf("v%d", cfg.ConfigVersion))); err != nil {
+	if _, err := appendLedgerTx(ctx, tx, s, now, "config_update", nodeID, ledgerDetailHash(fmt.Sprintf("v%d", cfg.ConfigVersion))); err != nil {
 		return NodeConfig{}, err
 	}
 	if err := appendAuditFromContextTxFields(ctx, tx, "ok", "node_config", node.EventID); err != nil {
@@ -1080,7 +1080,15 @@ func ledgerDetailHash(value string) string {
 }
 
 // appendLedgerTx appends a security-ledger entry inside an existing transaction.
-func appendLedgerTx(ctx context.Context, tx *sql.Tx, at int64, kind, subject, detailSHA string) (string, error) {
+// appendLedgerTx writes one security fact. It writes BOTH the in-database mirror
+// (participating in the caller's transaction) and — when a ledger appender is
+// wired — the independent ledger, which is fsynced before the caller commits.
+//
+// DURABLE-ACK ORDERING: if the independent append fails the mutation is aborted,
+// so the Center can never report a security change the authority did not record.
+// The reverse (ledger written, DB commit fails) is safe: the fact stays pending and
+// the restore gate quarantines.
+func appendLedgerTx(ctx context.Context, tx *sql.Tx, store *Store, at int64, kind, subject, detailSHA string) (string, error) {
 	prev := ledgerGenesisHash
 	err := tx.QueryRowContext(ctx, `SELECT entry_hash FROM security_ledger ORDER BY seq DESC LIMIT 1`).Scan(&prev)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -1091,6 +1099,11 @@ func appendLedgerTx(ctx context.Context, tx *sql.Tx, at int64, kind, subject, de
 		`INSERT INTO security_ledger(at,kind,subject,detail_sha256,prev_hash,entry_hash) VALUES(?,?,?,?,?,?)`,
 		at, kind, subject, detailSHA, prev, hash); err != nil {
 		return "", fmt.Errorf("store: append ledger entry: %w", err)
+	}
+	if store != nil && store.ledgerAppender != nil {
+		if err := store.ledgerAppender.AppendFact(at, kind, subject, detailSHA); err != nil {
+			return "", fmt.Errorf("store: append independent security ledger: %w", err)
+		}
 	}
 	return hash, nil
 }
@@ -1209,7 +1222,7 @@ func (s *Store) ApplyIngest(
 			return protocol.Result{}, "", fmt.Errorf("store: update node last seen: %w", err)
 		}
 		if result.AuditGap && current.HighestGen > 0 {
-			if _, err := appendLedgerTx(ctx, tx, now, "boot_generation_gap", nodeID,
+			if _, err := appendLedgerTx(ctx, tx, s, now, "boot_generation_gap", nodeID,
 				ledgerDetailHash(fmt.Sprintf("%d->%d", current.HighestGen, a.Gen))); err != nil {
 				return protocol.Result{}, "", err
 			}

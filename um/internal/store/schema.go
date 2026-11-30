@@ -63,6 +63,21 @@ const (
 	dialectPostgres
 )
 
+// ledgerAppender is the process-wide INDEPENDENT security ledger. The in-database
+// security_ledger table is a mirror only: contract 14 §6.5 makes the external,
+// signed, append-only file the authority across a restore. This interface lets the
+// store write that authority without importing the ledger package.
+type ledgerAppender interface {
+	// AppendFact durably appends one fact and returns only after the record is
+	// fsynced. It MUST be called BEFORE the database commit.
+	AppendFact(at int64, kind, subject, detailSHA string) error
+}
+
+// SetLedgerAppender wires the independent ledger. The Center sets this at startup.
+// A nil appender means only the in-DB mirror is written — acceptable for tests,
+// never for the production runtime.
+func (s *Store) SetLedgerAppender(appender ledgerAppender) { s.ledgerAppender = appender }
+
 type Store struct {
 	db   *sql.DB
 	path string
@@ -80,6 +95,10 @@ type Store struct {
 	// ingestHook is a test-only fault injection point inside the authenticated
 	// ingest transaction (after high-water/dedupe writes, before commit).
 	ingestHook func(string) error
+	// ledgerAppender is the INDEPENDENT security ledger (the authority across a
+	// restore). nil means only the in-database mirror is written, which the Center
+	// runtime never allows for production.
+	ledgerAppender ledgerAppender
 	// overlapBudgetOverride is a test-only active-only planning basis override.
 	overlapBudgetOverride int64
 	// purgeMu guards purgeLocks; purgeLocks serializes PurgeEvent per event.

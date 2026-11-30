@@ -469,7 +469,7 @@ func (s *Store) CreateEvent(ctx context.Context, eventID, displayName string, no
 		}
 		return EventRecord{}, fmt.Errorf("store: create event catalog: %w", err)
 	}
-	if _, err := appendLedgerTx(ctx, tx, now, "event_created", eventID, ledgerDetailHash(name)); err != nil {
+	if _, err := appendLedgerTx(ctx, tx, s, now, "event_created", eventID, ledgerDetailHash(name)); err != nil {
 		return EventRecord{}, err
 	}
 	if err := appendAuditFromContextTxFields(ctx, tx, "ok", "event", eventID); err != nil {
@@ -961,7 +961,7 @@ func (s *Store) RevokeEnrollToken(ctx context.Context, eventID, tokenHash string
 		return ErrTokenUsed
 	}
 	actor := auditActorFromContext(ctx, "admin")
-	if _, err := appendLedgerTx(ctx, tx, now, "enroll_token_revoked", eventID,
+	if _, err := appendLedgerTx(ctx, tx, s, now, "enroll_token_revoked", eventID,
 		ledgerDetailHash(tokenHash+"|"+actor)); err != nil {
 		return err
 	}
@@ -1023,7 +1023,7 @@ func (s *Store) SetAlias(ctx context.Context, eventID, targetType, targetKey, di
 		return Alias{}, fmt.Errorf("store: begin alias write: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := (&Tx{tx: tx, dialect: s.dialect}).EventActiveTx(ctx, eventID); err != nil {
+	if _, err := (&Tx{tx: tx, dialect: s.dialect, store: s}).EventActiveTx(ctx, eventID); err != nil {
 		return Alias{}, err
 	}
 	if targetType == AliasTargetNode {
@@ -1145,7 +1145,7 @@ func (s *Store) DeleteAlias(ctx context.Context, eventID, targetType, targetKey,
 		return fmt.Errorf("store: begin alias delete: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := (&Tx{tx: tx, dialect: s.dialect}).EventActiveTx(ctx, eventID); err != nil {
+	if _, err := (&Tx{tx: tx, dialect: s.dialect, store: s}).EventActiveTx(ctx, eventID); err != nil {
 		return err
 	}
 	result, err := tx.ExecContext(ctx,

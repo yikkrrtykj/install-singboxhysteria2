@@ -264,7 +264,7 @@ func (s *Store) BootstrapAuthUser(ctx context.Context, username, passwordHash st
 		}
 		return AuthUser{}, fmt.Errorf("store: bootstrap auth user: %w", err)
 	}
-	if _, err := appendLedgerTx(ctx, tx, now, "umc_bootstrap_admin", userID, ledgerDetailHash("bootstrap")); err != nil {
+	if _, err := appendLedgerTx(ctx, tx, s, now, "umc_bootstrap_admin", userID, ledgerDetailHash("bootstrap")); err != nil {
 		return AuthUser{}, err
 	}
 	if err := AppendAuditTx(ctx, tx, AuditMeta{Actor: "local-bootstrap", Role: AuthRolePlatformAdmin,
@@ -389,7 +389,7 @@ func (s *Store) SetAuthUserEnabled(ctx context.Context, userID string, enabled b
 			return err
 		}
 	}
-	if err := appendAuthMutationTx(ctx, tx, nowUnix()); err != nil {
+	if err := appendAuthMutationTx(ctx, tx, s, nowUnix()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -450,7 +450,7 @@ func (s *Store) SetAuthUserRoleAndScopes(ctx context.Context, userID, role strin
 	if _, err := tx.ExecContext(ctx, `UPDATE umc_sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL`, now, userID); err != nil {
 		return err
 	}
-	if err := appendAuthMutationTx(ctx, tx, nowUnix()); err != nil {
+	if err := appendAuthMutationTx(ctx, tx, s, nowUnix()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -476,7 +476,7 @@ func (s *Store) SetAuthUserPassword(ctx context.Context, userID, passwordHash st
 	if _, err := tx.ExecContext(ctx, `UPDATE umc_sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL`, now, userID); err != nil {
 		return err
 	}
-	if err := appendAuthMutationTx(ctx, tx, nowUnix()); err != nil {
+	if err := appendAuthMutationTx(ctx, tx, s, nowUnix()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -508,7 +508,7 @@ func (s *Store) SetAuthUserTOTP(ctx context.Context, userID string, secret []byt
 	if _, err := tx.ExecContext(ctx, `UPDATE umc_sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL`, now, userID); err != nil {
 		return err
 	}
-	if err := appendAuthMutationTx(ctx, tx, nowUnix()); err != nil {
+	if err := appendAuthMutationTx(ctx, tx, s, nowUnix()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -549,7 +549,7 @@ func (s *Store) ConsumeTOTPCounter(ctx context.Context, userID string, counter i
 		counter, now, userID); err != nil {
 		return err
 	}
-	if err := appendAuthMutationTx(ctx, tx, nowUnix()); err != nil {
+	if err := appendAuthMutationTx(ctx, tx, s, nowUnix()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -578,7 +578,7 @@ func (s *Store) ReplaceRecoveryCodes(ctx context.Context, userID string, hashes 
 	if _, err := tx.ExecContext(ctx, `UPDATE umc_users SET updated_at=? WHERE user_id=?`, now, userID); err != nil {
 		return err
 	}
-	if err := appendAuthMutationTx(ctx, tx, nowUnix()); err != nil {
+	if err := appendAuthMutationTx(ctx, tx, s, nowUnix()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -618,7 +618,7 @@ func (s *Store) ConsumeRecoveryCode(ctx context.Context, userID, hash string, no
 	if _, err := tx.ExecContext(ctx, `UPDATE umc_sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL`, now, userID); err != nil {
 		return err
 	}
-	if err := appendAuthMutationTx(ctx, tx, nowUnix()); err != nil {
+	if err := appendAuthMutationTx(ctx, tx, s, nowUnix()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -723,7 +723,7 @@ func (s *Store) CreateSession(ctx context.Context, sess AuthSession) error {
 		pending, pendingAt, sess.CreatedAt, sess.LastSeenAt, sess.IdleExpiresAt, sess.AbsoluteExpiresAt, sess.AuthEpoch); err != nil {
 		return err
 	}
-	if err := appendAuthMutationTx(ctx, tx, nowUnix()); err != nil {
+	if err := appendAuthMutationTx(ctx, tx, s, nowUnix()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -780,7 +780,7 @@ func (s *Store) RevokeSessionByPublicID(ctx context.Context, publicID string, no
 	if n, _ := res.RowsAffected(); n != 1 {
 		return ErrAuthSessionUnknown
 	}
-	if err := appendAuthMutationTx(ctx, tx, now); err != nil {
+	if err := appendAuthMutationTx(ctx, tx, s, now); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -799,7 +799,7 @@ func (s *Store) RevokeSession(ctx context.Context, idHash string, now int64) err
 	if n, _ := res.RowsAffected(); n != 1 {
 		return ErrAuthSessionUnknown
 	}
-	if err := appendAuthMutationTx(ctx, tx, now); err != nil {
+	if err := appendAuthMutationTx(ctx, tx, s, now); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -815,7 +815,7 @@ func (s *Store) RevokeUserSessions(ctx context.Context, userID string, now int64
 	if err != nil {
 		return 0, err
 	}
-	if err := appendAuthMutationTx(ctx, tx, now); err != nil {
+	if err := appendAuthMutationTx(ctx, tx, s, now); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -878,7 +878,7 @@ func (s *Store) RotateSession(ctx context.Context, oldHash string, next AuthSess
 		pending, pendingAt, next.CreatedAt, next.LastSeenAt, next.IdleExpiresAt, next.AbsoluteExpiresAt, next.AuthEpoch); err != nil {
 		return err
 	}
-	if err := appendAuthMutationTx(ctx, tx, nowUnix()); err != nil {
+	if err := appendAuthMutationTx(ctx, tx, s, nowUnix()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -955,7 +955,7 @@ func (s *Store) CompleteTOTPLogin(ctx context.Context, userID string, expectedEp
 		nil, nil, next.CreatedAt, next.LastSeenAt, next.IdleExpiresAt, next.AbsoluteExpiresAt, expectedEpoch); err != nil {
 		return err
 	}
-	if err := appendAuthMutationTx(ctx, tx, now); err != nil {
+	if err := appendAuthMutationTx(ctx, tx, s, now); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1082,7 +1082,7 @@ func (s *Store) ResetAuthUserForLocalRecovery(ctx context.Context, userID, passw
 	if _, err := tx.ExecContext(ctx, `UPDATE umc_sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL`, now, userID); err != nil {
 		return err
 	}
-	if err := appendAuthMutationTx(ctx, tx, nowUnix()); err != nil {
+	if err := appendAuthMutationTx(ctx, tx, s, nowUnix()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1101,10 +1101,10 @@ func (s *Store) RecordAuthLedger(ctx context.Context, kind, subject, detailHash 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := appendLedgerTx(ctx, tx, now, kind, subject, detailHash); err != nil {
+	if _, err := appendLedgerTx(ctx, tx, s, now, kind, subject, detailHash); err != nil {
 		return err
 	}
-	if err := appendAuthMutationTx(ctx, tx, nowUnix()); err != nil {
+	if err := appendAuthMutationTx(ctx, tx, s, nowUnix()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1134,7 +1134,7 @@ func WithAuthMutation(ctx context.Context, meta AuthMutationMeta) context.Contex
 	return context.WithValue(ctx, authMutationContextKey{}, meta)
 }
 
-func appendAuthMutationTx(ctx context.Context, tx *sql.Tx, now int64) error {
+func appendAuthMutationTx(ctx context.Context, tx *sql.Tx, store *Store, now int64) error {
 	meta, ok := ctx.Value(authMutationContextKey{}).(AuthMutationMeta)
 	if !ok {
 		return nil
@@ -1148,7 +1148,7 @@ func appendAuthMutationTx(ctx context.Context, tx *sql.Tx, now int64) error {
 		if meta.LedgerSubject == "" || meta.LedgerDetailHash == "" {
 			return errors.New("store: incomplete auth ledger metadata")
 		}
-		if _, err := appendLedgerTx(ctx, tx, now, meta.LedgerKind, meta.LedgerSubject, meta.LedgerDetailHash); err != nil {
+		if _, err := appendLedgerTx(ctx, tx, store, now, meta.LedgerKind, meta.LedgerSubject, meta.LedgerDetailHash); err != nil {
 			return err
 		}
 	}
@@ -1197,7 +1197,7 @@ func (s *Store) RecordTOTPFailure(ctx context.Context, userID string, now, thres
 			return 0, err
 		}
 	}
-	if err := appendAuthMutationTx(ctx, tx, now); err != nil {
+	if err := appendAuthMutationTx(ctx, tx, s, now); err != nil {
 		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1310,7 +1310,7 @@ func (s *Store) CompleteTOTPSetup(ctx context.Context, userID string, expectedEp
 		nil, nil, next.CreatedAt, next.LastSeenAt, next.IdleExpiresAt, next.AbsoluteExpiresAt, newEpoch); err != nil {
 		return err
 	}
-	if err := appendAuthMutationTx(ctx, tx, now); err != nil {
+	if err := appendAuthMutationTx(ctx, tx, s, now); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -1380,7 +1380,7 @@ func (s *Store) ConsumeRecoveryCodeAndStartSetup(ctx context.Context, userID str
 		sealedSecret, now, next.CreatedAt, next.LastSeenAt, next.IdleExpiresAt, next.AbsoluteExpiresAt, next.AuthEpoch); err != nil {
 		return err
 	}
-	if err := appendAuthMutationTx(ctx, tx, now); err != nil {
+	if err := appendAuthMutationTx(ctx, tx, s, now); err != nil {
 		return err
 	}
 	return tx.Commit()

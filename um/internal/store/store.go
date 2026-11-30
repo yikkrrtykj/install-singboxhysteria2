@@ -233,6 +233,10 @@ type execQuerier interface {
 type Tx struct {
 	tx      *sql.Tx
 	dialect dialect
+	// store is the owning Store. It is needed by transaction helpers that must
+	// reach process-wide facilities — above all the INDEPENDENT security ledger,
+	// which must be appended (and fsynced) BEFORE the database commit.
+	store *Store
 }
 
 // WithTx runs fn inside one SQLite transaction. On any error the transaction is
@@ -250,7 +254,7 @@ func (s *Store) WithTx(ctx context.Context, fn func(*Tx) error) error {
 			_ = tx.Rollback()
 		}
 	}()
-	if err := fn(&Tx{tx: tx, dialect: s.dialect}); err != nil {
+	if err := fn(&Tx{tx: tx, dialect: s.dialect, store: s}); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -739,7 +743,7 @@ func (s *Store) ApplyTransport(ctx context.Context, nodeID string, attempt proto
 			return protocol.Result{}, fmt.Errorf("store: update node last seen: %w", err)
 		}
 		if apply != nil {
-			if err := apply(&Tx{tx: tx, dialect: s.dialect}); err != nil {
+			if err := apply(&Tx{tx: tx, dialect: s.dialect, store: s}); err != nil {
 				// Deferred rollback reverts the high-water writes above. Return
 				// a zero Result: no caller may mistake this for a committed
 				// success or emit an ACK.
@@ -825,7 +829,7 @@ func (s *Store) createMappingVersion(ctx context.Context, eventID, windowsNodeID
 	defer func() { _ = tx.Rollback() }()
 	// A mapping write is a normal event mutation: it must obey the same durable
 	// purge/graveyard/archive lifecycle gate as ingest/enrollment/config writes.
-	if _, err := (&Tx{tx: tx, dialect: s.dialect}).EventActiveTx(ctx, eventID); err != nil {
+	if _, err := (&Tx{tx: tx, dialect: s.dialect, store: s}).EventActiveTx(ctx, eventID); err != nil {
 		return err
 	}
 
@@ -921,7 +925,7 @@ func (s *Store) createMappingVersion(ctx context.Context, eventID, windowsNodeID
 	// UM-B4: the mapping write is an administrative security-state change. Record
 	// it in the hash-chained ledger and the scoped admin audit in the same
 	// transaction, naming the operator that created it.
-	if _, err := appendLedgerTx(ctx, tx, now, "route_mapping_created", eventID,
+	if _, err := appendLedgerTx(ctx, tx, s, now, "route_mapping_created", eventID,
 		ledgerDetailHash(fmt.Sprintf("%s|%d|%s", windowsNodeID, version, createdBy))); err != nil {
 		return err
 	}

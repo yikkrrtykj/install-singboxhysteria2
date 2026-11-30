@@ -643,3 +643,56 @@ func sameFactBody(a, b Record) bool {
 		a.Result == b.Result &&
 		a.DetailSHA == b.DetailSHA
 }
+
+// AppendFact implements the store's ledgerAppender contract: it durably appends one
+// security fact and returns only after the record is fsynced. The store calls this
+// INSIDE the mutation transaction but BEFORE the database commit, which is what
+// makes the file ledger authoritative over a restore.
+//
+// Actor is deliberately a fixed system marker: the store already records the real
+// actor in its audit trail, and the ledger's job is to prove WHICH facts happened,
+// not to duplicate RBAC attribution.
+func (l *Ledger) AppendFact(at int64, kind, subject, detailSHA string) error {
+	if subject == "" {
+		return fmt.Errorf("ledger: fact %q has no subject", kind)
+	}
+	action, ok := StoreFactKinds[kind]
+	if !ok {
+		// The external vocabulary is CLOSED and must not silently accept new words,
+		// so an unmapped kind is a hard error rather than a write. Fail-closed: the
+		// caller aborts its mutation instead of recording a fact the authority cannot
+		// interpret.
+		return fmt.Errorf("ledger: store fact kind %q has no external vocabulary mapping", kind)
+	}
+	_, err := l.Append(AppendInput{
+		At:        at,
+		Actor:     "center",
+		Action:    action,
+		Target:    subject,
+		Result:    "ok",
+		DetailSHA: detailSHA,
+	})
+	return err
+}
+
+// StoreFactKinds maps the store's internal ledger kinds onto the external ledger's
+// closed action vocabulary. Most are identical; only the two below differ. Every
+// kind the store can emit MUST appear here, otherwise the mutation fails closed
+// (which is intentional: an unmapped fact would be uninterpretable after a restore).
+var StoreFactKinds = map[string]string{
+	"node_revoked":          "node_revoked",
+	"node_enrolled":         "node_registered",
+	"key_revoked":           "key_revoked",
+	"rotation_started":      "rotation_started",
+	"rotation_confirmed":    "rotation_confirmed",
+	"rotation_aborted":      "rotation_aborted",
+	"boot_generation_gap":   "boot_generation_gap",
+	"event_created":         "event_created",
+	"event_archived":        "event_archived",
+	"event_purged":          "event_purged",
+	"route_mapping_created": "route_mapping_created",
+	"config_update":         "config_update",
+	"enroll_token_created":  "enroll_token_created",
+	"enroll_token_revoked":  "enroll_token_revoked",
+	"umc_bootstrap_admin":   "account_created",
+}

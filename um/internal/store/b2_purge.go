@@ -489,7 +489,7 @@ func (s *Store) purgeEvent(ctx context.Context, eventID, actor string, confirm b
 			now, op.OpID); err != nil {
 			return err
 		}
-		if _, err := appendLedgerTx(ctx, tx, now, "event_purged", eventID,
+		if _, err := appendLedgerTx(ctx, tx, s, now, "event_purged", eventID,
 			ledgerDetailHash(actor+"|"+counts)); err != nil {
 			return err
 		}
