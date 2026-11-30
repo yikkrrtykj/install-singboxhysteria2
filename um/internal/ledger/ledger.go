@@ -257,6 +257,19 @@ func (l *Ledger) Append(input AppendInput) (Record, error) {
 		PrevHash:  l.head,
 	}
 	record.RecordHash = recordHash(record)
+	// Idempotent retry. The realistic ambiguous case is: the caller did not
+	// observe success and retries the SAME fact, which is the fact currently at the
+	// head. Appending a second line would fork the chain and duplicate the fact, so
+	// we return the existing head record instead. A retry of anything that is NOT
+	// the current head is a genuine new fact (the ledger cannot distinguish it from
+	// a legitimate repeat) and is appended normally.
+	if l.seq > 0 {
+		if head, ok, err := l.recordAt(l.seq); err != nil {
+			return Record{}, err
+		} else if ok && sameFactBody(head, record) {
+			return head, nil
+		}
+	}
 	line, err := json.Marshal(record)
 	if err != nil {
 		return Record{}, fmt.Errorf("ledger: encode record: %w", err)
@@ -579,3 +592,54 @@ func init() {
 
 // Now returns the current epoch second used for ledger records.
 func Now() int64 { return time.Now().Unix() }
+
+// recordAt returns the record stored at seq, if the ledger already has it. It is
+// used to make Append idempotent for a retried append of the same fact.
+func (l *Ledger) recordAt(seq int64) (Record, bool, error) {
+	if seq <= 0 || seq > l.seq {
+		return Record{}, false, nil
+	}
+	file, err := os.Open(l.path)
+	if err != nil {
+		return Record{}, false, fmt.Errorf("ledger: open for idempotency check: %w", err)
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 4096), MaxRecordBytes)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		record, err := decodeRecord(line)
+		if err != nil {
+			return Record{}, false, err
+		}
+		if record.Seq == seq {
+			return record, true, nil
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return Record{}, false, fmt.Errorf("ledger: read for idempotency check: %w", err)
+	}
+	return Record{}, false, nil
+}
+
+// short truncates a hash for an operator-facing message.
+func short(hash string) string {
+	if len(hash) <= 16 {
+		return hash
+	}
+	return hash[:16]
+}
+
+// sameFactBody reports whether two records describe the same security fact, i.e.
+// they agree on everything except the derived sequence number and record hash.
+func sameFactBody(a, b Record) bool {
+	return a.At == b.At &&
+		a.Actor == b.Actor &&
+		a.Action == b.Action &&
+		a.Target == b.Target &&
+		a.Result == b.Result &&
+		a.DetailSHA == b.DetailSHA
+}

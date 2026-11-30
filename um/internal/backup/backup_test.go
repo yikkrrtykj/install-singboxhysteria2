@@ -233,3 +233,28 @@ func writeKey(t *testing.T, size int) []byte {
 	}
 	return key
 }
+
+// TestBackupRefusesToOverwriteExistingArtifact proves a repeated artifact name can
+// never destroy the last good backup before the new one is verified.
+func TestBackupRefusesToOverwriteExistingArtifact(t *testing.T) {
+	dir := t.TempDir()
+	// Simulate an existing good artifact set.
+	if err := os.WriteFile(filepath.Join(dir, "nightly.payload"), []byte("good"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "nightly.manifest.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Run(t.Context(), Options{DSN: "postgres://x", OutDir: dir, Name: "nightly"})
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("existing artifact was not protected: %v", err)
+	}
+	// The previous good artifact must be untouched.
+	body, err := os.ReadFile(filepath.Join(dir, "nightly.payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != "good" {
+		t.Fatalf("previous backup was overwritten: %q", body)
+	}
+}

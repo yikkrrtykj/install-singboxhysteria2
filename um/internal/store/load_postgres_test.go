@@ -313,3 +313,78 @@ func TestPostgresAmbiguousCommitRecovery(t *testing.T) {
 	}
 	t.Logf("ambiguous commit recovery: retry classified %q, payload rows still %d", disposition, rows)
 }
+
+// TestPostgresDuplicateAfterDedupeExpiryStaysHealthy is the regression for the
+// defect the implementation review found: when `report_dedupe` has expired but the
+// `snapshots` row is still present, the insert hits the unique constraint. On
+// PostgreSQL an aborted transaction would turn the frozen `duplicate` disposition
+// into a 503, because the durable high-water commit happens later in the SAME
+// transaction. The transaction must stay healthy and the ACK must still commit.
+func TestPostgresDuplicateAfterDedupeExpiryStaysHealthy(t *testing.T) {
+	if os.Getenv("UM_E_LOAD") != "1" {
+		t.Skip("UM_E_LOAD not set: duplicate-after-expiry gate NOT-RUN")
+	}
+	if TestEngineFromEnv() != TestEnginePostgres {
+		t.Skip("requires UM_TEST_POSTGRES_DSN")
+	}
+	st := OpenForTestOnly(t)
+	ctx := context.Background()
+	now := time.Now().Unix()
+	eventID := "cd000000-1111-4111-8111-000000000001"
+	if _, err := st.CreateEvent(ctx, eventID, "DedupeExpiry", now-86400); err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+	nodeID := "cd000000-2222-4222-8222-000000000002"
+	if err := st.CreateNode(ctx, Node{NodeID: nodeID, EventID: eventID,
+		NodeClass: NodeClassLinuxVPS, State: NodeActive, CreatedAt: now - 86400}); err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	reportID := "cd000000-3333-4333-8333-000000000003"
+	record := SnapshotRecord{NodeID: nodeID, EventID: eventID,
+		NodeClass: NodeClassLinuxVPS, ReportID: reportID,
+		CollectedAt: now - 60, ReceivedAt: now, BodySHA256: "sha-dedupe-expiry",
+		Payload: []byte(`{"v":1,"type":"snapshot"}`)}
+	if err := st.WithTx(ctx, func(tx *Tx) error {
+		_, err := tx.StoreSnapshotTx(ctx, record)
+		return err
+	}); err != nil {
+		t.Fatalf("first store: %v", err)
+	}
+	// Expire the dedupe row exactly as the 8-day retention pass would, leaving the
+	// 30-day snapshot row in place.
+	if _, err := st.DBForTest().ExecContext(ctx,
+		`DELETE FROM report_dedupe WHERE node_id = $1 AND report_id = $2`, nodeID, reportID); err != nil {
+		t.Fatalf("expire dedupe: %v", err)
+	}
+	// The replay must classify as duplicate AND the transaction must still accept
+	// subsequent statements and commit.
+	var disposition ReportDisposition
+	if err := st.WithTx(ctx, func(tx *Tx) error {
+		var err error
+		disposition, err = tx.StoreSnapshotTx(ctx, record)
+		if err != nil {
+			return err
+		}
+		// A statement AFTER the duplicate would fail on an aborted transaction.
+		var one int
+		if err := tx.tx.QueryRowContext(ctx, `SELECT 1`).Scan(&one); err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("transaction did not survive the duplicate: %v", err)
+	}
+	if disposition != DispositionDuplicate {
+		t.Fatalf("disposition = %q, want duplicate", disposition)
+	}
+	var rows int
+	if err := st.DBForTest().QueryRowContext(ctx,
+		`SELECT count(*) FROM snapshots WHERE node_id = $1 AND report_id = $2`,
+		nodeID, reportID).Scan(&rows); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if rows != 1 {
+		t.Fatalf("payload rows = %d, want 1 (duplicate wrote a second row)", rows)
+	}
+	t.Log("duplicate-after-dedupe-expiry: transaction healthy, disposition duplicate, single row")
+}

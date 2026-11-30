@@ -99,7 +99,12 @@ func (s *Service) SystemStatus(ctx context.Context, p Principal) (SystemStatus, 
 
 	// Database health (PostgreSQL only; SQLite returns no Database block so the
 	// UI cannot imply a PostgreSQL cluster exists when it does not).
-	if health, err := s.st.PGHealth(ctx); err == nil && strings.TrimSpace(health.ServerVersion) != "" {
+	//
+	// A FAILED probe must alarm. Silently omitting the block would show an operator
+	// "no database configured" when the truth is "the database is unreachable".
+	if health, err := s.st.PGHealth(ctx); err != nil && s.st.RuntimeDialect() == "postgres" {
+		status.Alarms = append(status.Alarms, "database_unavailable")
+	} else if err == nil && strings.TrimSpace(health.ServerVersion) != "" {
 		status.Database = &DatabaseHealth{
 			Engine:            "postgres",
 			ServerVersion:     health.ServerVersion,

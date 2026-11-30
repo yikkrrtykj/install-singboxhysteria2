@@ -58,8 +58,12 @@ func requireBoundedTable(table string) {
 func batchDeleteSQL(d dialect, table, where string, batch int) string {
 	requireBoundedTable(table)
 	if d == dialectPostgres {
+		// ctid paging, but with a DETERMINISTIC order: without ORDER BY the engine
+		// may return any `batch` rows, so "oldest-first, resumable" (the frozen
+		// retention contract) would not hold, and repeated runs could starve a row.
+		// Ordering by ctid is a stable physical order for the duration of one pass.
 		return fmt.Sprintf(
-			`DELETE FROM %[1]s WHERE ctid IN (SELECT ctid FROM %[1]s WHERE %[2]s LIMIT %[3]d)`,
+			`DELETE FROM %[1]s WHERE ctid IN (SELECT ctid FROM %[1]s WHERE %[2]s ORDER BY ctid LIMIT %[3]d)`,
 			table, where, batch)
 	}
 	return fmt.Sprintf(

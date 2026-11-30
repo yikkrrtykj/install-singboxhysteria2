@@ -178,8 +178,18 @@ func Assess(ctx context.Context, opts Options) (Assessment, error) {
 		assessment.Reasons = append(assessment.Reasons, ReasonDatabaseStale)
 		return assessment, nil
 	}
+	// `secured` must be the highest CONTIGUOUS reflected prefix. Taking the MAX
+	// reflected sequence instead would let a later fact mask an earlier one that
+	// the restored database does not reflect — which is exactly how a revoked node
+	// would be resurrected. Walk in order and stop at the first gap.
 	secured := int64(0)
 	for _, record := range facts {
+		if record.Seq != secured+1 {
+			// The ledger itself is expected to be contiguous; a hole here is a
+			// data-integrity problem, not something to skip past.
+			assessment.Reasons = append(assessment.Reasons, ReasonLedgerUnverifiable)
+			return assessment, nil
+		}
 		fact := SecurityFact{Seq: record.Seq, At: record.At, Action: record.Action,
 			Target: record.Target, Result: record.Result, RecordHash: record.RecordHash}
 		reflected, err := opts.Observer(ctx, fact)
@@ -188,9 +198,10 @@ func Assess(ctx context.Context, opts Options) (Assessment, error) {
 			assessment.Reasons = append(assessment.Reasons, ReasonDatabaseStale)
 			return assessment, nil
 		}
-		if reflected {
-			secured = record.Seq
+		if !reflected {
+			break // everything from here on is pending, in order
 		}
+		secured = record.Seq
 	}
 	assessment.DBSecuredThrough = secured
 	for _, record := range facts {
@@ -255,6 +266,17 @@ func ValidateConfirmation(c Confirmation, assessment Assessment) error {
 	}
 	if strings.TrimSpace(c.BackupIdentity) == "" {
 		return errors.New("recovery: confirmation requires the restored backup identity")
+	}
+	// A release can never rest on an assessment that proved nothing: the ledger
+	// sequence must be real and its signed checkpoint must have verified. Without
+	// this, a confirmation carrying seq=0/head="" would match a missing-ledger
+	// assessment and release quarantine.
+	if !assessment.CheckpointVerified || assessment.LedgerSeq <= 0 || assessment.LedgerHead == "" {
+		return errors.New("recovery: the ledger position is unproven (no verified checkpoint); " +
+			"quarantine cannot be released by confirmation")
+	}
+	if strings.TrimSpace(c.BackupIdentity) != "" && c.LedgerSeq == 0 {
+		return errors.New("recovery: confirmation must reference the verified ledger head")
 	}
 	if c.LedgerSeq != assessment.LedgerSeq || c.LedgerHead != assessment.LedgerHead {
 		return fmt.Errorf("recovery: confirmation is for ledger seq=%d head=%s but the trusted ledger is seq=%d head=%s",

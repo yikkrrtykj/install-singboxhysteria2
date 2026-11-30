@@ -1269,9 +1269,23 @@ func (t *Tx) StoreSnapshotTx(ctx context.Context, rec SnapshotRecord) (ReportDis
 	if t.dialect == dialectPostgres {
 		// PostgreSQL has no last_insert_rowid(); the identity is returned by the
 		// same statement, inside the same transaction.
-		err = t.tx.QueryRowContext(ctx, insertSQL+" RETURNING id",
+		//
+		// ON CONFLICT DO NOTHING is essential here, not an optimisation: in
+		// PostgreSQL ANY error inside a transaction aborts it, so catching the
+		// duplicate after the fact (the SQLite pattern below) would leave the
+		// transaction in a failed state and every later statement in this ingest —
+		// including the durable high-water commit — would return 503 instead of the
+		// frozen `duplicate` disposition. With DO NOTHING the statement is a no-op
+		// and the transaction stays usable.
+		err = t.tx.QueryRowContext(ctx,
+			insertSQL+" ON CONFLICT (node_id, report_id) DO NOTHING RETURNING id",
 			rec.NodeID, rec.EventID, rec.NodeClass, rec.ReportID, rec.CollectedAt, rec.ReceivedAt,
 			rec.BodySHA256, rec.Payload).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			// The row already exists: this is the duplicate disposition, and the
+			// transaction is still healthy so the caller may continue.
+			return DispositionDuplicate, nil
+		}
 	} else {
 		var res sql.Result
 		res, err = t.tx.ExecContext(ctx, insertSQL,

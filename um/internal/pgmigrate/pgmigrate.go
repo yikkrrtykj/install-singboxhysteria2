@@ -19,6 +19,7 @@
 package pgmigrate
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -259,6 +260,13 @@ func Run(source, dest, receiptPath, verifyReceipt string, batch int, dryRun, res
 		if dstRows != table.SourceRows {
 			return fmt.Errorf("verify %s: source rows %d != destination rows %d", table.Name, table.SourceRows, dstRows)
 		}
+		// Row counts alone cannot detect a mangled column value, so the canonical
+		// content digests MUST match too. The singleton state tables are replaced
+		// rather than copied, so their digests are recorded but not compared.
+		if dstDigest != table.ContentDigest && !isReplacedTable(table.Name) {
+			return fmt.Errorf("verify %s: content digest mismatch (source %s, destination %s)",
+				table.Name, shortDigest(table.ContentDigest), shortDigest(dstDigest))
+		}
 		receipt.Tables[i].DestRows = dstRows
 		receipt.Tables[i].VerifiedDigest = dstDigest
 	}
@@ -390,8 +398,11 @@ func copyTable(ctx context.Context, src, dst *sql.DB, table migrationTable, batc
 	}
 	insertPrefix := `INSERT INTO "` + table.name + `" (` + selectList + `)` + identity + ` VALUES `
 	var (
-		total  int64
-		digest = sha256.New()
+		total int64
+		// acc is a commutative per-row accumulator (see rowAccumulator): the source
+		// is read in rowid order and the destination in whatever order the planner
+		// chooses, so a streaming digest would differ even for identical data.
+		acc    = newRowAccumulator()
 		offset int64
 	)
 	for {
@@ -400,7 +411,7 @@ func copyTable(ctx context.Context, src, dst *sql.DB, table migrationTable, batc
 		if err != nil {
 			return total, "", fmt.Errorf("read batch: %w", err)
 		}
-		count, err := copyBatch(ctx, dst, insertPrefix, len(columns), rows, digest)
+		count, err := copyBatch(ctx, dst, insertPrefix, len(columns), rows, acc)
 		rows.Close()
 		if err != nil {
 			return total, "", err
@@ -411,7 +422,7 @@ func copyTable(ctx context.Context, src, dst *sql.DB, table migrationTable, batc
 			break
 		}
 	}
-	return total, hex.EncodeToString(digest.Sum(nil)), nil
+	return total, acc.sum(), nil
 }
 
 // copyBatch inserts one batch in a single transaction and feeds the canonical
@@ -421,7 +432,7 @@ func copyTable(ctx context.Context, src, dst *sql.DB, table migrationTable, batc
 // row would exceed PostgreSQL's 65535 bind-parameter limit; each accumulated
 // group is inserted with one multi-row VALUES statement.
 func copyBatch(ctx context.Context, dst *sql.DB, insertPrefix string, columnCount int, rows *sql.Rows,
-	digest interface{ Write([]byte) (int, error) }) (int64, error) {
+	acc *rowAccumulator) (int64, error) {
 
 	tx, err := dst.BeginTx(ctx, nil)
 	if err != nil {
@@ -437,6 +448,7 @@ func copyBatch(ctx context.Context, dst *sql.DB, insertPrefix string, columnCoun
 		inserted int64
 		pending  []any
 		rowCount int
+		rowBuf   bytes.Buffer
 	)
 	flush := func() error {
 		if rowCount == 0 {
@@ -468,8 +480,14 @@ func copyBatch(ctx context.Context, dst *sql.DB, insertPrefix string, columnCoun
 		if err := rows.Scan(pointers...); err != nil {
 			return inserted, fmt.Errorf("scan source row: %w", err)
 		}
+		// Fold this row's canonical encoding into the multiset accumulator as ONE
+		// unit, then reset for the next row.
+		rowBuf.Reset()
 		for _, value := range values {
-			writeDigestValue(digest, value)
+			writeDigestValue(&rowBuf, value)
+		}
+		if _, err := acc.Write(rowBuf.Bytes()); err != nil {
+			return inserted, err
 		}
 		pending = append(pending, values...)
 		rowCount++
@@ -529,17 +547,15 @@ func resyncIdentity(ctx context.Context, dst *sql.DB, table, column string) erro
 
 // destinationDigest recomputes the canonical digest straight from PostgreSQL so a
 // silent conversion change (type rounding, truncation, encoding) is detected.
-func destinationDigest(ctx context.Context, dst *sql.DB, table string, sampleRows int) (string, int64, error) {
+func destinationDigest(ctx context.Context, dst *sql.DB, table string, _ int) (string, int64, error) {
 	var rows int64
 	if err := dst.QueryRowContext(ctx, `SELECT COUNT(*) FROM "`+table+`"`).Scan(&rows); err != nil {
 		return "", 0, err
 	}
-	limit := ""
-	if sampleRows > 0 {
-		limit = fmt.Sprintf(" LIMIT %d", sampleRows)
-	}
-	query := `SELECT * FROM "` + table + `"` + limit
-	result, err := dst.QueryContext(ctx, query)
+	// The WHOLE table is digested, not a sample: a sample cannot prove equivalence
+	// and its row order is not guaranteed, so it could neither detect a corrupted
+	// row outside the sample nor compare equal against the source.
+	result, err := dst.QueryContext(ctx, `SELECT * FROM "`+table+`"`)
 	if err != nil {
 		return "", rows, err
 	}
@@ -548,41 +564,31 @@ func destinationDigest(ctx context.Context, dst *sql.DB, table string, sampleRow
 	if err != nil {
 		return "", rows, err
 	}
-	digest := sha256.New()
+	acc := newRowAccumulator()
+	var rowBuf bytes.Buffer
 	for result.Next() {
 		values := make([]any, len(columns))
-		pointers := make([]any, len(columns))
+		pointers := make([]any, len(values))
 		for i := range values {
 			pointers[i] = &values[i]
 		}
 		if err := result.Scan(pointers...); err != nil {
 			return "", rows, err
 		}
+		rowBuf.Reset()
 		for _, value := range values {
-			switch v := value.(type) {
-			case []byte:
-				writeDigestValue(digest, v)
-			case string:
-				writeDigestValue(digest, v)
-			case int64:
-				writeDigestValue(digest, v)
-			case float64:
-				writeDigestValue(digest, v)
-			case bool:
-				writeDigestValue(digest, v)
-			case nil:
-				writeDigestValue(digest, nil)
-			case time.Time:
-				writeDigestValue(digest, fmt.Sprintf("%d", v.Unix()))
-			default:
-				writeDigestValue(digest, fmt.Sprintf("%v", v))
-			}
+			writeDigestValue(&rowBuf, value)
+		}
+		if _, err := acc.Write(rowBuf.Bytes()); err != nil {
+			return "", rows, err
 		}
 	}
-	return hex.EncodeToString(digest.Sum(nil)), rows, result.Err()
+	if err := result.Err(); err != nil {
+		return "", rows, err
+	}
+	return acc.sum(), rows, nil
 }
 
-// verifyOnly re-checked an earlier migration without copying anything.
 func verifyOnly(ctx context.Context, src *sql.DB, dest, receiptPath string, plan []migrationTable, sampleRows int) error {
 	raw, err := os.ReadFile(receiptPath)
 	if err != nil {
@@ -650,4 +656,42 @@ func fileDigest(path string) (string, error) {
 		}
 	}
 	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+// rowAccumulator computes an order-independent digest of a row multiset: each row
+// is hashed individually and the row hashes are XORed together. XOR is commutative
+// and self-inverse, so the result is identical regardless of the order rows are
+// read, while still changing if any row is added, removed or modified.
+type rowAccumulator struct {
+	acc [sha256.Size]byte
+	buf bytes.Buffer
+}
+
+func newRowAccumulator() *rowAccumulator { return &rowAccumulator{} }
+
+// Write receives the canonical type-tagged encoding of ONE row and folds its
+// SHA-256 into the accumulator.
+func (r *rowAccumulator) Write(p []byte) (int, error) {
+	sum := sha256.Sum256(p)
+	for i := range r.acc {
+		r.acc[i] ^= sum[i]
+	}
+	r.buf.Reset()
+	return len(p), nil
+}
+
+// sum renders the accumulator as hex.
+func (r *rowAccumulator) sum() string { return hex.EncodeToString(r.acc[:]) }
+
+// isReplacedTable reports the singleton tables that migration replaces rather than
+// copies, so their content legitimately differs from the source snapshot.
+func isReplacedTable(name string) bool {
+	return name == "retention_state" || name == "capacity_state"
+}
+
+func shortDigest(digest string) string {
+	if len(digest) <= 16 {
+		return digest
+	}
+	return digest[:16]
 }

@@ -516,23 +516,121 @@ func jsonCastExpr(column, key string) string {
 // (where it either is valid PostgreSQL or fails loudly at the server).
 func rewriteSQL(query string) string {
 	out := query
+	// Every rewrite below must only touch CODE, never a string literal, a
+	// dollar-quoted body or a comment: a query that legitimately contains
+	// "max(a,b)" or "json_extract(...)" as DATA must not be corrupted. rewriteCode
+	// masks those regions while applying fn to the code between them.
 	if strings.Contains(out, "json_extract(") {
-		out = jsonExtractRe.ReplaceAllStringFunc(out, func(match string) string {
-			groups := jsonExtractRe.FindStringSubmatch(match)
-			return jsonCastExpr(groups[1], groups[2])
-		})
+		// json_extract's SECOND argument is a quoted literal, so it cannot be
+		// rewritten by masking literals out first: the whole call spans code AND a
+		// literal. Parse it explicitly instead, which keeps the key safe while still
+		// refusing anything but the simple `$.key` shape the Center emits.
+		out = rewriteJSONExtract(out)
 	}
 	if strings.Contains(out, "INSERT OR IGNORE INTO") {
-		out = strings.ReplaceAll(out, "INSERT OR IGNORE INTO", "INSERT INTO")
-		out = appendConflictClause(out, "ON CONFLICT DO NOTHING")
+		// Only rewrite when the phrase appears in CODE and the statement really is
+		// an INSERT. Adding ON CONFLICT to a non-INSERT statement (e.g. an UPDATE
+		// whose literal happens to contain this text) would corrupt the SQL.
+		out = rewriteCode(out, func(code string) string {
+			trimmed := strings.TrimLeft(code, " \t\r\n(")
+			if !strings.HasPrefix(strings.ToUpper(trimmed), "INSERT") {
+				return code
+			}
+			replaced := strings.ReplaceAll(code, "INSERT OR IGNORE INTO", "INSERT INTO")
+			if replaced == code {
+				return code
+			}
+			return appendConflictClause(replaced, "ON CONFLICT DO NOTHING")
+		})
 	}
-	out = rewriteScalarExtrema(out)
+	out = rewriteCode(out, rewriteScalarExtrema)
 	if strings.Contains(out, "INSERT OR REPLACE INTO") {
 		// The only INSERT OR REPLACE site is the purge tombstone (PK event_id);
 		// it is rewritten explicitly rather than guessed here.
-		out = strings.ReplaceAll(out, "INSERT OR REPLACE INTO", "INSERT INTO")
+		out = rewriteCode(out, func(code string) string {
+			return strings.ReplaceAll(code, "INSERT OR REPLACE INTO", "INSERT INTO")
+		})
 	}
 	return rewritePlaceholders(out)
+}
+
+// rewriteCode applies fn to the code regions of a SQL statement only, leaving
+// single-quoted literals, dollar-quoted bodies, line comments and block comments
+// byte-for-byte untouched. It mirrors rewritePlaceholders' scanner so the whole
+// translator agrees on what "code" means.
+func rewriteCode(query string, fn func(string) string) string {
+	var out strings.Builder
+	out.Grow(len(query) + 16)
+	start := 0
+	flush := func(end int) {
+		if end > start {
+			out.WriteString(fn(query[start:end]))
+		}
+	}
+	i := 0
+	for i < len(query) {
+		c := query[i]
+		switch {
+		case c == '-' && i+1 < len(query) && query[i+1] == '-':
+			flush(i)
+			end := strings.IndexByte(query[i:], '\n')
+			if end < 0 {
+				out.WriteString(query[i:])
+				return out.String()
+			}
+			out.WriteString(query[i : i+end+1])
+			i += end + 1
+			start = i
+		case c == '/' && i+1 < len(query) && query[i+1] == '*':
+			flush(i)
+			end := strings.Index(query[i+2:], "*/")
+			if end < 0 {
+				out.WriteString(query[i:])
+				return out.String()
+			}
+			stop := i + 2 + end + 2
+			out.WriteString(query[i:stop])
+			i = stop
+			start = i
+		case c == '\'':
+			flush(i)
+			begin := i
+			i++
+			for i < len(query) {
+				if query[i] == '\'' {
+					if i+1 < len(query) && query[i+1] == '\'' {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			out.WriteString(query[begin:i])
+			start = i
+		case c == '$':
+			tag, next, ok := dollarTag(query, i)
+			if !ok {
+				i++
+				continue
+			}
+			flush(i)
+			end := strings.Index(query[next:], tag)
+			if end < 0 {
+				out.WriteString(query[i:])
+				return out.String()
+			}
+			stop := next + end + len(tag)
+			out.WriteString(query[i:stop])
+			i = stop
+			start = i
+		default:
+			i++
+		}
+	}
+	flush(len(query))
+	return out.String()
 }
 
 // appendConflictClause adds a trailing ON CONFLICT clause before a final
@@ -740,4 +838,144 @@ func (s *Store) TestDSN() string {
 		return s.path
 	}
 	return s.pgDSN
+}
+
+// rewriteJSONExtract rewrites SQLite `json_extract(<column>, '$.<key>')` into the
+// PostgreSQL BYTEA-aware form. It is a hand-written parser rather than a regex
+// because the key argument is a string literal: masking literals before a regex
+// would hide exactly the part the pattern needs, and running a regex over raw SQL
+// could match inside a literal. Anything outside the simple `$.ident` shape is
+// left untouched so an unsupported path fails loudly at the server.
+func rewriteJSONExtract(query string) string {
+	var out strings.Builder
+	out.Grow(len(query) + 32)
+	i := 0
+	for i < len(query) {
+		c := query[i]
+		// Skip over regions where `json_extract(` is DATA, not code.
+		if c == '-' && i+1 < len(query) && query[i+1] == '-' {
+			end := strings.IndexByte(query[i:], '\n')
+			if end < 0 {
+				out.WriteString(query[i:])
+				return out.String()
+			}
+			out.WriteString(query[i : i+end+1])
+			i += end + 1
+			continue
+		}
+		if c == '/' && i+1 < len(query) && query[i+1] == '*' {
+			end := strings.Index(query[i+2:], "*/")
+			if end < 0 {
+				out.WriteString(query[i:])
+				return out.String()
+			}
+			stop := i + 2 + end + 2
+			out.WriteString(query[i:stop])
+			i = stop
+			continue
+		}
+		if c == '\'' {
+			start := i
+			i++
+			for i < len(query) {
+				if query[i] == '\'' {
+					if i+1 < len(query) && query[i+1] == '\'' {
+						i += 2
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			out.WriteString(query[start:i])
+			continue
+		}
+		if c == '$' {
+			if tag, next, ok := dollarTag(query, i); ok {
+				if end := strings.Index(query[next:], tag); end >= 0 {
+					stop := next + end + len(tag)
+					out.WriteString(query[i:stop])
+					i = stop
+					continue
+				}
+			}
+		}
+		// Code position: try to parse a full json_extract call here.
+		if strings.HasPrefix(query[i:], "json_extract(") {
+			if column, key, consumed, ok := parseJSONExtractCall(query, i); ok {
+				out.WriteString(jsonCastExpr(column, key))
+				i += consumed
+				continue
+			}
+		}
+		out.WriteByte(c)
+		i++
+	}
+	return out.String()
+}
+
+// parseJSONExtractCall parses `json_extract(<ident>, '$.<key>')` starting at start
+// and returns the column, key and consumed length.
+func parseJSONExtractCall(query string, start int) (column, key string, consumed int, ok bool) {
+	i := start + len("json_extract(")
+	skipSpace := func() {
+		for i < len(query) && (query[i] == ' ' || query[i] == '\t' || query[i] == '\n' || query[i] == '\r') {
+			i++
+		}
+	}
+	skipSpace()
+	colStart := i
+	for i < len(query) && (isIdentByte(query[i]) || query[i] == '.') {
+		i++
+	}
+	if i == colStart {
+		return "", "", 0, false
+	}
+	column = query[colStart:i]
+	skipSpace()
+	if i >= len(query) || query[i] != ',' {
+		return "", "", 0, false
+	}
+	i++
+	skipSpace()
+	if i >= len(query) || query[i] != '\'' {
+		return "", "", 0, false
+	}
+	i++
+	keyStart := i
+	for i < len(query) && query[i] != '\'' {
+		i++
+	}
+	if i >= len(query) {
+		return "", "", 0, false
+	}
+	rawKey := query[keyStart:i]
+	i++ // closing quote
+	skipSpace()
+	if i >= len(query) || query[i] != ')' {
+		return "", "", 0, false
+	}
+	i++
+	// Only the simple $.identifier path is supported.
+	if !strings.HasPrefix(rawKey, "$.") {
+		return "", "", 0, false
+	}
+	key = rawKey[2:]
+	if key == "" {
+		return "", "", 0, false
+	}
+	for j := 0; j < len(key); j++ {
+		if !isIdentByte(key[j]) {
+			return "", "", 0, false
+		}
+	}
+	return column, key, i - start, true
+}
+
+func isIdentByte(b byte) bool {
+	return b == '_' ||
+		(b >= 'a' && b <= 'z') ||
+		(b >= 'A' && b <= 'Z') ||
+		(b >= '0' && b <= '9')
 }

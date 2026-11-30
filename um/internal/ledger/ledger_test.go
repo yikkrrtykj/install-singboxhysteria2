@@ -351,3 +351,48 @@ func TestLedgerCheckpointIsAtomic(t *testing.T) {
 		t.Fatal("temporary checkpoint file left behind")
 	}
 }
+
+// TestLedgerAppendIsIdempotentForTheSameFact proves a retried append of the fact
+// already at the head does not fork the chain or duplicate the fact, while a
+// DIFFERENT fact is still appended normally.
+func TestLedgerAppendIsIdempotentForTheSameFact(t *testing.T) {
+	l, path := openLedger(t)
+	input := AppendInput{At: 1700000000, Actor: "admin", Action: "node_revoked",
+		Target: "node-a", Result: "ok", DetailSHA: DetailSHA("detail-node-a")}
+	first, err := l.Append(input)
+	if err != nil {
+		t.Fatalf("first append: %v", err)
+	}
+	// The caller did not observe success and retries the exact same fact.
+	replayed, err := l.Append(input)
+	if err != nil {
+		t.Fatalf("idempotent replay: %v", err)
+	}
+	if replayed.Seq != first.Seq || replayed.RecordHash != first.RecordHash {
+		t.Fatalf("replay produced a different record: %+v vs %+v", replayed, first)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Count(strings.TrimRight(string(raw), "\n"), "\n") + 1; lines != 1 {
+		t.Fatalf("idempotent replay appended a second line: %d lines", lines)
+	}
+	// A genuinely different fact at the same timestamp IS a new fact.
+	other := input
+	other.Target = "node-b"
+	second, err := l.Append(other)
+	if err != nil {
+		t.Fatalf("distinct fact append: %v", err)
+	}
+	if second.Seq != first.Seq+1 {
+		t.Fatalf("distinct fact seq = %d, want %d", second.Seq, first.Seq+1)
+	}
+	if second.PrevHash != first.RecordHash {
+		t.Fatalf("chain not extended from the head")
+	}
+	// The chain still verifies from scratch.
+	if _, err := Open(path); err != nil {
+		t.Fatalf("ledger no longer verifies: %v", err)
+	}
+}

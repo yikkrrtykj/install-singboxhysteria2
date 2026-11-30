@@ -140,6 +140,14 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	if keep <= 0 {
 		keep = 2 // frozen contract: two verified local backups
 	}
+	// Refuse to reuse an existing artifact name. Overwriting before verification
+	// could destroy the last good backup, which is precisely what the retention
+	// rule exists to prevent.
+	for _, suffix := range []string{".payload", ".manifest.json"} {
+		if _, err := os.Stat(filepath.Join(opts.OutDir, name+suffix)); err == nil {
+			return Result{}, fmt.Errorf("backup: artifact %q already exists; refusing to overwrite", name)
+		}
+	}
 	if err := os.MkdirAll(opts.OutDir, 0o700); err != nil {
 		return Result{}, fmt.Errorf("backup: create out dir: %w", err)
 	}
@@ -176,6 +184,14 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	}
 	if version, err := serverVersion(ctx, opts.DSN); err == nil {
 		manifest.ServerVersion = version
+	}
+	// Schema version + per-table row counts make the manifest a real integrity
+	// baseline for restore, not just a digest record.
+	if schemaVersion, rows, err := snapshotShape(ctx, opts.DSN); err == nil {
+		manifest.SchemaVersion = schemaVersion
+		manifest.Rows = rows
+	} else {
+		return Result{}, fmt.Errorf("backup: read database shape: %w", err)
 	}
 	// Digest under the PUBLISHED name, so Verify() finds it after the rename.
 	publishedName := name + ".payload"
@@ -289,10 +305,15 @@ func writeTarGz(dumpPath, ledgerPath, outPath string, key []byte) error {
 		return err
 	}
 	if ledgerPath != "" {
-		if _, err := os.Stat(ledgerPath); err == nil {
-			if err := addFileToTar(tw, ledgerPath, "ledger.jsonl"); err != nil {
-				return err
-			}
+		// A configured ledger MUST be included: shipping a backup without it would
+		// silently make the restore-quarantine gate unprovable, while the manifest
+		// still claimed a ledger position.
+		if _, err := os.Stat(ledgerPath); err != nil {
+			return fmt.Errorf("backup: configured ledger %q is not readable: %w",
+				filepath.Base(ledgerPath), err)
+		}
+		if err := addFileToTar(tw, ledgerPath, "ledger.jsonl"); err != nil {
+			return err
 		}
 	}
 	if err := tw.Close(); err != nil {
@@ -588,4 +609,43 @@ func FormatSize(bytes int64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.1f %ciB", float64(bytes)/float64(div), "KMGTPE"[exp])
+}
+
+// snapshotShape reads the applied schema version and per-table row counts, so the
+// manifest records what a restore should reproduce.
+func snapshotShape(ctx context.Context, dsn string) (int, map[string]int64, error) {
+	schemaVersion := 0
+	out, err := exec.CommandContext(ctx, "psql", "--dbname", dsn, "-tAc",
+		"SELECT COALESCE(max(version), 0) FROM pg_schema_migrations").Output()
+	if err == nil {
+		if parsed, convErr := strconv.Atoi(strings.TrimSpace(string(out))); convErr == nil {
+			schemaVersion = parsed
+		}
+	}
+	rows := map[string]int64{}
+	list, err := exec.CommandContext(ctx, "psql", "--dbname", dsn, "-tAc",
+		"SELECT relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "+
+			"WHERE n.nspname = current_schema() AND c.relkind = 'r' ORDER BY relname").Output()
+	if err != nil {
+		return schemaVersion, nil, err
+	}
+	for _, name := range strings.Fields(string(list)) {
+		// Excluded tables carry no data by construction; record 0 rather than probing.
+		count := int64(0)
+		for _, excluded := range ExcludedTables {
+			if excluded == name {
+				rows[name] = 0
+				goto next
+			}
+		}
+		if countOut, countErr := exec.Command("psql", "--dbname", dsn, "-tAc",
+			`SELECT count(*) FROM "`+name+`"`).Output(); countErr == nil {
+			if parsed, convErr := strconv.ParseInt(strings.TrimSpace(string(countOut)), 10, 64); convErr == nil {
+				count = parsed
+			}
+		}
+		rows[name] = count
+	next:
+	}
+	return schemaVersion, rows, nil
 }

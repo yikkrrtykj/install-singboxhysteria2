@@ -402,3 +402,57 @@ func TestPostgresPoolBounds(t *testing.T) {
 
 var _ = pgx.ParseConfig
 var _ = stdlib.GetConnector
+
+// TestTranslatorLeavesLiteralsAlone proves the dialect translator only rewrites
+// CODE. A query that legitimately contains "max(a,b)", "json_extract(...)" or
+// "INSERT OR IGNORE INTO" as DATA must come through byte-identical.
+func TestTranslatorLeavesLiteralsAlone(t *testing.T) {
+	cases := []struct {
+		name  string
+		query string
+		want  string
+	}{
+		{
+			name:  "scalar max inside a literal is data",
+			query: `INSERT INTO notes(body) VALUES('max(a,b)')`,
+			want:  `INSERT INTO notes(body) VALUES('max(a,b)')`,
+		},
+		{
+			name:  "json_extract inside a literal is data",
+			query: `INSERT INTO notes(body) VALUES('json_extract(x,''$.k'')')`,
+			want:  `INSERT INTO notes(body) VALUES('json_extract(x,''$.k'')')`,
+		},
+		{
+			name:  "INSERT OR IGNORE inside a literal is data",
+			query: `UPDATE notes SET body = 'INSERT OR IGNORE INTO t' WHERE id = ?`,
+			want:  `UPDATE notes SET body = 'INSERT OR IGNORE INTO t' WHERE id = $1`,
+		},
+		{
+			name:  "code outside the literal is still rewritten",
+			query: `SELECT max(a,b), 'max(a,b)' FROM t WHERE id = ?`,
+			want:  `SELECT greatest(a,b), 'max(a,b)' FROM t WHERE id = $1`,
+		},
+		{
+			name:  "dollar-quoted body is untouched",
+			query: `SELECT $tag$max(a,b) json_extract(x,'$.k')$tag$, max(c,d) FROM t`,
+			want:  `SELECT $tag$max(a,b) json_extract(x,'$.k')$tag$, greatest(c,d) FROM t`,
+		},
+		{
+			name:  "line comment is untouched",
+			query: "SELECT max(a,b) -- max(x,y)\nFROM t WHERE id = ?",
+			want:  "SELECT greatest(a,b) -- max(x,y)\nFROM t WHERE id = $1",
+		},
+		{
+			name:  "block comment is untouched",
+			query: `SELECT max(a,b) /* max(x,y) json_extract(z,'$.k') */ FROM t`,
+			want:  `SELECT greatest(a,b) /* max(x,y) json_extract(z,'$.k') */ FROM t`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := rewriteSQL(tc.query); got != tc.want {
+				t.Fatalf("rewriteSQL changed the wrong bytes\n got: %s\nwant: %s", got, tc.want)
+			}
+		})
+	}
+}
