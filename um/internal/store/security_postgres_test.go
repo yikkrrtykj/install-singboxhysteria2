@@ -29,6 +29,9 @@ import (
 // TestPostgresSQLInjectionSurface proves no user value can escape a parameter
 // binding, including values that look like SQL or like translator input.
 func TestPostgresSQLInjectionSurface(t *testing.T) {
+	if TestEngineFromEnv() != TestEnginePostgres {
+		t.Skip("PostgreSQL-specific security regression; requires UM_TEST_POSTGRES_DSN")
+	}
 	st := OpenForTestOnly(t)
 	ctx := context.Background()
 	now := time.Now().Unix()
@@ -131,6 +134,9 @@ func hostileNodeID(index int) string {
 // TestPostgresSearchPathIsPinned proves the runtime cannot be hijacked by an
 // attacker-created schema placed earlier in search_path.
 func TestPostgresSearchPathIsPinned(t *testing.T) {
+	if TestEngineFromEnv() != TestEnginePostgres {
+		t.Skip("PostgreSQL-specific security regression; requires UM_TEST_POSTGRES_DSN")
+	}
 	st := OpenForTestOnly(t)
 	ctx := context.Background()
 	// The store sets a search_path for its own schema and never builds SQL from
@@ -156,6 +162,9 @@ func TestPostgresSearchPathIsPinned(t *testing.T) {
 // create roles, or read server files — the privileges a compromised Center would
 // otherwise inherit.
 func TestPostgresRuntimeRolePrivileges(t *testing.T) {
+	if TestEngineFromEnv() != TestEnginePostgres {
+		t.Skip("PostgreSQL-specific security regression; requires UM_TEST_POSTGRES_DSN")
+	}
 	st := OpenForTestOnly(t)
 	ctx := context.Background()
 	var currentUser string
@@ -193,6 +202,9 @@ func TestPostgresRuntimeRolePrivileges(t *testing.T) {
 // crash without WAL: an UNLOGGED table is silently truncated after a crash, which
 // would break the durable-ACK contract.
 func TestPostgresNoUnloggedDataTables(t *testing.T) {
+	if TestEngineFromEnv() != TestEnginePostgres {
+		t.Skip("PostgreSQL-specific security regression; requires UM_TEST_POSTGRES_DSN")
+	}
 	st := OpenForTestOnly(t)
 	ctx := context.Background()
 	rows, err := st.DBForTest().QueryContext(ctx, `
@@ -223,6 +235,9 @@ func TestPostgresNoUnloggedDataTables(t *testing.T) {
 // connection cannot leak into the next request: the store must not rely on
 // per-session GUCs, temp tables or SET statements for authorization.
 func TestPostgresPoolIdentityIsolation(t *testing.T) {
+	if TestEngineFromEnv() != TestEnginePostgres {
+		t.Skip("PostgreSQL-specific security regression; requires UM_TEST_POSTGRES_DSN")
+	}
 	st := OpenForTestOnly(t)
 	ctx := context.Background()
 	// Set a session GUC on the pooled connection, then verify the store's own
@@ -260,6 +275,9 @@ func TestPostgresPoolIdentityIsolation(t *testing.T) {
 // COMMITTED (the level its locking design assumes) and that a concurrent
 // uncommitted write is not visible to another transaction.
 func TestPostgresTransactionIsolationReadCommitted(t *testing.T) {
+	if TestEngineFromEnv() != TestEnginePostgres {
+		t.Skip("PostgreSQL-specific security regression; requires UM_TEST_POSTGRES_DSN")
+	}
 	st := OpenForTestOnly(t)
 	ctx := context.Background()
 	var level string
