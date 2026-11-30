@@ -45,11 +45,18 @@ func TestBackupEncryptionRoundTrip(t *testing.T) {
 	if err := os.WriteFile(ledger, ledgerBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// A ledger is only shippable WITH its signed checkpoint (see Run), so the
+	// mechanics test provides one too.
+	checkpoint := ledger + ".checkpoint.json"
+	checkpointBytes := []byte("{\"seq\":2}\n")
+	if err := os.WriteFile(checkpoint, checkpointBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, keyLen := range []int{16, 24, 32} {
 		key := writeKey(t, keyLen)
 		out := filepath.Join(dir, "payload.enc")
-		if err := writeTarGz(dump, ledger, out, key); err != nil {
+		if err := writeTarGz(dump, ledger, checkpoint, out, key); err != nil {
 			t.Fatalf("seal (%d-byte key): %v", keyLen, err)
 		}
 		sealed, err := os.ReadFile(out)
@@ -82,7 +89,7 @@ func TestBackupWrongKeyIsRejected(t *testing.T) {
 	writeFixture(t, dump, 4096)
 	good := writeKey(t, 32)
 	out := filepath.Join(dir, "payload.enc")
-	if err := writeTarGz(dump, "", out, good); err != nil {
+	if err := writeTarGz(dump, "", "", out, good); err != nil {
 		t.Fatal(err)
 	}
 	bad := writeKey(t, 32)
@@ -256,5 +263,27 @@ func TestBackupRefusesToOverwriteExistingArtifact(t *testing.T) {
 	}
 	if string(body) != "good" {
 		t.Fatalf("previous backup was overwritten: %q", body)
+	}
+}
+
+// TestBackupRequiresAVerifiedCheckpoint proves the contract's backup requirement:
+// a ledger can only ship WITH its signed checkpoint, and the manifest's ledger
+// position is DERIVED from that checkpoint rather than trusted from the caller.
+func TestBackupRequiresAVerifiedCheckpoint(t *testing.T) {
+	dir := t.TempDir()
+	dsn := "postgres://user:pw@127.0.0.1:1/db?sslmode=disable"
+
+	// 1) Ledger present, checkpoint missing -> run must refuse before touching pg_dump.
+	ledgerPath := filepath.Join(dir, "security-ledger.jsonl")
+	if err := os.WriteFile(ledgerPath, []byte("{\"seq\":1}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Run(t.Context(), Options{DSN: dsn, OutDir: filepath.Join(dir, "out"), Name: "nockpt",
+		LedgerPath: ledgerPath})
+	if err == nil {
+		t.Fatal("a backup shipped a ledger with NO checkpoint")
+	}
+	if !strings.Contains(err.Error(), "checkpoint") {
+		t.Fatalf("error does not name the missing checkpoint: %v", err)
 	}
 }

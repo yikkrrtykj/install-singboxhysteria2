@@ -45,6 +45,8 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/ledger"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -105,11 +107,14 @@ type Options struct {
 	// EncryptionKey seals the dump; nil means "store plaintext" (only acceptable
 	// for a same-host backup that never leaves the machine).
 	EncryptionKey []byte
-	// LedgerSeq/LedgerHead describe the independent ledger at backup time.
-	LedgerSeq  int64
-	LedgerHead string
-	// LedgerPath, when set, is copied into the artifact as ledger.jsonl.
+	// LedgerPath, when set, is copied into the artifact as ledger.jsonl AND its
+	// signed checkpoint is copied as checkpoint.json.
 	LedgerPath string
+	// CheckpointKey, when set, verifies the checkpoint before it is trusted. The
+	// manifest's ledger position is DERIVED FROM the verified checkpoint, never
+	// taken from the caller: a caller-supplied position could claim a newest state
+	// the artifact does not actually prove.
+	CheckpointKey []byte
 	// Keep is how many verified artifact sets to retain locally (contract: 2).
 	Keep int
 }
@@ -186,6 +191,21 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	}
 	defer os.RemoveAll(workDir)
 
+	// Resolve the checkpoint beside the ledger. A configured ledger WITHOUT a
+	// checkpoint is a hard error: the contract requires a checkpoint at every backup,
+	// and shipping a ledger whose newest state cannot be proven would make the restore
+	// gate unable to tell "current" from "truncated".
+	checkpointPath := ""
+	var ledgerSeq int64
+	var ledgerHead string
+	if opts.LedgerPath != "" {
+		checkpointPath = opts.LedgerPath + ".checkpoint.json"
+		cp, err := ledger.ReadCheckpoint(checkpointPath, opts.CheckpointKey)
+		if err != nil {
+			return Result{}, fmt.Errorf("backup: the ledger checkpoint is required and must verify: %w", err)
+		}
+		ledgerSeq, ledgerHead = cp.Seq, cp.HeadHash
+	}
 	dumpPath := filepath.Join(workDir, "center.dump")
 	if err := pgDump(ctx, opts.DSN, dumpPath); err != nil {
 		return Result{}, err
@@ -197,7 +217,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	if len(opts.EncryptionKey) > 0 {
 		payloadPath = filepath.Join(workDir, "payload.enc")
 	}
-	if err := writeTarGz(dumpPath, opts.LedgerPath, payloadPath, opts.EncryptionKey); err != nil {
+	if err := writeTarGz(dumpPath, opts.LedgerPath, checkpointPath, payloadPath, opts.EncryptionKey); err != nil {
 		return Result{}, err
 	}
 
@@ -205,11 +225,11 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		FormatVersion:  FormatVersion,
 		Tool:           "um-center-backup",
 		CreatedAt:      time.Now().Unix(),
+		LedgerSeq:      ledgerSeq,
+		LedgerHead:     ledgerHead,
 		Encrypted:      len(opts.EncryptionKey) > 0,
 		Files:          map[string]string{},
 		ExcludedTables: append([]string{}, ExcludedTables...),
-		LedgerSeq:      opts.LedgerSeq,
-		LedgerHead:     opts.LedgerHead,
 	}
 	if version, err := serverVersion(ctx, opts.DSN); err == nil {
 		manifest.ServerVersion = version
@@ -363,7 +383,7 @@ func dsnEnv(dsn string) ([]string, error) {
 // writeTarGz streams the dump (and optional ledger) into one gzip'd tar, then
 // optionally encrypts it. Streaming keeps peak memory bounded regardless of
 // database size.
-func writeTarGz(dumpPath, ledgerPath, outPath string, key []byte) error {
+func writeTarGz(dumpPath, ledgerPath, checkpointPath, outPath string, key []byte) error {
 	out, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return fmt.Errorf("backup: create payload: %w", err)
@@ -405,6 +425,14 @@ func writeTarGz(dumpPath, ledgerPath, outPath string, key []byte) error {
 				filepath.Base(ledgerPath), err)
 		}
 		if err := addFileToTar(tw, ledgerPath, "ledger.jsonl"); err != nil {
+			return err
+		}
+		// The signed checkpoint travels WITH the ledger so a restore can prove the
+		// artifact is the newest state rather than merely a valid prefix.
+		if checkpointPath == "" {
+			return errors.New("backup: ledger present but no checkpoint to include")
+		}
+		if err := addFileToTar(tw, checkpointPath, "checkpoint.json"); err != nil {
 			return err
 		}
 	}

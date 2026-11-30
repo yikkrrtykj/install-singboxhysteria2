@@ -124,7 +124,7 @@ func TestBackupRestoreDrillPostgres(t *testing.T) {
 	started := time.Now()
 	result, err := Run(ctx, Options{
 		DSN: srcDSN, OutDir: outDir, Name: "drill",
-		EncryptionKey: key, Keep: 2, LedgerSeq: 0, LedgerHead: strings.Repeat("00", 32),
+		EncryptionKey: key, Keep: 2,
 	})
 	if err != nil {
 		t.Fatalf("backup: %v", err)
