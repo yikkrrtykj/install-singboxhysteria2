@@ -96,7 +96,11 @@ const (
 	ActionRetentionRun   Action = "retention_run"
 	ActionAuditRead      Action = "audit_read"
 	ActionLedgerVerify   Action = "security_ledger_verify"
-	ActionAdminHealth    Action = "admin_health"
+	// ActionSystemRead reads the bounded PostgreSQL/self-monitoring projection.
+	// It is platform-admin only: it exposes infrastructure state (pool, WAL,
+	// partition, quarantine), never per-event data.
+	ActionSystemRead  Action = "system_read"
+	ActionAdminHealth Action = "admin_health"
 )
 
 // Authorize implements the frozen permission matrix plus the B4 least-
@@ -140,7 +144,7 @@ func Authorize(p Principal, action Action, eventID string) error {
 		return eventRead()
 	case ActionEventCreate, ActionEventRename, ActionEventArchive, ActionEventPurge,
 		ActionConfigWrite, ActionMappingWrite, ActionRetentionRead, ActionRetentionRun,
-		ActionLedgerVerify:
+		ActionLedgerVerify, ActionSystemRead:
 		return platformOnly()
 	case ActionNodeRevoke, ActionTokenCreate, ActionTokenList, ActionTokenRevoke, ActionAliasWrite,
 		ActionAuditRead:

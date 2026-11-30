@@ -85,6 +85,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			v, err := h.svc.Capacity(ctx, principal)
 			h.respond(w, err, v, requestID)
 		}
+	case "system":
+		// GET /api/v1/system/status — bounded self-monitoring (platform admin).
+		if len(parts) != 2 || parts[1] != "status" {
+			h.writeError(w, http.StatusNotFound, "endpoint_not_found", "unknown endpoint", false, requestID)
+			return
+		}
+		h.requireMethod(w, r, requestID, http.MethodGet)
+		if r.Method == http.MethodGet {
+			v, err := h.svc.SystemStatus(ctx, principal)
+			h.respond(w, err, v, requestID)
+		}
 	case "audit":
 		h.routeAudit(ctx, w, r, principal, parts, requestID)
 	default:
