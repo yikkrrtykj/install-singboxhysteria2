@@ -119,6 +119,14 @@ jobs:
         env:
           UM_E_RETENTION: '1'
         run: go test -count=1 -v -run 'TestPostgresRetention|TestPostgresMaintenance|TestPostgresDiskPressure' ./internal/store
+      - name: capacity measurement and breakdown (E1)
+        env:
+          UM_E_CAPACITY: '1'
+        run: go test -count=1 -v -run 'TestPostgresCapacity' ./internal/store
+      - name: load, concurrency and ambiguous-commit gates (E4)
+        env:
+          UM_E_LOAD: '1'
+        run: go test -count=1 -v -run 'TestPostgresConcurrentIngest|TestPostgresIngestUnderQueryPressure|TestPostgresAmbiguousCommit' ./internal/store
 
   race:
     name: linux-race
