@@ -74,6 +74,8 @@ func run() error {
 		webTLSKey           = flag.String("web-tls-key", envOr("UM_CENTER_WEB_TLS_KEY", ""), "Web TLS private key")
 		webOrigin           = flag.String("web-origin", envOr("UM_CENTER_WEB_ORIGIN", ""), "comma-separated allowed https Web origins")
 		masterKeyFile       = flag.String("master-key", envOr("UM_CENTER_MASTER_KEY", ""), "protected UM-C master-key file")
+		checkpointKeyFile   = flag.String("checkpoint-key", envOr("UM_CENTER_CHECKPOINT_KEY_FILE", ""), "Ed25519 PRIVATE key file (hex) used to sign ledger checkpoints; the public half must be published to verifiers")
+		checkpointInterval  = flag.Duration("checkpoint-interval", envOrDuration("UM_CENTER_CHECKPOINT_INTERVAL", 5*time.Minute), "how often to publish a signed ledger checkpoint (0 disables the periodic writer)")
 		ledgerPath          = flag.String("ledger", envOr("UM_CENTER_LEDGER", ""), "independent append-only security ledger path (outside the database; required to start)")
 		accessIssuer        = flag.String("access-issuer", envOr("UM_CENTER_ACCESS_ISSUER", ""), "Cloudflare Access issuer")
 		accessAudienceience = flag.String("access-audience", envOr("UM_CENTER_ACCESS_AUDIENCE", ""), "Cloudflare Access audience")
@@ -120,6 +122,13 @@ func run() error {
 	// though the database rewind lost them. Without this the ledger stays empty and
 	// the restore gate has nothing to reconcile against.
 	st.SetLedgerAppender(securityLedger)
+
+	// Publish a SIGNED checkpoint so a restored Center can prove the ledger it was
+	// handed is the newest state (a chain that merely verifies only proves a known
+	// prefix). Without a publisher the restore gate can never release, which is why
+	// the contract requires a checkpoint at every backup and after recovery.
+	stopCheckpoints := startCheckpointPublisher(securityLedger, *ledgerPath, *checkpointKeyFile, *checkpointInterval)
+	defer stopCheckpoints()
 
 	ledgerSeq, ledgerHead := securityLedger.Head()
 	log.Printf("um-center: security ledger verified seq=%d head=%s engine=%s",
@@ -429,4 +438,93 @@ func loadLedgerCheckpoint(ledgerPath string) (*ledger.Checkpoint, []byte, error)
 func restoreMarkerPresent(ledgerPath string) bool {
 	_, err := os.Stat(ledgerPath + ".restore-pending")
 	return err == nil
+}
+
+// startCheckpointPublisher publishes a signed ledger checkpoint at startup and then
+// periodically. It returns a stop function.
+//
+// With no key file configured it does nothing and logs that fact: an unsigned or
+// missing checkpoint must never be silently treated as "latest".
+func startCheckpointPublisher(l *ledger.Ledger, ledgerPath, keyFile string, interval time.Duration) func() {
+	keyFile = strings.TrimSpace(keyFile)
+	if keyFile == "" {
+		log.Printf("um-center: no -checkpoint-key configured; the ledger checkpoint is NOT being published, " +
+			"so restore-quarantine cannot prove latestness and cannot release automatically")
+		return func() {}
+	}
+	key, err := loadCheckpointPrivateKey(keyFile)
+	if err != nil {
+		// Fail closed at the caller: a configured-but-unusable key is a config error,
+		// not something to paper over.
+		log.Fatalf("um-center: load checkpoint key: %v", err)
+	}
+	publish := func() {
+		now := time.Now().Unix()
+		cp, err := l.SignCheckpoint(now, "um-center", key)
+		if err != nil {
+			log.Printf("um-center: sign ledger checkpoint: %v", err)
+			return
+		}
+		if err := ledger.WriteCheckpoint(checkpointPathFor(ledgerPath), cp); err != nil {
+			log.Printf("um-center: publish ledger checkpoint: %v", err)
+			return
+		}
+		log.Printf("um-center: published signed ledger checkpoint seq=%d at=%d", cp.Seq, cp.At)
+	}
+	publish()
+	if interval <= 0 {
+		return func() {}
+	}
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				publish()
+			}
+		}
+	}()
+	return func() { close(done) }
+}
+
+// checkpointPathFor is the canonical checkpoint location beside the ledger; the
+// verifier and the backup tool both use it.
+func checkpointPathFor(ledgerPath string) string { return ledgerPath + ".checkpoint.json" }
+
+// loadCheckpointPrivateKey reads a hex-encoded Ed25519 private key from a file that
+// must not be world readable.
+func loadCheckpointPrivateKey(path string) (ed25519.PrivateKey, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("checkpoint key file %s must not be group/world accessible (mode %o)", path, info.Mode().Perm())
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	decoded, err := hex.DecodeString(strings.TrimSpace(string(raw)))
+	if err != nil || len(decoded) != ed25519.PrivateKeySize {
+		return nil, errors.New("checkpoint key must be a hex Ed25519 private key (64 bytes)")
+	}
+	return ed25519.PrivateKey(decoded), nil
+}
+
+// envOrDuration parses a duration from the environment with a default.
+func envOrDuration(name string, fallback time.Duration) time.Duration {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback
+	}
+	parsed, err := time.ParseDuration(raw)
+	if err != nil {
+		return fallback
+	}
+	return parsed
 }
