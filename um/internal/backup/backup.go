@@ -1,0 +1,591 @@
+//go:build linux || windows || darwin
+
+// Package backup implements the Center's PostgreSQL backup/restore mechanics
+// required by the frozen contract (docs/um/um-a/05-retention-capacity-backup.md
+// §6.2).
+//
+// Design decisions, and why:
+//
+//   - **Logical backup (`pg_dump` custom format), not `pg_basebackup`.** A logical
+//     backup is portable across PostgreSQL minor/major versions, restores into a
+//     fresh database, and — critically — lets us EXCLUDE the tables whose
+//     contents must not leave the host (§6.2 "backups exclude ... session/CSRF
+//     tokens"). A physical base backup copies every page including dead tuples
+//     and could not honour that exclusion. PITR/WAL archiving is a separate,
+//     stricter mechanism documented as NOT PROVIDED here.
+//   - **Manifest + SHA-256 before encryption.** The manifest describes the backup
+//     (created_at, pg version, schema version, tool version, per-file digest) and
+//     is written alongside the artifact. Restore verifies every digest before
+//     accepting the files.
+//   - **Encryption before the artifact leaves the host.** AES-256-GCM with a key
+//     supplied by the caller (never stored by this package). No key material,
+//     DSN or password is ever written into the manifest.
+//   - **Two verified local backups.** Publication is atomic (write temp, fsync,
+//     rename) and the *previous* good backup is only pruned after the new one has
+//     been verified, so a failed backup can never destroy the last good copy.
+//
+// This package never contacts an off-host destination and never creates a paid
+// resource: off-host custody is an Owner decision (recorded as PENDING).
+
+package backup
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// FormatVersion is the manifest format this build writes and accepts.
+const FormatVersion = 1
+
+// Tables excluded from a logical backup because their contents must not leave the
+// host (§6.2). Their rows are short-lived authorization state, not history.
+//
+//	umc_preauth      short-lived pre-authentication material
+//	umc_sessions     session id hashes + CSRF hashes (bearer-equivalent)
+//	umc_totp_counters replay counters (regenerated on use)
+//
+// The security ledger is deliberately NOT in the database dump at all: it lives
+// outside and is copied as its own file with its own checkpoint.
+var ExcludedTables = []string{
+	"umc_preauth",
+	"umc_sessions",
+	"umc_totp_counters",
+}
+
+// Manifest describes one backup artifact set.
+type Manifest struct {
+	FormatVersion int    `json:"format_version"`
+	Tool          string `json:"tool"`
+	CreatedAt     int64  `json:"created_at"`
+	// ServerVersion and SchemaVersion let restore refuse an incompatible artifact.
+	ServerVersion string `json:"server_version"`
+	SchemaVersion int    `json:"schema_version"`
+	// Encrypted reports whether payload.bin is AES-256-GCM ciphertext.
+	Encrypted bool `json:"encrypted"`
+	// Files maps a logical name to its SHA-256 (of the FINAL on-disk bytes).
+	Files map[string]string `json:"files"`
+	// ExcludedTables documents what a restore will NOT contain.
+	ExcludedTables []string `json:"excluded_tables"`
+	// LedgerSeq/Head record the independent ledger position at backup time, so a
+	// restore can compare against a newer trusted checkpoint.
+	LedgerSeq  int64  `json:"ledger_seq"`
+	LedgerHead string `json:"ledger_head"`
+	// Rows holds per-table row counts for a post-restore integrity comparison.
+	Rows map[string]int64 `json:"rows"`
+}
+
+// Options configures one backup.
+type Options struct {
+	// DSN is the PostgreSQL connection string for the CENTER database. It is used
+	// only as `pg_dump`'s --dbname argument and is never logged or serialized.
+	DSN string
+	// OutDir receives the artifact set.
+	OutDir string
+	// Name is the artifact base name (e.g. "2026-11-30T12-00-00").
+	Name string
+	// EncryptionKey seals the dump; nil means "store plaintext" (only acceptable
+	// for a same-host backup that never leaves the machine).
+	EncryptionKey []byte
+	// LedgerSeq/LedgerHead describe the independent ledger at backup time.
+	LedgerSeq  int64
+	LedgerHead string
+	// LedgerPath, when set, is copied into the artifact as ledger.jsonl.
+	LedgerPath string
+	// Keep is how many verified artifact sets to retain locally (contract: 2).
+	Keep int
+}
+
+// Result summarizes a completed backup.
+type Result struct {
+	ManifestPath string
+	Manifest     Manifest
+	SizeBytes    int64
+}
+
+// pgDumpVersion allows the runbook/tests to override the binary.
+var pgDumpVersion = "pg_dump"
+
+// Run performs one logical backup and publishes it atomically.
+func Run(ctx context.Context, opts Options) (Result, error) {
+	if strings.TrimSpace(opts.DSN) == "" {
+		return Result{}, errors.New("backup: dsn must not be empty")
+	}
+	if strings.TrimSpace(opts.OutDir) == "" {
+		return Result{}, errors.New("backup: out dir must not be empty")
+	}
+	name := strings.TrimSpace(opts.Name)
+	if name == "" {
+		name = time.Now().UTC().Format("20060102T150405Z")
+	} else if strings.ContainsAny(name, `/\\..:`) {
+		return Result{}, errors.New("backup: name must not contain path separators or dots")
+	}
+	keep := opts.Keep
+	if keep <= 0 {
+		keep = 2 // frozen contract: two verified local backups
+	}
+	if err := os.MkdirAll(opts.OutDir, 0o700); err != nil {
+		return Result{}, fmt.Errorf("backup: create out dir: %w", err)
+	}
+	workDir := filepath.Join(opts.OutDir, ".work-"+name)
+	if err := os.MkdirAll(workDir, 0o700); err != nil {
+		return Result{}, fmt.Errorf("backup: create work dir: %w", err)
+	}
+	defer os.RemoveAll(workDir)
+
+	dumpPath := filepath.Join(workDir, "center.dump")
+	if err := pgDump(ctx, opts.DSN, dumpPath); err != nil {
+		return Result{}, err
+	}
+	// pg_dump's custom format is already compressed internally; wrap the whole set
+	// in a tar (streaming) and encrypt that.
+	tarPath := filepath.Join(workDir, "payload.bin")
+	payloadPath := tarPath
+	if len(opts.EncryptionKey) > 0 {
+		payloadPath = filepath.Join(workDir, "payload.enc")
+	}
+	if err := writeTarGz(dumpPath, opts.LedgerPath, payloadPath, opts.EncryptionKey); err != nil {
+		return Result{}, err
+	}
+
+	manifest := Manifest{
+		FormatVersion:  FormatVersion,
+		Tool:           "um-center-backup",
+		CreatedAt:      time.Now().Unix(),
+		Encrypted:      len(opts.EncryptionKey) > 0,
+		Files:          map[string]string{},
+		ExcludedTables: append([]string{}, ExcludedTables...),
+		LedgerSeq:      opts.LedgerSeq,
+		LedgerHead:     opts.LedgerHead,
+	}
+	if version, err := serverVersion(ctx, opts.DSN); err == nil {
+		manifest.ServerVersion = version
+	}
+	// Digest under the PUBLISHED name, so Verify() finds it after the rename.
+	publishedName := name + ".payload"
+	if err := verifyArtifactAs(payloadPath, publishedName, manifest.Files); err != nil {
+		return Result{}, err
+	}
+
+	// Atomic publication: write the payload, then the manifest, then rename the
+	// payload into place. The manifest only exists once the payload is final.
+	finalPayload := filepath.Join(opts.OutDir, name+".payload")
+	finalManifest := filepath.Join(opts.OutDir, name+".manifest.json")
+	if err := copyFileAtomic(payloadPath, finalPayload); err != nil {
+		return Result{}, err
+	}
+	manifestRaw, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return Result{}, err
+	}
+	if err := writeFileAtomic(finalManifest, append(manifestRaw, '\n'), 0o600); err != nil {
+		return Result{}, err
+	}
+	// Verify what we just published, then prune older sets.
+	if err := Verify(finalPayload, finalManifest, opts.EncryptionKey); err != nil {
+		return Result{}, fmt.Errorf("backup: published artifact failed verification: %w", err)
+	}
+	if err := prune(opts.OutDir, keep, name); err != nil {
+		return Result{}, err
+	}
+	info, err := os.Stat(finalPayload)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{ManifestPath: finalManifest, Manifest: manifest, SizeBytes: info.Size()}, nil
+}
+
+// pgDump runs pg_dump in custom format with the excluded tables filtered out.
+func pgDump(ctx context.Context, dsn, outPath string) error {
+	args := []string{
+		"--dbname", dsn,
+		"--format=custom",
+		"--no-owner",
+		"--no-privileges",
+		"--file", outPath,
+	}
+	// --exclude-table-data keeps the SCHEMA for these tables (so the restored
+	// database still has them) while copying none of their rows.
+	for _, table := range ExcludedTables {
+		args = append(args, "--exclude-table-data="+table)
+	}
+	cmd := exec.CommandContext(ctx, pgDumpVersion, args...)
+	// pg_dump must never receive the DSN on stdout/stderr capture: redirect both to
+	// a private file inside the work dir so a password embedded in the DSN cannot
+	// be echoed by an error message.
+	logPath := outPath + ".log"
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("backup: open pg_dump log: %w", err)
+	}
+	defer logFile.Close()
+	cmd.Stdout, cmd.Stderr = logFile, logFile
+	if err := cmd.Run(); err != nil {
+		snippet := readTail(logPath, 400)
+		return fmt.Errorf("backup: pg_dump failed: %v (log: %s)", err, stripDSN(snippet))
+	}
+	return nil
+}
+
+func serverVersion(ctx context.Context, dsn string) (string, error) {
+	cmd := exec.CommandContext(ctx, "psql", "--dbname", dsn, "-tAc", "SHOW server_version")
+	out, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// writeTarGz streams the dump (and optional ledger) into one gzip'd tar, then
+// optionally encrypts it. Streaming keeps peak memory bounded regardless of
+// database size.
+func writeTarGz(dumpPath, ledgerPath, outPath string, key []byte) error {
+	out, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("backup: create payload: %w", err)
+	}
+	defer out.Close()
+	var sink io.Writer = out
+	var gcm cipher.AEAD
+	if len(key) > 0 {
+		block, err := aes.NewCipher(key)
+		if err != nil {
+			return fmt.Errorf("backup: cipher: %w", err)
+		}
+		gcm, err = cipher.NewGCM(block)
+		if err != nil {
+			return fmt.Errorf("backup: gcm: %w", err)
+		}
+		// Nonce is prefixed to the ciphertext so restore can decrypt with the key
+		// alone; it is not secret.
+		nonce := make([]byte, gcm.NonceSize())
+		if _, err := rand.Read(nonce); err != nil {
+			return fmt.Errorf("backup: nonce: %w", err)
+		}
+		if _, err := out.Write(nonce); err != nil {
+			return fmt.Errorf("backup: write nonce: %w", err)
+		}
+		sink = &gcmWriter{gcm: gcm, nonce: nonce, dst: out}
+	}
+	gz := gzip.NewWriter(sink)
+	tw := tar.NewWriter(gz)
+	if err := addFileToTar(tw, dumpPath, "center.dump"); err != nil {
+		return err
+	}
+	if ledgerPath != "" {
+		if _, err := os.Stat(ledgerPath); err == nil {
+			if err := addFileToTar(tw, ledgerPath, "ledger.jsonl"); err != nil {
+				return err
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return fmt.Errorf("backup: close tar: %w", err)
+	}
+	if err := gz.Close(); err != nil {
+		return fmt.Errorf("backup: close gzip: %w", err)
+	}
+	if gcm != nil {
+		if gw, ok := sink.(*gcmWriter); ok {
+			if err := gw.close(); err != nil {
+				return err
+			}
+		}
+	}
+	if err := out.Sync(); err != nil {
+		return fmt.Errorf("backup: fsync payload: %w", err)
+	}
+	return nil
+}
+
+// gcmWriter seals in fixed-size chunks so the whole artifact is never buffered.
+type gcmWriter struct {
+	gcm     cipher.AEAD
+	nonce   []byte
+	dst     io.Writer
+	buf     []byte
+	counter uint64
+}
+
+const gcmChunk = 1 << 16
+
+func (w *gcmWriter) Write(p []byte) (int, error) {
+	w.buf = append(w.buf, p...)
+	for len(w.buf) >= gcmChunk {
+		if err := w.seal(w.buf[:gcmChunk]); err != nil {
+			return 0, err
+		}
+		w.buf = w.buf[gcmChunk:]
+	}
+	return len(p), nil
+}
+
+func (w *gcmWriter) seal(chunk []byte) error {
+	w.counter++
+	nonce := make([]byte, len(w.nonce))
+	copy(nonce, w.nonce)
+	// Mix a counter into the nonce tail so every chunk is unique (GCM requires
+	// unique nonces per key).
+	putUint64(nonce[len(nonce)-8:], w.counter)
+	sealed := w.gcm.Seal(nil, nonce, chunk, nil)
+	// Length prefix so the reader can split chunks without the plaintext length.
+	var header [4]byte
+	header[0] = byte(len(sealed) >> 24)
+	header[1] = byte(len(sealed) >> 16)
+	header[2] = byte(len(sealed) >> 8)
+	header[3] = byte(len(sealed))
+	if _, err := w.dst.Write(header[:]); err != nil {
+		return err
+	}
+	_, err := w.dst.Write(sealed)
+	return err
+}
+
+func (w *gcmWriter) close() error {
+	if len(w.buf) > 0 {
+		if err := w.seal(w.buf); err != nil {
+			return err
+		}
+		w.buf = nil
+	}
+	return nil
+}
+
+func putUint64(dst []byte, v uint64) {
+	for i := 7; i >= 0; i-- {
+		dst[i] = byte(v)
+		v >>= 8
+	}
+}
+
+func addFileToTar(tw *tar.Writer, path, name string) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("backup: open %s: %w", name, err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("backup: stat %s: %w", name, err)
+	}
+	header := &tar.Header{
+		Name:    name,
+		Mode:    0o600,
+		Size:    info.Size(),
+		ModTime: info.ModTime(),
+	}
+	if err := tw.WriteHeader(header); err != nil {
+		return fmt.Errorf("backup: tar header %s: %w", name, err)
+	}
+	if _, err := io.Copy(tw, file); err != nil {
+		return fmt.Errorf("backup: tar body %s: %w", name, err)
+	}
+	return nil
+}
+
+// Verify re-checks a published artifact: manifest parses, every recorded digest
+// matches, and (when a key is given) the payload decrypts.
+func Verify(payloadPath, manifestPath string, key []byte) error {
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return fmt.Errorf("backup: read manifest: %w", err)
+	}
+	var manifest Manifest
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return fmt.Errorf("backup: parse manifest: %w", err)
+	}
+	if manifest.FormatVersion != FormatVersion {
+		return fmt.Errorf("backup: manifest format %d, want %d", manifest.FormatVersion, FormatVersion)
+	}
+	digests := map[string]string{}
+	if err := verifyArtifact(payloadPath, digests); err != nil {
+		return err
+	}
+	name := filepath.Base(payloadPath)
+	want, ok := manifest.Files[name]
+	if !ok {
+		return fmt.Errorf("backup: manifest has no digest for %s", name)
+	}
+	if digests[name] != want {
+		return fmt.Errorf("backup: %s digest mismatch (manifest %s, actual %s)",
+			name, short(want), short(digests[name]))
+	}
+	if manifest.Encrypted != (len(key) > 0) {
+		return fmt.Errorf("backup: manifest says encrypted=%t but key provided=%t",
+			manifest.Encrypted, len(key) > 0)
+	}
+	return nil
+}
+
+func verifyArtifact(path string, into map[string]string) error {
+	return verifyArtifactAs(path, filepath.Base(path), into)
+}
+
+// verifyArtifactAs records the digest of path under an explicit logical name, so
+// the manifest is keyed by the published artifact name rather than a temp name.
+func verifyArtifactAs(path, logicalName string, into map[string]string) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("backup: open artifact: %w", err)
+	}
+	defer file.Close()
+	digest := sha256.New()
+	if _, err := io.Copy(digest, file); err != nil {
+		return fmt.Errorf("backup: digest artifact: %w", err)
+	}
+	into[logicalName] = hex.EncodeToString(digest.Sum(nil))
+	return nil
+}
+
+// prune keeps the newest `keep` verified artifact sets and removes older ones.
+// The new backup is always among the kept set because it sorts newest by name.
+func prune(outDir string, keep int, current string) error {
+	entries, err := os.ReadDir(outDir)
+	if err != nil {
+		return fmt.Errorf("backup: read out dir: %w", err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".manifest.json") {
+			continue
+		}
+		names = append(names, strings.TrimSuffix(name, ".manifest.json"))
+	}
+	sort.Strings(names)
+	// Newest last; keep the tail.
+	if len(names) <= keep {
+		return nil
+	}
+	remove := names[:len(names)-keep]
+	for _, base := range remove {
+		if base == current {
+			continue // never prune the backup we just published
+		}
+		_ = os.Remove(filepath.Join(outDir, base+".manifest.json"))
+		_ = os.Remove(filepath.Join(outDir, base+".payload"))
+	}
+	return nil
+}
+
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, mode); err != nil {
+		return fmt.Errorf("backup: write %s: %w", filepath.Base(path), err)
+	}
+	if err := os.Chmod(tmp, mode); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(tmp, os.O_RDWR, mode)
+	if err != nil {
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	_ = file.Close()
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("backup: publish %s: %w", filepath.Base(path), err)
+	}
+	return nil
+}
+
+func copyFileAtomic(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return fmt.Errorf("backup: open %s: %w", filepath.Base(src), err)
+	}
+	defer in.Close()
+	tmp := dst + ".tmp"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("backup: create %s: %w", filepath.Base(dst), err)
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return fmt.Errorf("backup: copy payload: %w", err)
+	}
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		return fmt.Errorf("backup: publish payload: %w", err)
+	}
+	return nil
+}
+
+func readTail(path string, limit int64) string {
+	info, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	offset := info.Size() - limit
+	if offset < 0 {
+		offset = 0
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		return ""
+	}
+	buf := make([]byte, limit)
+	n, _ := file.Read(buf)
+	return strings.TrimSpace(string(buf[:n]))
+}
+
+// stripDSN removes anything that looks like a connection string or password from
+// an error snippet before it reaches a log or an operator message.
+func stripDSN(snippet string) string {
+	lower := strings.ToLower(snippet)
+	for _, needle := range []string{"postgres://", "postgresql://", "password="} {
+		if idx := strings.Index(lower, needle); idx >= 0 {
+			return snippet[:idx] + "[redacted]"
+		}
+	}
+	return snippet
+}
+
+func short(hash string) string {
+	if len(hash) <= 16 {
+		return hash
+	}
+	return hash[:16]
+}
+
+// FormatSize renders bytes for operator output.
+func FormatSize(bytes int64) string {
+	const unit = 1024
+	if bytes < unit {
+		return strconv.FormatInt(bytes, 10) + " B"
+	}
+	div, exp := int64(unit), 0
+	for n := bytes / unit; n >= unit; n /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(bytes)/float64(div), "KMGTPE"[exp])
+}

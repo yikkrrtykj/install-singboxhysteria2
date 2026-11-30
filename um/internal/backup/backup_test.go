@@ -1,0 +1,235 @@
+//go:build linux || windows || darwin
+
+package backup
+
+// Contract tests for the Center backup mechanics (UM-E E3, contract 05 §6.2).
+//
+// These run WITHOUT a PostgreSQL server (the encryption/tar/manifest/retention
+// logic is engine-independent); the pg_dump round-trip is exercised separately
+// by TestBackupRoundTripPostgres which needs a real cluster.
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func writeFixture(t *testing.T, path string, size int) []byte {
+	t.Helper()
+	data := make([]byte, size)
+	if _, err := rand.Read(data); err != nil {
+		t.Fatalf("rand: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	return data
+}
+
+// TestBackupEncryptionRoundTrip proves the sealed artifact decrypts to the exact
+// original bytes, including a payload larger than one GCM chunk.
+func TestBackupEncryptionRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	dump := filepath.Join(dir, "center.dump")
+	// 3.5 chunks to exercise the chunk framing and the tail flush.
+	original := writeFixture(t, dump, gcmChunk*3+gcmChunk/2)
+	ledger := filepath.Join(dir, "ledger.jsonl")
+	ledgerBytes := []byte("{\"seq\":1}\n{\"seq\":2}\n")
+	if err := os.WriteFile(ledger, ledgerBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, keyLen := range []int{16, 24, 32} {
+		key := writeKey(t, keyLen)
+		out := filepath.Join(dir, "payload.enc")
+		if err := writeTarGz(dump, ledger, out, key); err != nil {
+			t.Fatalf("seal (%d-byte key): %v", keyLen, err)
+		}
+		sealed, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The plaintext must NOT appear in the artifact.
+		if bytes.Contains(sealed, original[:64]) {
+			t.Fatalf("plaintext leaked into the sealed artifact (key len %d)", keyLen)
+		}
+		gotDump, gotLedger, err := openPayload(out, key)
+		if err != nil {
+			t.Fatalf("open sealed (%d-byte key): %v", keyLen, err)
+		}
+		if !bytes.Equal(gotDump, original) {
+			t.Fatalf("dump round-trip mismatch (key len %d): %d vs %d bytes",
+				keyLen, len(gotDump), len(original))
+		}
+		if !bytes.Equal(gotLedger, ledgerBytes) {
+			t.Fatalf("ledger round-trip mismatch (key len %d)", keyLen)
+		}
+	}
+}
+
+// TestBackupWrongKeyIsRejected proves a wrong key cannot produce a partial or
+// silently-truncated restore.
+func TestBackupWrongKeyIsRejected(t *testing.T) {
+	dir := t.TempDir()
+	dump := filepath.Join(dir, "center.dump")
+	writeFixture(t, dump, 4096)
+	good := writeKey(t, 32)
+	out := filepath.Join(dir, "payload.enc")
+	if err := writeTarGz(dump, "", out, good); err != nil {
+		t.Fatal(err)
+	}
+	bad := writeKey(t, 32)
+	if _, _, err := openPayload(out, bad); err == nil {
+		t.Fatal("a wrong key decrypted the payload")
+	}
+	// A truncated artifact must also fail rather than yield a short dump.
+	sealed, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	truncated := filepath.Join(dir, "truncated.enc")
+	if err := os.WriteFile(truncated, sealed[:len(sealed)/2], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := openPayload(truncated, good); err == nil {
+		t.Fatal("a truncated payload decrypted successfully")
+	}
+}
+
+// TestBackupPlaintextModeWhenNoKey proves an unencrypted backup is explicitly
+// labelled as such in the manifest so it can never be mistaken for sealed.
+func TestBackupManifestRecordsEncryptionState(t *testing.T) {
+	for _, encrypted := range []bool{true, false} {
+		m := Manifest{FormatVersion: FormatVersion, Encrypted: encrypted, Files: map[string]string{}}
+		raw, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var back Manifest
+		if err := json.Unmarshal(raw, &back); err != nil {
+			t.Fatal(err)
+		}
+		if back.Encrypted != encrypted {
+			t.Fatalf("encrypted flag lost: want %t", encrypted)
+		}
+	}
+}
+
+// TestBackupManifestHasNoSecrets proves no DSN, password or key material can end
+// up in the manifest that travels with the backup.
+func TestBackupManifestHasNoSecrets(t *testing.T) {
+	m := Manifest{
+		FormatVersion:  FormatVersion,
+		Tool:           "um-center-backup",
+		ServerVersion:  "17.8",
+		SchemaVersion:  17,
+		Encrypted:      true,
+		Files:          map[string]string{"payload.enc": strings.Repeat("ab", 32)},
+		ExcludedTables: ExcludedTables,
+		LedgerSeq:      42,
+		LedgerHead:     strings.Repeat("cd", 32),
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob := strings.ToLower(string(raw))
+	for _, forbidden := range []string{
+		"postgres://", "postgresql://", "password", "secret", "://", "user=",
+	} {
+		if strings.Contains(blob, forbidden) {
+			t.Fatalf("manifest leaked %q: %s", forbidden, blob)
+		}
+	}
+}
+
+// TestBackupExcludesSessionState proves the tables carrying bearer-equivalent
+// authorization material are declared excluded from the logical backup.
+func TestBackupExcludesSessionState(t *testing.T) {
+	required := map[string]bool{
+		"umc_sessions": false, "umc_preauth": false, "umc_totp_counters": false,
+	}
+	for _, table := range ExcludedTables {
+		if _, ok := required[table]; ok {
+			required[table] = true
+		}
+	}
+	for table, found := range required {
+		if !found {
+			t.Fatalf("%s is not excluded from the backup (session/CSRF material must not leave the host)", table)
+		}
+	}
+}
+
+// TestBackupRetentionKeepsTwoVerified proves retention keeps exactly the newest
+// `keep` artifact sets and never removes the one just published.
+func TestBackupRetentionKeepsTwoVerified(t *testing.T) {
+	dir := t.TempDir()
+	names := []string{"20260101T000000Z", "20260102T000000Z", "20260103T000000Z"}
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(dir, name+".manifest.json"), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name+".payload"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := prune(dir, 2, names[len(names)-1]); err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	remaining := map[string]bool{}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		remaining[strings.TrimSuffix(entry.Name(), ".manifest.json")] = true
+	}
+	if remaining[names[0]] {
+		t.Fatal("the oldest backup was not pruned")
+	}
+	for _, keep := range names[1:] {
+		if !remaining[keep] {
+			t.Fatalf("%s should have been retained", keep)
+		}
+	}
+}
+
+// TestBackupNameRejectsTraversal proves the artifact name cannot escape OutDir.
+func TestBackupNameRejectsTraversal(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"../escape", "a/b", "a\\b", "a..b", "a:b"} {
+		_, err := Run(t.Context(), Options{DSN: "postgres://x", OutDir: dir, Name: name})
+		if err == nil || !strings.Contains(err.Error(), "name") {
+			t.Fatalf("name %q was not rejected (err=%v)", name, err)
+		}
+	}
+}
+
+// TestStripDSNRedactsCredentials proves an error snippet cannot leak a DSN.
+func TestStripDSNRedactsCredentials(t *testing.T) {
+	snippet := "pg_dump: error: connection to server failed postgres://um:secret@host/db"
+	out := stripDSN(snippet)
+	if strings.Contains(out, "secret") || strings.Contains(out, "postgres://") {
+		t.Fatalf("DSN not redacted: %s", out)
+	}
+	if !strings.Contains(out, "[redacted]") {
+		t.Fatalf("redaction marker missing: %s", out)
+	}
+}
+
+func writeKey(t *testing.T, size int) []byte {
+	t.Helper()
+	key := make([]byte, size)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatalf("key: %v", err)
+	}
+	return key
+}

@@ -239,3 +239,18 @@ var (
 	testSchemaMu sync.Mutex
 	testSchemas  map[string]string
 )
+
+// OpenPostgresForTestDSN opens a store against an explicit DSN for tests that must
+// control which database they use (e.g. a backup/restore drill target). It is
+// test-only: the DSN still comes from the caller, never from the repository.
+func OpenPostgresForTestDSN(tb testing.TB, dsn string) *Store {
+	tb.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	st, err := OpenPostgres(ctx, PGConfig{DSN: dsn, MaxConns: 8, MinIdle: 2})
+	if err != nil {
+		tb.Fatalf("open postgres test store for explicit dsn: %v", err)
+	}
+	tb.Cleanup(func() { _ = st.Close() })
+	return st
+}
