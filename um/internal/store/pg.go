@@ -704,10 +704,15 @@ func (s *Store) TableSizes(ctx context.Context) (map[string]int64, error) {
 	if s.dialect != dialectPostgres {
 		return nil, errors.New("store: TableSizes requires the postgres runtime")
 	}
+	// Scoped to the CURRENT schema: pg_statio_user_tables covers every user
+	// schema in the database, so an unscoped read would report other tenants' (or
+	// stale test schemas') relations as if they belonged to this Center.
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT relname, pg_total_relation_size(relid)
-		FROM pg_catalog.pg_statio_user_tables
-		ORDER BY relname`)
+		SELECT c.relname, pg_total_relation_size(c.oid)
+		FROM pg_catalog.pg_class c
+		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = current_schema() AND c.relkind = 'r'
+		ORDER BY c.relname`)
 	if err != nil {
 		return nil, fmt.Errorf("store: pg table sizes: %w", err)
 	}

@@ -68,7 +68,50 @@ This is a **real, measured discrepancy** and must not be presented as a pass:
 - 30 s worst-case cadence would double the row count and therefore roughly double
   this figure (≈14.7 GiB for `snapshots` alone).
 
-## Required follow-up (E1, not yet done)
+## Where the bytes actually go (E1 breakdown, 20,000-row clean fixture)
+
+Measured with `UM_E_CAPACITY=1 go test ./internal/store -run TestPostgresCapacityBreakdown`.
+Payload average is **807 B** of JSON per snapshot; the Center stores it verbatim as
+`BYTEA` in the same row.
+
+| Component | B/row | 30-day @60 s, 150 nodes |
+| --- | --- | --- |
+| heap (tuple header + inline payload + ids + timestamps) | **1,170.6** | **7.06 GiB** |
+| TOAST (out-of-line payload) | 0.0 | 0.00 GiB |
+| TOAST index | 0.0 | 0.00 GiB |
+| indexes (3 on `snapshots`) | **199.5** | **1.20 GiB** |
+| **total** | **1,370.1** | **8.27 GiB** |
+
+Index detail per row: `snapshots_node_id_report_id_key` 106.5 B,
+`idx_snapshots_node_collected` 69.6 B, `snapshots_pkey` 23.3 B.
+
+### What this tells the Owner
+
+1. **The payload is not the problem.** 807 B of JSON becomes ~1,171 B of heap, i.e.
+   **~364 B (45 %) is per-row overhead** (23-byte tuple header, alignment, 8 KiB
+   page slack, id columns stored as TEXT). Compression therefore has little room:
+   the data is already incompressible text.
+2. **TOAST is not used** because an 807 B payload stays inline. Deliberately
+   forcing it out-of-line would ADD pointer+index bytes and make the projection
+   worse, not better.
+3. **Cadence is by far the strongest lever.** The rev-7 contract allows 30–300 s.
+   At **300 s** the row count falls 5× and the same table projects to
+   **≈1.65 GiB** — comfortably inside the 5 GiB basis. At 60 s it is 8.27 GiB.
+4. **Identity columns are frozen as TEXT** (contract `13` T6): `body_sha256` costs
+   65 B on disk where `BYTEA` would cost 32 B, and `report_id` 37 B where `uuid`
+   would cost 16 B. That is ≈54 B/row ≈ **0.33 GiB** over 30 days — real but not
+   decisive, and narrowing them is a **reviewed contract change**, not a free
+   optimisation.
+5. **`node_latest` duplicates one snapshot per node** — negligible at 150 nodes.
+
+### Consequence
+
+The 8.27 GiB is not a PostgreSQL defect and not a reason to abandon PostgreSQL; it
+is the arithmetic consequence of **60 s cadence × 150 nodes × 30 days** for an
+807 B payload with TEXT identities. The contract's 5 GiB basis and its 60 s
+planning cadence are mutually inconsistent on PostgreSQL at this payload size.
+
+### Required follow-up (E1, not yet done)
 
 1. Re-derive the E1 model with **measured** per-row bytes per class instead of the
    rev-5 planning constants, and state the cadence assumption explicitly.
