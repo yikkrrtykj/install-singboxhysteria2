@@ -70,8 +70,8 @@ Kubernetes, no reverse-proxy fleet, no message queue).
 | **D6** | Durability is **not weakened** by the engine change: `synchronous_commit=on`, `fsync=on`, `full_page_writes=on`, WAL on, no `UNLOGGED` data tables, and **ACK only after a confirmed commit** (§8). |
 | **D7** | Retention, quotas, purge rules, tombstone/graveyard semantics, the policy-B overlap contract and the **5 GiB active / 10 GiB overlap** planning basis are carried over **unchanged** (§9). |
 | **D8** | Security is expressed as **dedicated least-privilege roles** + **SCRAM-SHA-256** + loopback/private-only networking + a strict secret-handling rule (§10). No application superuser, no internet-exposed `5432`. |
-| **D9** | All correctness that the SQLite design obtained from "one writer process" is obtained from **explicit database primitives** — row locks, `SELECT … FOR UPDATE`, unique constraints, CAS updates, and narrowly scoped advisory locks — never from a Go mutex (§11). |
-| **D10** | Time-series tables are **range-partitioned by the retention basis (`collected_at`)**, but **global identity/uniqueness may never be weakened by partitioning**: `report_id`, `(node_id, nonce)`, `(node_id, boot_gen, boot_id, seq)`, and the boot high-water are enforced **only** by non-partitioned global tables (§12). |
+| **D9** | All correctness that the SQLite design obtained from "one writer process" is obtained from **explicit database primitives** — row locks, `SELECT … FOR UPDATE`, unique constraints, CAS updates, and narrowly scoped advisory locks. A process-local Go mutex may reduce contention but must never be the **only** serialization (§11.1.2). |
+| **D10** | Time-series tables are **range-partitioned by the retention basis (`collected_at`)**, and **no partitioned table may be the sole enforcement point** for global identity: `report_id`, `(node_id, nonce)`, `(node_id, boot_gen, boot_id, seq)` and the boot high-water are enforced by non-partitioned global tables (§12). Where a SQLite per-table `UNIQUE(node_id, report_id)` cannot survive partitioning, the residual gap is **recorded as a downgrade, not hidden** — see `14` §3.3a (dedupe window 8 d vs payload retention 30 d). |
 | **D11** | Partition removal (drop/detach) is permitted **only** when every row in the partition is expired for its class **and** not archive-protected (§13). |
 | **D12** | SQLite→PostgreSQL conversion is an **offline, one-way, deterministic, resumable, dry-run-first tool** with canonical verification beyond row counts, **no dual-write**, and an explicit rollback-class policy (§14, `14`). |
 | **D13** | Backup/restore moves to **base backup + WAL archiving + PITR**, while the **security ledger stays an independent file with signed checkpoints outside every restored database**; latestness and quarantine rules from `05 §6.3` are retained and strengthened (§15). |
@@ -125,6 +125,8 @@ prove it is not weakened.
 | A5 | **L114–118** | "PostgreSQL decision gate (one of): sustained ingest writes > 50 writes/s for 1 h …; DB > 24 GB …; p95 write transaction > 50 ms; need for concurrent writers …; or a true HA/read-replica requirement. A migration plan must be reviewed as its own phase before any switch." | **SUPERSEDED as an authorization trigger** (the Owner directive already selects PG). The thresholds are **retained as non-normative diagnostic alarms** for E4 regression tracking. The final sentence is **UNCHANGED in force**: the migration plan is still its own reviewed phase (this ADR + `14` + E0–E7). |
 | A6 | **L187–188** | "No new service, container, database, message broker, agent framework or observability SaaS without a new ADR and owner review." | **SATISFIED, not amended.** This ADR is the new ADR and `12` is the owner review; PostgreSQL is therefore admitted as a second systemd service/process/user, and nothing else in that clause is loosened. |
 | A7 | **L211–213** | "Driver choice (`modernc.org/sqlite`) must be benchmarked in UM-B; if write latency is unacceptable, CGO `mattn/go-sqlite3` is the fallback, then the PostgreSQL gate." | **SUPERSEDED.** There is no `mattn/go-sqlite3` fallback and no SQLite performance path for the Center. Any SQLite code that remains is a migration source only (`14` §2). |
+| A8 | **L10–12** | "`database/sql` for storage" (ADR-UM-001 interface selection) | **SUPERSEDED in part.** The Center's storage path is now pgx/v5 through `database/sql`'s driver interface *or* native pgx; the interface choice is an implementation detail, not a frozen contract. The wire protocol, canonical signing and identity rules it sat beside are unchanged. |
+| A9 | **L181** | "(a) SQLite driver" (ADR-UM-007 consequence) | **SUPERSEDED.** The Center driver is `pgx/v5`; SQLite remains only as the offline migration source. |
 
 ### 4.2 `docs/um/um-a/05-retention-capacity-backup.md`
 
@@ -132,10 +134,10 @@ prove it is not weakened.
 | --- | --- | --- | --- |
 | B1 | **L157–169** (`§5 Database gate (SQLite → PostgreSQL)`) | "v1: SQLite WAL, single writer process, `synchronous=FULL`. PostgreSQL migration (its own reviewed phase) when any is measured/decided:" + the trigger table (`>50 writes/s for 1 h`; `DB >24 GB`; `p95 durable commit >50 ms`; `separate processes must write concurrently`; `multi-instance/replica/HA required`; `SQLite corruption/lock incident not structurally preventable`) | **SUPERSEDED**. §5 is retired as an authorization mechanism for the Center backend; PG is decided by directive. The table remains a **diagnostic** checklist during E4, except the last row, which is moot for a PG backend. **No other word in §5 authorizes disk, retention or quota change.** |
 | B2 | **L77–79** (`§3` rule 6) | "After a large purge, full `VACUUM` is scheduled (SQLite cannot otherwise return pages from the middle/oldest end to the OS); `auto_vacuum` incremental is enabled but full VACUUM is the guaranteed shrink step." | **SUPERSEDED.** PG returns space to the table's free space map automatically; the guaranteed shrink step becomes `VACUUM FULL` (or an equivalent rewrite) **only in an operator-approved maintenance window** with free-space preconditions (§13 §11). Bounded-delete batching and resumability (rule 1, L62–65) are **UNCHANGED**. |
-| B3 | **L100–101** | "`WAL` \| ≤1 GB \| checkpoint bounded" / "`VACUUM temp` \| up to ~1× the DB size transiently \| full VACUUM needs free space ≥ DB size" | **RE-EXPRESSED, not relaxed.** These SQLite-specific cost terms are replaced by PG's `pg_wal` bound (`max_wal_size` + archive backlog) and rewrite-temp terms. The **40 GB budget arithmetic (L105–107) and its 150-node consequence (L109–112) are NOT relaxed**; they are marked as needing re-measurement (§16, Q-SIZE still PENDING). |
+| B3 | **L99–100** | "`WAL` \| ≤1 GB \| checkpoint bounded" / "`VACUUM temp` \| up to ~1× the DB size transiently \| full VACUUM needs free space ≥ DB size" | **RE-EXPRESSED, not relaxed.** These SQLite-specific cost terms are replaced by PG's `pg_wal` bound (`max_wal_size` + archive backlog) and rewrite-temp terms. The **40 GB budget arithmetic (L105–107) and its 150-node consequence (L109–112) are NOT relaxed**; they are marked as needing re-measurement (§16, Q-SIZE still PENDING). |
 | B4 | **L186–191** (`§6.2` mechanics) | "Nightly (and pre-migration) SQLite consistent backup (`VACUUM INTO`/backup API), `integrity_check`/`quick_check` + schema/table-shape check, SHA-256 manifest, compressed, then encrypted before leaving the center host …" | **RE-EXPRESSED.** `pg_basebackup` + WAL archiving + `pg_verifybackup` replace `VACUUM INTO`/`integrity_check`; the **manifest, compression, encryption-before-leaving-host, 2 local verified copies, and restore-drill requirements are UNCHANGED** (§15). |
 | B5 | **L202–248** (`§6.3` ledger/quarantine) | Append-only `security-ledger.jsonl` with `prev_hash` chaining, signed checkpoints, fsync-before-DB-commit ordering, latestness comparison `(seq, record_hash)`, quarantine on unverifiable ledger, replay-before-ingest, pre-purge restore requires explicit Owner confirmation. | **UNCHANGED and STRENGTHENED.** The ledger remains a **file outside every restored database**; the in-database `security_ledger` table at schema v17 is a **mirror, never the authority** (`14` §6). A **valid but stale** ledger forces quarantine (§15.4). |
-| B6 | **L259–264** (`§7` Non-goals) | "…no PostgreSQL/HA/object storage switch without a new owner-approved design; no backup of VPS root credentials (none exist centrally)." | **CONDITION SATISFIED, for the Center database only** (D1 + `12`). The **HA/object-storage half and the credential exclusion are UNCHANGED**; PG HA, replicas, off-host purchase and object storage are still forbidden (§7). |
+| B6 | **L259–264** (`§7` Non-goals) | "…no PostgreSQL/HA/object storage switch without a new owner-approved design; no backup of VPS root credentials (none exist centrally)." | **CONDITIONALLY SATISFIED — becomes satisfied only when this PR is merged and its Owner-decision register is on main; until then OWNER-DECISION-REQUIRED, for the Center database only** (D1 + `12`). The **HA/object-storage half and the credential exclusion are UNCHANGED**; PG HA, replicas, off-host purchase and object storage are still forbidden (§7). |
 
 ### 4.3 `docs/um/um-a/03-architecture-and-trust-boundaries.md`
 
@@ -168,7 +170,7 @@ prove it is not weakened.
 | --- | --- | --- | --- |
 | E1 | `contracts/v1/README.md` **L72–75** | "`boot_gen`/`seq` are canonical decimals in `[1, 9223372036854775806]`, validated before signed-64-bit conversion and stored as SQLite INTEGER; `next_seq` is nullable only on generation exhaustion. No leading zeros, `+`, whitespace or uint64 wrap." | **RE-EXPRESSED**, exactly as D4 above: canonical decimal validation, bounds, nullability and no-wrap are **UNCHANGED**; the physical type is `BIGINT`. The contract file is not edited. |
 | E2 | `docs/um/README.md` **L71** | "\| [um-a/05-retention-capacity-backup.md] \| 30-day history retention, deletion rules, capacity model/limits, SQLite→PostgreSQL gate, backup/restore (RPO/RTO) \|" | **STALE INDEX LINE.** Retained as historical; the authoritative status is this ADR + `12`. Not edited here. |
-| E3 | `docs/um/README.md` **L103–104** | "…`report_id` dedupe and `synchronous=FULL`; numeric fields are bounded to `MAX_NUMERIC` and stored as SQLite INTEGER; …" | **RE-EXPRESSED** per D4/E1: `synchronous=FULL` → PG durability set (§8); `SQLite INTEGER` → `BIGINT`. |
+| E3 | `docs/um/README.md` **L102–104** | "…`report_id` dedupe and `synchronous=FULL`; numeric fields are bounded to `MAX_NUMERIC` and stored as SQLite INTEGER; …" | **RE-EXPRESSED** per D4/E1: `synchronous=FULL` → PG durability set (§8); `SQLite INTEGER` → `BIGINT`. |
 
 ### 4.6 `docs/um/um-a/06-threat-model-security-tests-performance.md`
 
@@ -238,12 +240,18 @@ prove it is not weakened.
    the E-gate evidence exists; a minor upgrade must not change contract-table
    types, collation, or default `ORDER BY` behaviour in a way that alters query
    results (a `CREATE COLLATION`/ICU change is a contract-affecting change).
-3. **Downgrade**: not supported. A newer PG cluster is fail-closed exactly like
-   the SQLite rule: the Center refuses to start against a schema newer than its
-   build.
-4. **Locale/encoding**: cluster `UTF8`, `LC_COLLATE=C`/`C.UTF-8` (byte-wise
-   ordering) so identifier ordering, `ORDER BY` and `lower()`-indexed admin
-   usernames are deterministic across hosts.
+3. **Schema downgrade**: not supported. The Center refuses to start when
+   `pg_schema_migrations` records a version newer than the build (mirroring the
+   SQLite rule in `schema.go:1085-1088`) — a *schema* guard, not a server-version
+   guard. A newer PostgreSQL **major** is a separate question handled by the
+   upgrade runbook in §6.2.1 (forward-only migration on a copy, never in place).
+4. **Locale/encoding**: cluster `UTF8` with **`LC_COLLATE=C`** (byte-wise
+   ordering) so identifier ordering, `ORDER BY` and the `lower(username)` unique
+   index are deterministic across hosts. `C.UTF-8` is **not** equivalent: under
+   glibc it performs full Unicode case folding in `lower()`, whereas SQLite
+   `COLLATE NOCASE` folds ASCII only, so a `C.UTF-8` cluster would accept/reject a
+   different set of usernames than the frozen constraint. If a Unicode-aware
+   collation is ever wanted it is a contract-affecting change.
 
 ## 7. Explicitly NOT introduced
 
@@ -308,7 +316,7 @@ the durability promise does not.
 | --- | --- | --- | --- |
 | `umc_runtime` | the Center service's only login role | `SELECT/INSERT/UPDATE/DELETE` on contract tables it needs; `USAGE` on its schema; sequence `USAGE` | `CREATE`/`ALTER`/`DROP`, `TRUNCATE`, ownership, `pg_read_all_data`-style blanket reads, access to backup/ops schemas, `COPY … FROM PROGRAM`, file access roles |
 | `umc_migrator` | applies versioned migrations | `CREATE/ALTER` on app schema; owns the schema; updates `pg_schema_migrations` | runtime data access beyond DDL bookkeeping; no superuser |
-| `umc_backup` | `pg_basebackup` / WAL archive verification | `LOGIN` with `REPLICATION` (or `pg_read_all_data` + base-backup privilege where replication slots are not used); `pg_checkpoint`-free | DML on contract tables, `umc_migrator` powers |
+| `umc_backup` | `pg_basebackup` / WAL archive verification | `LOGIN` with the `REPLICATION` attribute (PostgreSQL has no separate "base-backup privilege"; a non-superuser `pg_basebackup` requires `REPLICATION`, plus `pg_read_all_settings` if the tool reads server settings); not a superuser | DML on contract tables, `umc_migrator` powers |
 | `umc_restore` | restores into a quarantine cluster/target | DDL + DML **only inside the quarantine target**, revoked before handover | any access to the production cluster |
 | `umc_readonly_ops` (optional) | operator diagnostics | `pg_read_all_stats`-scoped views only | table data beyond allowlisted health views; no login from the public internet |
 
@@ -427,7 +435,9 @@ Range partitioning by `collected_at` (monthly buckets, retention-aligned) for th
 high-volume telemetry/history tables:
 
 `snapshots` · `report_metrics` · `report_event_reports` · `report_events` ·
-`traffic_observation_reports` · `traffic_observations` · `admin_audit` (by `at`).
+`traffic_observation_reports` · `traffic_observations`; `admin_audit` (by `at`) is
+**optional** — the decision is taken at E1 based on its measured size, and `14`
+row 29 marks it the same way.
 
 Not partitioned (bounded or identity-bearing): every identity/dedupe/high-water
 table, `node_latest`, `node_configs`, `node_config_history`, `event_catalog`,
@@ -475,9 +485,13 @@ Consequences that must be implemented and tested (E2):
 - Partition naming is deterministic (`<table>_p<YYYYMM>`), so the drop guard can
   enumerate partitions without a catalog guess.
 - Indexes are created on the partitioned parent so every partition inherits
-  them; an index added later requires a reviewed migration with `CONCURRENTLY`
-  where possible (`CREATE INDEX CONCURRENTLY` cannot run inside a transaction
-  block — the migration runner must support a non-transactional step).
+  them. An index added later to a **partitioned** table cannot use
+  `CREATE INDEX CONCURRENTLY` (PostgreSQL does not support concurrent builds on
+  partitioned tables). The recipe is: build the index `CONCURRENTLY` on **each
+  leaf partition** (outside a transaction block — the migration runner must
+  support a non-transactional step), then create the matching index on the
+  partitioned parent, which is a metadata-only operation, and finally assert
+  `indisvalid` for every partition index in `pg_index`.
 
 ## 13. Policy-B retention interaction with partitions
 
@@ -495,13 +509,15 @@ rule 1 requires (`≤50 000 rows/transaction`, oldest-first, resumable, idempote
 
 For candidate partition `P` of table `T` with class cutoff `C`:
 
-1. **Expiry**: `SELECT max(collected_at) FROM P` (or `at` for `admin_audit`)
-   must be `< C`; additionally assert `NOT EXISTS (row < C)` is false, i.e. the
-   max is strictly below the cutoff for **all** rows, not only the max.
+1. **Expiry**: `NOT EXISTS (SELECT 1 FROM P WHERE collected_at >= C)` (or
+   `at >= C` for `admin_audit`). Equivalently `max(collected_at) < C` when `P` is
+   non-empty; the `NOT EXISTS` form is normative because it also holds for an
+   empty partition.
 2. **Archive protection**: `NOT EXISTS` any row in `P` whose `event_id` belongs
-   to an archived event with `archived_at + 30 d > now` (policy B) — and, when
-   policy A is in force, no event-state condition applies but the check still
-   runs for A/B switch safety.
+   to an archived event with `archived_at + 30 d > now` (policy B) — Under
+   policy A the archive check is computed and **logged** for A/B switch safety
+   but does **not** block the drop; blocking under policy A would make policy A
+   stricter than the frozen policy.
 3. **Purge/quarantine**: no `purge_ops` row for an affected event in
    `purging|mapping|finalizing`; no restore/quarantine in progress; no backup
    snapshot depending on the partition.
@@ -675,7 +691,9 @@ Full matrix, evidence types and gate status: `14` §8.
 2. `02` ADR-UM-004 and `05` §5 become **historical**, but they are not deleted and
    not edited here; readers must use this ADR as the current Center-database
    decision. `05` §7 L262's "no PostgreSQL switch without a new owner-approved
-   design" is satisfied once `12` is recorded.
+   design" is satisfied **only when this PR is merged and `12` is on `main`**;
+   while the register exists only in an open PR it is recorded as
+   `OWNER-DECISION-REQUIRED` in `14` E0.1, never as satisfied.
 3. The storage interface boundary is now a **load-bearing contract**: any PG
    detail leaking into handlers, the query layer or the wire contract is a defect.
 4. SQLite code becomes **migration-source-only**; deleting it is a separate,

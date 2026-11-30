@@ -41,7 +41,7 @@
 | T2 | `boot_gen`, `seq`, `highest_gen`, `last_seq` carry a CHECK in the contract's exact bounds range (`1 … 9223372036854775806`), mirroring the frozen rule. Internal "unset" is `NULL`, **never** `0` (see §2.4). |
 | T3 | **Forbidden column types for protocol numbers**: `TEXT`, `VARCHAR`, `NUMERIC`/`DECIMAL`, `REAL`/`DOUBLE PRECISION`, `MONEY`, `SMALLINT`/`INTEGER` (insufficient range), and any unsigned emulation via `NUMERIC`. A `TEXT` round-trip of a numeric is a defect even if it "works". |
 | T4 | Conversion happens **after** canonical-decimal validation and range check (frozen order: parse → range check → signed conversion). The PG layer must not receive a pre-converted value from an unvalidated path; the ingest handler validates, then the repository converts with an explicit overflow-free helper. |
-| T5 | `REAL`/`DOUBLE PRECISION` is permitted **only** where the contract itself is a float: `rate_window_seconds`, `uplink/downlink_observed_rate_bps`. They must never be used for a counter, byte total or identity. |
+| T5 | `REAL`/`DOUBLE PRECISION` is permitted **only** where the contract itself is a float: `rate_window_seconds`, `uplink/downlink_observed_rate_bps`. They must never be used for a counter, byte total or identity. **Scope note:** these are rev-7 *observation* rate fields, which `um-lt-data-semantics.md` defines as producer-reported floating rates; they are outside the scope of `04` §13 item 4 ("protocol numeric state is never REAL"), which governs the rev-5/6 protocol counters. That rule is therefore **not** weakened here — the two field families are distinct and are stored in different columns. |
 | T6 | Identity/hash/id fields (`node_id`, `event_id`, `report_id`, `key_id`, `nonce`, `token_hash`, `session_id_hash`, `body_sha256`, `fingerprint`, `source_epoch`, `event_id_json`) stay **`TEXT`** unless a specific rule below says otherwise. They are canonical-form strings from the wire, **not** UUID types, and must not be coerced to `uuid`/`bytea` (that would create a second canonical form and a conversion surface). Validation of their canonical form is the handler's job. |
 
 ### 2.2 Timestamp policy: `BIGINT` epoch seconds is canonical
@@ -145,7 +145,7 @@
 | `route_mapping_versions` | append-only; a change is a **new version** with a later `effective_from`; never rewritten or deleted before event purge (`05` §2 L48, `03` §9 L229) | triggers (§4) + unique `(event_id, windows_node_id, version)` + unique `(event_id, windows_node_id, effective_from)` |
 | `route_mapping_entries` | append-only rows belonging to an immutable version | triggers (§4) + PK `(event_id, windows_node_id, version, route_token)` + FK `target_node_id → nodes` |
 | `node_config_history` | effective-dated append-only config facts; reports are validated against the config effective at `collected_at` | no UPDATE path in code; unique `(node_id, config_version)`; correction = new `config_version` |
-| `snapshots`, `report_metrics`, `report_event_reports`, `traffic_observation_reports`, `traffic_observations`, `traffic_observation_buckets` | stored history is never edited in place; the only mutations are retention/purge **deletes** | no UPDATE statement exists in the data path; a DB-level UPDATE trigger is optional (see §4.4) because retention must still be able to DELETE |
+| `snapshots`, `report_metrics`, `report_event_reports`, `traffic_observation_reports`, `traffic_observations`, `traffic_observation_buckets` | stored history is never edited in place; the only mutations are retention/purge **deletes** | no UPDATE statement exists in the data path, so a DB-level UPDATE trigger on these tables is optional (§4.1 covers the triggers that ARE mandatory: the append-only route-mapping pair); retention must still be able to DELETE |
 | `admin_audit`, `security_ledger` (mirror), `purge_tombstones`, `event_graveyard`, `retention_runs` | append-only audit/forensic records | inserts only; no DELETE except the class retention rule for `admin_audit`; `event_graveyard` is **permanent** |
 | `key_rotations` | state machine rows transition forward (`awaiting_proof→confirmed\|aborted`); history is not rewritten | transitions are CAS `UPDATE … WHERE state = <expected>`; no delete before key identity retention |
 
@@ -185,13 +185,29 @@ by `purge_ops` state `mapping|finalizing` (`schema.go` L522–529). The PG trigg
 must reproduce it:
 
 ```sql
+-- PostgreSQL does NOT allow a subquery in a trigger WHEN expression
+-- (CREATE TRIGGER reference: "Currently, WHEN expressions cannot contain
+-- subqueries"), so the purge_ops lookup lives in the function body, not in WHEN.
+CREATE OR REPLACE FUNCTION umc_reject_immutable_delete() RETURNS trigger
+  LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, umc AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM purge_ops p
+              WHERE p.event_id = OLD.event_id
+                AND p.state IN ('mapping','finalizing')) THEN
+    RETURN OLD;                     -- authorized purge: allow the delete
+  END IF;
+  RAISE EXCEPTION '% rows are immutable', TG_TABLE_NAME
+        USING ERRCODE = 'restrict_violation';   -- SQLSTATE 23001
+END;
+$$;
+
 CREATE TRIGGER route_mapping_entries_no_delete
   BEFORE DELETE ON route_mapping_entries
-  FOR EACH ROW WHEN (NOT EXISTS (
-    SELECT 1 FROM purge_ops p
-     WHERE p.event_id = OLD.event_id AND p.state IN ('mapping','finalizing')))
-  EXECUTE FUNCTION umc_reject_mutation();
+  FOR EACH ROW EXECUTE FUNCTION umc_reject_immutable_delete();
 ```
+
+The UPDATE-rejection trigger is unconditional and can stay declarative
+(`BEFORE UPDATE ... EXECUTE FUNCTION umc_reject_mutation()`).
 
 The same shape applies to `route_mapping_versions`. **Do not** replace this with
 a role grant alone: the purge runs as `umc_runtime`, so a grant cannot express
@@ -248,15 +264,28 @@ Participants (all-or-nothing, mirroring `04` §13 L991–994):
    decision cannot be invalidated by a concurrent writer.
 3. `INSERT INTO report_dedupe … ON CONFLICT (node_id, report_id) DO NOTHING`; if
    no row was inserted, classify `duplicate`/`report_conflict` by comparing
-   `body_sha256` and **commit nothing else** (no payload write).
+   `body_sha256`. A duplicate suppresses the **payload** write only — it does
+   **not** suppress the transport high-water update (see step 6): the frozen
+   rule (`04` §6.2 L327–332, rev-6 `AMEND-REC-27-B`) requires that when the
+   **first report of a new generation is a duplicate**, `highest_gen`, `boot_id`,
+   `last_seq`, `last_fingerprint` and the `boot_registry` row are still committed
+   in the same transaction while no data row is written. Skipping step 6 here
+   would leave the high-water stale and break the rev-5 A-1 / rev-6 power-loss
+   contract. A `report_conflict` (same id, different `body_sha256`) is
+   `409 report_conflict` and commits nothing.
 4. `INSERT INTO nonce_dedupe` (unique `(node_id, nonce)`); a conflict is
-   `sequence_conflict`/replay rejection per the frozen rules.
+   **`409 nonce_reuse`** per the frozen vocabulary (`04` L272–278, L388: a
+   reused nonce is permanent and a security event). An identical fingerprint is
+   an exact retry and proceeds; a differing fingerprint is `nonce_reuse`. It is
+   **not** `sequence_conflict`, and `nonce_reuse` takes priority over a boot
+   conflict (`TestB2NonceReuseHasPriorityOverBootConflict`).
 5. `INSERT INTO seq_dedupe` (unique `(node_id, boot_gen, boot_id, seq)`).
 6. `UPDATE node_boot` to the new high-water + `INSERT/UPDATE boot_registry`
-   (`state='active'`).
-7. Payload writes: `snapshots` (+ `node_latest` upsert when the snapshot is
-   newer by `collected_at`), or `report_metrics`, or `report_event_reports` +
-   `report_events`, or the traffic tables.
+   (`state='active'`). This step runs for **both** `accepted` and `duplicate`
+   outcomes; only a rejected/conflicting request skips it.
+7. Payload writes (accepted only): `snapshots` (+ `node_latest` upsert when the
+   snapshot is newer by `collected_at`), or `report_metrics`, or
+   `report_event_reports` + `report_events`, or the traffic tables.
 8. `UPDATE nodes SET last_seen_at` when the attempt was accepted.
 9. `COMMIT`. **Only then** may the ACK be emitted (U6).
 
@@ -265,6 +294,14 @@ before DB commit for security mutations — §5.4), audit-log write for
 non-security ingest, and any web/session work.
 
 ### 5.2 T-ENROLL — enrollment (active on commit)
+
+**Lock-order exception (recorded).** T-ENROLL is the one path that locks
+`enroll_tokens` (order class 4) **before** the new `nodes` row (class 2). This is
+safe because the `nodes` row it inserts is brand new — no other transaction can
+hold a lock on a not-yet-existing `node_id`, so no lock cycle is possible with the
+documented order. The exception is recorded here rather than silently violating
+§6's stated ordering, and it is the only such exception; any new path that locks
+a pre-existing `nodes` row after `enroll_tokens` must be rejected in review.
 
 One transaction: `SELECT … FOR UPDATE` the `enroll_tokens` row by `token_hash`
 (validates unused/unexpired/class scope) → insert `nodes` (with `node_class`
@@ -307,9 +344,10 @@ unique index enforcing **one** incomplete op per event, v8 L565–566):
 - Mapping deletion is permitted **only** while `state ∈ {mapping, finalizing}`
   (trigger exception §4.2).
 - `completed` + `event_graveyard` + `purge_tombstones` (180 d, content-free) +
-  audit record + ledger record are the terminal facts; the catalog row survives
-  until the tombstone expires (`05` §1 L29–33, §3 L65–69).
-- Serialization: `pg_advisory_xact_lock(hash(event_id))` **and**
+  audit record + ledger record are the terminal facts; the catalog row survives its data
+  **until purge** (`05` §1 L29–33, §3 L65–69); nothing ties it to the 180 d
+  tombstone lifetime.
+- Serialization: `pg_advisory_xact_lock(hashtextextended(event_id, 0))` **and**
   `SELECT … FOR UPDATE` on the `purge_ops` row. The advisory lock is
   transaction-scoped so a crash cannot strand it.
 
@@ -396,9 +434,12 @@ unique constraint or primary key (`11` §12), never by a partition-local index.
 `report_dedupe` is consulted **before** payload writes so a duplicate never
 reaches a payload insert; `nonce_dedupe` and `seq_dedupe` are consulted in the
 transaction that wins the `node_boot` lock. The classification vocabulary
-(`accepted`, `duplicate`, `stale_ignored`, `report_conflict`,
-`sequence_conflict`, `stale_boot_generation`, `boot_identity_conflict`,
-`revoked_key`, `rotation_*`) is frozen (`04` §8) and is **not** extended by the PG
+is the frozen closed set in `04` §8 / `contracts/v1/error.schema.json`; the
+subset relevant here is `accepted`, `duplicate`, `stale_ignored`,
+`report_conflict`, `sequence_conflict`, `nonce_reuse`, `stale_boot_generation`,
+`boot_identity_conflict`, `revoked_key`, `token_used`, `stale_timestamp`,
+`duplicate_header`, `invalid_request`, `rotation_*`. That list is illustrative —
+the schema file is normative — and the vocabulary is **not** extended by the PG
 work. A new PG-specific error must be mapped onto an existing closed code or the
 request fails closed with `503`.
 
@@ -457,8 +498,8 @@ outcome is **unknown**.
    request deadline budget:
    a. read report_dedupe(node_id, report_id):
       - row exists AND body_sha256 matches  => the transaction DID commit
-        => the correct response is `duplicate` (or the original accepted result
-           stored/re-derived), never a second payload write.
+        => the correct response is `duplicate` (the frozen exact-retry result,
+           `04` L291–294); no second payload write, and no other result code.
       - row exists AND body_sha256 differs  => `report_conflict` (do not commit).
       - row absent                          => the transaction did NOT commit
         => safe to retry T-INGEST from scratch (bounded).

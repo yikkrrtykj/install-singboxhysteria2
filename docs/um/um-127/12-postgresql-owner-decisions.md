@@ -7,7 +7,18 @@
 - Status of the recorded items: **APPROVED** within the exact scope of §1.
 - **This is an architecture/storage-engine decision. It is NOT a production
   deployment authorization, NOT a capacity approval, NOT a retention or quota
-  change, and NOT a merge authorization for any implementation PR.**
+  change, and NOT a merge authorization for any implementation PR.
+
+**Conditional-merge authorization (verbatim scope).** The same 2026-11-29
+directive authorizes a conditional merge of THIS contract PR only, subject to all
+of: (a) the approved PostgreSQL direction recorded in §1; (b) no weakening of any
+existing security or data contract; (c) no unauthorized change to retention
+periods or production quotas; (d) independent review PASS; (e) CI PASS; (f) no
+unresolved blocking problems. Merge must use a normal Merge Commit (no squash,
+no rebase, no force, no direct main push, no protection bypass) followed by
+exact-main verification. This authorization covers the contract PR **only**: the
+UM-E implementation PR remains Draft and requires a separate final Owner
+authorization.
 - Supersedes as an authorization mechanism: `docs/um/um-a/02-technology-selection-adr.md`
   **ADR-UM-004 (L94–118)** and `docs/um/um-a/05-retention-capacity-backup.md`
   **§5 (L157–169)** — for the Center database only. The wire protocol revisions

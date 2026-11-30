@@ -42,7 +42,7 @@ in parentheses. **Key change** = PK/unique/FK difference required by PostgreSQL
 | # | SQLite table (schema.go ref) | Destination | Partitioning | Key changes | NULL / type notes | Retention class |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | `schema_migrations` (L1075) | `pg_schema_migrations` | — | PG keeps integer `version` PK; adds `applied_at BIGINT`, `description TEXT` | No AUTOINCREMENT; migration rows are inserted by the runner | current |
-| 2 | `nodes` (L88) | `umc.nodes` | — | PK `node_id TEXT` unchanged; **keep** the `event_id` index set | `BIGINT` timestamps; `retired_at`, `last_seen_at`, `last_agent_version_at` nullable (`NULL`=never); `node_class` CHECK closed set, immutable | with event (retired row 30 d after last report) |
+| 2 | `nodes` (L88) | `umc.nodes` | — | PK `node_id TEXT` unchanged; **keep** the `event_id` index set | `BIGINT` timestamps; `retired_at`, `last_seen_at`, `last_agent_version_at` nullable (`NULL`=never); `node_class` CHECK closed set, immutable | with node identity; **never retention-deleted** (deleting a row would destroy the identity/revocation anchor that `node_boot`, `node_keys` and the FK graph depend on; `05` §2 defines no `nodes` retention class) |
 | 3 | `node_keys` (L98) | `umc.node_keys` | — | PK `key_id`; FK `node_id → nodes` (**real FK**: not partitioned) | `created_at`/`activated_at`/`revoked_at` nullable (`NULL`≠epoch 0); `public_key` TEXT canonical encoding | with node identity; revocation record 30 d after purge |
 | 4 | `key_rotations` (L109) | `umc.key_rotations` | — | PK `(node_id, nonce)`; adds `new_public_key`, `response_json`, `confirmed_at` from v3 | `state` closed-enum TEXT; `expires_at` nullable; `response_json` **JSONB projection only** (never identity, `13` §2.5) | with node/key identity |
 | 5 | `enroll_tokens` (L121) | `umc.enroll_tokens` | — | PK `token_hash TEXT`; adds `created_at`, `revoked_at` (v9) | `event_id`/`node_class` nullable (legacy tokens pre-scope stay NULL, never `''`); `used_at` nullable | deleted on use/expiry (hash only) |
@@ -54,7 +54,7 @@ in parentheses. **Key change** = PK/unique/FK difference required by PostgreSQL
 | 11 | `route_mapping_versions` (L182/281) | `umc.route_mapping_versions` | — | PK `(event_id, windows_node_id, version)`; **add** global unique `(event_id, windows_node_id, effective_from)` (from SQLite v2 L292–293) | `version BIGINT`, `effective_from BIGINT`; append-only triggers (`13` §4) | with event history; never rewritten/deleted before purge |
 | 12 | `route_mapping_entries` (L191/297) | `umc.route_mapping_entries` | — | PK `(event_id, windows_node_id, version, route_token)`; `route_token` CHECK limited to the four mappable tokens; **real FK** `target_node_id → nodes` | `direct`/`unknown` are structurally unrepresentable (SQLite v2 L301 does exactly this) | with event history |
 | 13 | `security_ledger` (L202) | `umc.security_ledger` | — | PK `seq BIGINT` (SQLite `AUTOINCREMENT` → **not** IDENTITY: `seq` is supplied by the ledger file to stay idempotent) | Mirror only: `entry_hash`/`prev_hash` TEXT; authority is `security-ledger.jsonl` + checkpoint (`11` §15.3) | 180 d (mirror) |
-| 14 | `report_activity` (L213) | `umc.report_activity` | — | PK `(node_id, report_id)` | `collected_at`/`received_at` nullable | 8 d (retention sweep helper) |
+| 14 | `report_activity` (L213) | `umc.report_activity` | — | PK `(node_id, report_id)` | `collected_at`/`received_at` nullable | 30 d (`retentionActivityWindow`, `store.go:138`/`:1087`; `05` §2 defines no separate class) |
 | 15 | `node_configs` (L337) | `umc.node_configs` | — | PK `node_id`; FK → `nodes` | `sources_json`/`expected_inbound_tags_json` **JSONB projections**; `cadence_seconds` CHECK 30–300; `device_salt` TEXT | current only |
 | 16 | `snapshots` (L350) | `umc.snapshots` | **yes**, by `collected_at` (monthly) | `id` IDENTITY; SQLite `UNIQUE(node_id, report_id)` **cannot** exist on the partitioned table → global enforcement via `report_dedupe` (`11` §12.2) | `payload_json` **BYTEA byte-exact**; `collected_at`/`received_at` BIGINT NOT NULL; `node_class` CHECK | 30 d rolling (policy B: archived event keeps remaining to `T+30 d`) |
 | 17 | `node_latest` (L362) | `umc.node_latest` | — | PK `node_id`; FK → `nodes` | `snapshot_id` **cross-partition reference**: real FK unenforceable → recorded downgrade (§3.3), enforced by the ingest transaction | current; removed 30 d after last accepted report/retire |
@@ -109,12 +109,42 @@ key. Therefore:
 | `snapshots UNIQUE(node_id, report_id)` | `UNIQUE(node_id, collected_at, report_id)` at best — semantically weaker | `report_dedupe` PK (global) in the same transaction |
 | `report_metrics PK(node_id, report_id)` | not portable | `report_dedupe` + a partition-local unique on `(node_id, collected_at, report_id)` |
 | `report_event_reports PK(node_id, report_id)` | not portable | `report_dedupe` |
-| `report_events UNIQUE(node_id, report_id, event_id_json)` | requires `collected_at` in the key | `report_event_reports` PK (unpartitioned) proves the report was accepted once; per-event uniqueness enforced inside that single write |
+| `report_events UNIQUE(node_id, report_id, event_id_json)` | requires `collected_at` in the key, so the original three-column uniqueness cannot exist | **not fully portable** — the partitioned `report_event_reports` PK cannot enforce it either (row 19 of §2 is partitioned too). Recorded as an explicit downgrade (§3.3): `report_dedupe` guarantees one accepted report per `(node_id, report_id)` for the dedupe window, and per-event de-duplication inside that report is enforced by the ingest write path. E2 must prove a replayed events report cannot create duplicate `report_events` rows. |
 | `traffic_observation_reports UNIQUE(node_id, report_id)` | requires `collected_at` | `report_dedupe` |
 
 The E2 test must attempt an **identical report across two different partitions**
 and prove it is rejected by the global table. If the only thing that would catch
 it is a partition-local index, E2 **fails**.
+
+### 3.3a Recorded uniqueness downgrade: dedupe window vs payload retention
+
+On SQLite, `snapshots`, `report_metrics`, `report_event_reports` and
+`traffic_observation_reports` each carry `UNIQUE(node_id, report_id)`, so a
+replayed `report_id` is rejected for the whole payload retention period (30 d).
+On PostgreSQL those constraints cannot exist on a partitioned table, so the only
+global enforcement point is `report_dedupe`, which is pruned at **8 d**
+(`report_dedupe` retention, `05` §2). For days 8–30 after acceptance, a replayed
+`report_id` is therefore **not** rejected by a unique constraint.
+
+This is a real, recorded downgrade — not a hidden one:
+
+- **Scope:** only `report_id` replay after the dedupe row is pruned, and only for
+  partitioned payload tables.
+- **Mitigations that remain in force:** the nonce window (24 h) and the
+  `seq_dedupe` exact-retry history (last 256 per generation) still reject the
+  normal replay paths; a replayed report that reaches the payload path after 8 d
+  produces an additional payload row rather than an authorization change.
+- **No security fact depends on it:** revocation, rotation, high-water and the
+  security ledger are unaffected; those live in non-partitioned tables or in the
+  external ledger.
+- **E2 must measure it:** resend a `report_id` whose `report_dedupe` row was
+  pruned and record the observed outcome. If that outcome is "accepted as a new
+  row", the E2 gate records it as a known downgrade; it must not be described as
+  full report-identity equivalence.
+- **Owner option:** keeping report identity for the full 30 d would require
+  either a longer `report_dedupe` retention (a retention change → separate Owner
+  decision) or a non-partitioned identity table at payload scale (a capacity
+  cost). Neither is assumed here.
 
 ### 3.3 Recorded FK downgrades (explicit, not hidden)
 
@@ -139,8 +169,9 @@ list is a defect.
   `INSERT … VALUES ('12')` into a `BIGINT` either fails or is impossible by grant
   — the grant half is what actually prevents it).
 - `CHECK (typeof(collected_at) = 'integer')` → column `BIGINT NOT NULL`.
-- `STRICT` table modifier → no PG equivalent; replaced by explicit types plus
-  `CHECK (col_length)`-style assertions where relevant (never for numbers).
+- `STRICT` table modifier → no PG equivalent; replaced by explicit column types
+  plus bounded-length assertions (`length(col) <= N` / `pg_column_size(col) <= N`)
+  where a length bound matters (never for numbers).
 
 ## 4. Migration tool CLI contract
 
@@ -340,10 +371,10 @@ Gate status vocabulary (exactly these four values):
 
 | Gate | Requirement | Evidence type | Gate status |
 | --- | --- | --- | --- |
-| **E0.1** | The 2026-11-29 Owner directive is recorded with its exact scope | recorded decision register ([12](12-postgresql-owner-decisions.md)), reviewed and merged | `OWNER-DECISION-REQUIRED` (register drafted here; not merged, not reviewed) |
+| **E0.1** | The 2026-11-29 Owner directive is recorded with its exact scope | recorded decision register ([12](12-postgresql-owner-decisions.md)), reviewed and merged | `NOT-RUN` (register drafted here; not merged, not reviewed) |
 | **E0.2** | Frozen files are byte-identical to the baseline (`04*`, `contracts/**`, `um-lt-*`): SHA-256 manifest at the exact final HEAD | SHA-256 manifest + `git diff --stat` showing zero changes under the frozen paths | `NOT-RUN` |
 | **E0.3** | No wire/contract/retention/quota/UM-LT/UM-D change is bundled into the PG work | review record + diff scope declaration per PR | `NOT-RUN` |
-| **E0.4** | The superseded statements are enumerated with file+line cites and the "Center database only" boundary is explicit | `11` §4 accepted by independent review | `OWNER-DECISION-REQUIRED` |
+| **E0.4** | The superseded statements are enumerated with file+line cites and the "Center database only" boundary is explicit | `11` §4 accepted by independent review | `NOT-RUN` |
 | **E1.1** | `um-pg-migrate` exists, offline, read-only on source, dry-run-first, resumable, deterministic (M1–M6, M12) | source review + a dry-run report from a synthetic v17 database | `NOT-RUN` |
 | **E1.2** | Full v17 → PG conversion of a synthetic database with **all 41 tables + 1 view** populated | migration report (counts, digests, tool version, source digest) | `NOT-RUN` |
 | **E1.3** | Canonical verification V1–V10 green | `--verify-only` report + per-table digest equality | `NOT-RUN` |
@@ -387,7 +418,7 @@ Gate status vocabulary (exactly these four values):
 | **E6.4** | Secret scan: no password/DSN/master key/TOTP secret/session token in binaries, logs, `pg_stat_activity` statements, backups, frontend bundle, URLs, or Git | scan report | `NOT-RUN` |
 | **E6.5** | SEC-16/SEC-19/SEC-20 re-expressed as PG tests and passing honestly (no improvement claim) | security test report | `NOT-RUN` |
 | **E6.6** | Session invalidation at cutover executed and audited; TOTP/recovery/RBAC preserved (no reset) | cutover evidence | `NOT-RUN` |
-| **E7.1** | Independent review PASS on the PG contract + implementation at the exact final HEAD | review record | `OWNER-DECISION-REQUIRED` |
+| **E7.1** | Independent review PASS on the PG contract + implementation at the exact final HEAD | review record | `NOT-RUN` |
 | **E7.2** | Exact-HEAD CI green (build/vet/test/race/contract lanes), no weakened or skipped test | CI run reference bound to the commit | `NOT-RUN` |
 | **E7.3** | Owner merge authorization for the amendment PR (normal Merge Commit, no squash/rebase/force) | Owner record | `OWNER-DECISION-REQUIRED` |
 | **E7.4** | Separate production authorization: cutover on a real host, credentials, DNS/tunnel, deployment | Owner record | `OWNER-DECISION-REQUIRED` (production is HOLD) |
