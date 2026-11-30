@@ -22,6 +22,7 @@ on this hardware; `NOT-RUN` = no evidence yet; `FAIL` = measured and failing;
 | Append-only route mappings | **VERIFIED-IN-ISOLATION** | `TestPostgresImmutabilityTriggers`: UPDATE and DELETE refused |
 | Full Center behaviour matrix on PostgreSQL | **VERIFIED-IN-ISOLATION** | `go test ./...` green on PostgreSQL **and** on SQLite with the same code |
 | Offline v17 → PostgreSQL migration | **VERIFIED-IN-ISOLATION** | `TestMigrationEndToEnd`: source SHA-256 unchanged, digests match, revoked node stays revoked, consumed recovery code stays consumed, epoch non-regression, sequences resynced, non-empty destination refused, receipt re-verified |
+| Migration content digests actually compared | **VERIFIED-IN-ISOLATION** | order-independent multiset digests over the WHOLE table on both sides; a mismatch fails the run. (Review found the old code recorded but never compared them.) |
 | Migration rollback classes exercised | **NOT-RUN** | documented in contract `14` §5; no drill yet |
 | Concurrency / lock-order tests | **NOT-RUN** | contract `13` §6 ordering documented but not exercised under contention |
 
@@ -57,7 +58,9 @@ at ≈1.65 GiB.
 | --- | --- | --- |
 | Independent append-only ledger | **VERIFIED-IN-ISOLATION** | `internal/ledger` 12 tests: hash chain, fsync-before-commit ordering, Ed25519 checkpoint, latestness, tamper and truncation detection, closed vocabulary, no secrets |
 | Center requires + verifies ledger at startup | **VERIFIED-IN-ISOLATION** | `-ledger` mandatory; `ledger.Open` replays the full chain; a broken chain refuses to start |
-| Restore quarantine gate | **VERIFIED-IN-ISOLATION** | `internal/recovery` 9 tests: rewound DB stays quarantined, stale-but-valid ledger rejected, forged/absent checkpoint rejected, unreadable DB fails closed, manual release needs a complete head-matching confirmation |
+| Restore quarantine gate | **VERIFIED-IN-ISOLATION** | `internal/recovery` 12 tests: rewound DB stays quarantined, stale-but-valid ledger rejected, forged/absent checkpoint rejected, unreadable DB fails closed, manual release needs a proven ledger head, contiguous-prefix reconciliation (no fact resurrection) |
+| Quarantine **wired into serving** | **VERIFIED-IN-ISOLATION** | `cmd/um-center` runs `recovery.Assess` at startup against a real ledger-fact observer (`store.SecurityFactReflected`); enforcement is active when the restore runbook left `<ledger>.restore-pending` or `UM_CENTER_REQUIRE_QUARANTINE=1`, and then a non-released gate REFUSES to start. The decision is also surfaced on `/api/v1/system/status`. |
+| Ledger idempotency (retried append) | **VERIFIED-IN-ISOLATION** | `TestLedgerAppendIsIdempotentForTheSameFact`: a retried append of the head fact does not fork the chain; a distinct fact still appends |
 | Backup mechanics (logical dump, SHA-256 manifest, AES-256-GCM sealing, atomic publish, keep 2 verified) | **VERIFIED-IN-ISOLATION** | `internal/backup` 8 contract tests + `TestBackupRestoreDrillPostgres`: 13.1 KiB artifact, verify re-passes, damaged artifact and wrong key both refused |
 | Session/CSRF state excluded from backups | **VERIFIED-IN-ISOLATION** | drill: `umc_sessions` 1→**0** after restore while snapshots 40→40 and users 1→1 |
 | Restore drill (real pg_dump → pg_restore) | **VERIFIED-IN-ISOLATION** | local: backup 390 ms, restore 439 ms, counts match; CI job reproduces it (backup 91 ms, restore 86 ms) on every run |
@@ -101,6 +104,7 @@ at ≈1.65 GiB.
 | --- | --- | --- |
 | Frozen wire/rev-5/6/7/RBAC/auth suites on PostgreSQL | **VERIFIED-IN-ISOLATION** | full `go test ./...` green on PostgreSQL |
 | SQL injection surface | **VERIFIED-IN-ISOLATION** | 7 hostile values stored-or-rejected as data; hostile `report_id` round-trips verbatim; schema intact |
+| Translator is literal-safe | **VERIFIED-IN-ISOLATION** | `TestTranslatorLeavesLiteralsAlone` (7 cases): literals, dollar-quotes and comments are never rewritten; `json_extract` (whose key IS a literal) uses a dedicated parser |
 | `search_path` pinning | **VERIFIED-IN-ISOLATION** | pinned to the Center schema; tables resolve there only |
 | Role privilege (no superuser, no file read) | **VERIFIED-IN-ISOLATION** | `pg_read_file` refused; not superuser; DDL restriction is a deployment property, recorded NOT-RUN above |
 | No UNLOGGED/TEMP data tables | **VERIFIED-IN-ISOLATION** | `relpersistence` scan: all permanent |
@@ -108,6 +112,23 @@ at ≈1.65 GiB.
 | Transaction isolation is READ COMMITTED | **VERIFIED-IN-ISOLATION** | `SHOW transaction_isolation` |
 | Full privacy audit (logs/screenshots/artifacts/WAL/backups) | **NOT-RUN** | secret scan over the tree is clean, but the contractual sentinel audit is not done |
 | Independent review of the **implementation** | **IN PROGRESS** | reviewer run started; verdict not yet returned |
+
+## Independent implementation review — findings and disposition
+
+An independent review of the implementation returned **NOT PASS** with 7 blocking
+findings. All were fixed and are covered by the tests above:
+
+| Finding | Status |
+| --- | --- |
+| Quarantine gate never wired → a restored DB served ingest unconditionally | **FIXED** (startup assessment + refusal to start when enforced) |
+| Manual release could match a zero-valued assessment (missing ledger) | **FIXED** (requires a verified checkpoint and a real ledger head) |
+| `secured` used the max reflected seq → an earlier unreflected revocation was skipped (resurrection) | **FIXED** (contiguous prefix, stops at the first gap) + regression test |
+| Ledger idempotency claimed but unimplemented (`ErrDuplicate` never returned) | **FIXED** (head-fact dedupe) + regression test |
+| `pgmigrate` digests recorded but never compared | **FIXED** (whole-table order-independent digests compared) |
+| Backup name reuse could destroy the last good artifact | **FIXED** (refuses to overwrite) + regression test |
+| PG unique violation aborted the tx → `503` instead of `duplicate` | **FIXED** (`ON CONFLICT DO NOTHING ... RETURNING id`) + regression test |
+| P2/P3: PG batch delete lacked `ORDER BY`; translator not literal-safe; `pg_dump` DSN in argv; manifest `SchemaVersion`/`Rows` never populated; missing ledger silently skipped; health probe failure silently omitted; vacuous pool-identity test | **FIXED** (except `pg_dump` argv, still open — see below) |
+| Open | `pg_dump --dbname <DSN>` passes the DSN in argv. **NOT FIXED**: needs a `.pgpass`/service-file path to avoid argv; tracked as a follow-up. |
 
 ## Summary
 
@@ -122,5 +143,6 @@ at ≈1.65 GiB.
   full privacy audit, implementation review verdict.
 - **OWNER-DECISION-REQUIRED:** the capacity basis tension, and anything production.
 
-Because E1 is a measured **FAIL** of an Owner-approved basis and E5/E3's backup
-path is NOT-RUN, **UM-E engineering qualification is not claimed**.
+Because E1 is a measured **FAIL** of an Owner-approved basis, E5 (real client
+qualification) is NOT-RUN, and WAL/PITR/off-host custody are NOT-RUN, **UM-E
+engineering qualification is not claimed**.
