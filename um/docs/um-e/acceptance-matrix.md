@@ -164,7 +164,10 @@ because they change what may be claimed:
 | P2-12 durability gate accepted `wal_level=minimal` | **FIXED** — `minimal` now refused |
 | P2-10 no disk-pressure decision ladder exists | **OPEN** (disclosed above) |
 | P2-11 two of three privacy sub-cases were vacuous | **OPEN** (disclosed above) |
-| P2-7, P2-9, P2-13, P3-14..P3-20 | **OPEN** — recorded, not fixed |
+| P2-7 release could skip the tail beyond MaxFacts | **FIXED (round 21)** — a release now requires `DBSecuredThrough == LedgerSeq`, so an unexamined tail keeps quarantine |
+| P2-13 the "multiset" digest XORed row hashes, which self-cancels for duplicate rows | **FIXED (round 21)** — byte-wise ADD with carry modulo 2^256: still order-independent, no longer self-cancelling |
+| P2-9 `--verify-receipt` compared only row counts, so an altered VALUE passed | **FIXED (round 21)** — it now recomputes the destination digest and compares it with the receipt; a regression test ALTERs a column in place (row count unchanged) and requires verification to fail with a digest error |
+| P2-10, P2-11, P3-14..P3-20 | **OPEN** — recorded, not fixed |
 
 **The implementation is therefore NOT complete, and no qualification is claimed.**
 The E0 migration itself, the retention lifecycle, the load/soak/crash gates and the

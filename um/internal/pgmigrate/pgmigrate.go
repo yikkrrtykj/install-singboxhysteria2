@@ -628,6 +628,19 @@ func verifyOnly(ctx context.Context, src *sql.DB, dest, receiptPath string, plan
 		if dstRows != want.SourceRows {
 			return fmt.Errorf("%s: destination has %d rows, receipt recorded %d", table.name, dstRows, want.SourceRows)
 		}
+		// Row counts alone cannot detect an ALTERED value. Recompute the destination's
+		// canonical content digest and compare it with the receipt; the singleton state
+		// tables are replaced rather than copied, so they are exempt.
+		if want.VerifiedDigest != "" && !isReplacedTable(table.name) {
+			dstDigest, _, err := destinationDigest(ctx, dst, table.name, 0)
+			if err != nil {
+				return fmt.Errorf("verify %s digest: %w", table.name, err)
+			}
+			if dstDigest != want.VerifiedDigest {
+				return fmt.Errorf("%s: destination content digest %s does not match the receipt %s",
+					table.name, shortDigest(dstDigest), shortDigest(want.VerifiedDigest))
+			}
+		}
 	}
 	log.Printf("verification OK for %d tables (receipt %s)", len(plan), receiptPath)
 	return nil
@@ -673,8 +686,14 @@ func newRowAccumulator() *rowAccumulator { return &rowAccumulator{} }
 // SHA-256 into the accumulator.
 func (r *rowAccumulator) Write(p []byte) (int, error) {
 	sum := sha256.Sum256(p)
-	for i := range r.acc {
-		r.acc[i] ^= sum[i]
+	// ADD with carry modulo 2^256, NOT XOR. XOR is self-cancelling, so two identical
+	// rows would annihilate each other and a table could collide with itself. Addition
+	// stays commutative (so read order does not matter) without that flaw.
+	carry := uint16(0)
+	for i := len(sum) - 1; i >= 0; i-- {
+		total := uint16(r.acc[i]) + uint16(sum[i]) + carry
+		r.acc[i] = byte(total)
+		carry = total >> 8
 	}
 	r.buf.Reset()
 	return len(p), nil

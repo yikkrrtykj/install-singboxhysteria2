@@ -193,6 +193,31 @@ func TestMigrationEndToEnd(t *testing.T) {
 	if err := Run(sourcePath, scoped, "", "", 1000, false, false, 0); err == nil {
 		t.Fatal("migration into a non-empty destination was allowed")
 	}
+	// The receipt must catch an ALTERED VALUE, not just a changed row count. Corrupt
+	// one column in place (same number of rows) and require verification to fail.
+	var originalName string
+	if err := pg.DBForTest().QueryRowContext(ctx,
+		`SELECT display_name FROM event_catalog LIMIT 1`).Scan(&originalName); err == nil {
+		if _, err := pg.DBForTest().ExecContext(ctx,
+			`UPDATE event_catalog SET display_name = display_name || '-tampered'`); err != nil {
+			t.Fatalf("tamper: %v", err)
+		}
+		verifyErr := Run(sourcePath, scoped, "", receipt, 1000, false, false, 0)
+		if verifyErr == nil {
+			t.Fatal("verify-receipt accepted a destination whose VALUES were altered (row counts unchanged)")
+		}
+		if !strings.Contains(verifyErr.Error(), "digest") {
+			t.Fatalf("verification failed for the wrong reason: %v", verifyErr)
+		}
+		// Restore so later assertions see the migrated state.
+		if _, err := pg.DBForTest().ExecContext(ctx,
+			`UPDATE event_catalog SET display_name = $1`, originalName); err != nil {
+			t.Fatalf("restore: %v", err)
+		}
+		if err := Run(sourcePath, scoped, "", receipt, 1000, false, false, 0); err != nil {
+			t.Fatalf("verify after restoring the value: %v", err)
+		}
+	}
 	// Row counts match on the primary tables.
 	for table, want := range map[string]int64{"nodes": 1, "snapshots": 12, "umc_users": 1} {
 		var got int64

@@ -216,6 +216,14 @@ func Assess(ctx context.Context, opts Options) (Assessment, error) {
 		assessment.Reasons = append(assessment.Reasons, ReasonPendingReplay)
 		return assessment, nil
 	}
+	// A release requires covering the ENTIRE ledger. If only the first MaxFacts
+	// records were examined, `secured` cannot equal the head, so a revocation in the
+	// unexamined tail would be silently skipped. Treat that as unproven rather than
+	// released.
+	if assessment.DBSecuredThrough != assessment.LedgerSeq {
+		assessment.Reasons = append(assessment.Reasons, ReasonPendingReplay)
+		return assessment, nil
+	}
 	assessment.State = StateReleased
 	assessment.Reasons = []string{ReasonVerified}
 	return assessment, nil
