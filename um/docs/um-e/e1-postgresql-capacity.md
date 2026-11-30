@@ -111,7 +111,42 @@ is the arithmetic consequence of **60 s cadence × 150 nodes × 30 days** for an
 807 B payload with TEXT identities. The contract's 5 GiB basis and its 60 s
 planning cadence are mutually inconsistent on PostgreSQL at this payload size.
 
-### Required follow-up (E1, not yet done)
+### Can storage optimisation close the gap? (measured — NO)
+
+`UM_E_CAPACITY=1 go test ./internal/store -run TestPostgresCapacityOptimisationProbe`
+measures identical data (12,000 rows, 587 B payload) under each candidate layout.
+This is a RELATIVE comparison of layouts, run on a simplified two-index table, so
+the absolute figures are not the shipped table's; the *savings* are what matter.
+
+| Layout | B/row | 30 d @60 s, 150 nodes |
+| --- | --- | --- |
+| A. shipped layout | 957.1 | 5.78 GiB |
+| B. heap `fillfactor=90` | 1,048.6 | **6.33 GiB (Worse!)** |
+| C. `payload_json STORAGE MAIN` (no TOAST) | 957.1 | 5.78 GiB (no change) |
+| D. `report_id` UUID + `body_sha256` BYTEA | **873.8** | **5.27 GiB (best)** |
+| E. without the `(node_id,report_id)` unique index | 887.5 | 5.36 GiB |
+
+**Conclusions, and they are decisive:**
+
+1. **No storage optimisation closes the gap at 60 s cadence.** The best option (D)
+   still lands at **5.27 GiB > 5 GiB**, i.e. a **0.27 GiB shortfall** on a
+   simplified table with a smaller payload than production. Applying D's ~9 %
+   saving to the shipped table's measured 1,370 B/row still gives **≈7.5 GiB**.
+2. **`fillfactor=90` makes it WORSE** on an insert-mostly snapshot table (it wastes
+   10 % of every page for updates that never happen). Measured, not assumed.
+3. **TOAST tuning is a no-op**: the payload stays inline either way, so
+   `STORAGE MAIN` changes nothing.
+4. **The unique index is not the problem** — dropping it saves only ~70 B/row, and
+   it is a correctness guarantee that must not be dropped.
+5. **Cadence remains the only lever that actually closes the gap** (300 s ⇒ ≈1.65 GiB
+   on the shipped layout).
+
+**Therefore the Owner decision is genuinely required and is narrow:** either the
+5 GiB active basis is re-based for PostgreSQL (with the measured 8.27 GiB figure as
+the input), or the production cadence moves to 300 s, or both. Storage engineering
+has been ruled out with measurements.
+
+## Required follow-up (E1, not yet done)
 
 1. Re-derive the E1 model with **measured** per-row bytes per class instead of the
    rev-5 planning constants, and state the cadence assumption explicitly.

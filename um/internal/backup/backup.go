@@ -42,6 +42,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -228,9 +229,16 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 }
 
 // pgDump runs pg_dump in custom format with the excluded tables filtered out.
+//
+// The DSN is passed through libpq environment variables, NOT argv: argv is world
+// readable on Linux (`/proc/<pid>/cmdline`, `ps`) and a DSN may embed a password,
+// so putting it on the command line leaks a live credential to any local user.
 func pgDump(ctx context.Context, dsn, outPath string) error {
+	env, err := dsnEnv(dsn)
+	if err != nil {
+		return err
+	}
 	args := []string{
-		"--dbname", dsn,
 		"--format=custom",
 		"--no-owner",
 		"--no-privileges",
@@ -252,6 +260,9 @@ func pgDump(ctx context.Context, dsn, outPath string) error {
 	}
 	defer logFile.Close()
 	cmd.Stdout, cmd.Stderr = logFile, logFile
+	// Only the connection components are overridden; the rest of the environment
+	// (PATH etc.) is inherited so the pg tools resolve normally.
+	cmd.Env = append(os.Environ(), env...)
 	if err := cmd.Run(); err != nil {
 		snippet := readTail(logPath, 400)
 		return fmt.Errorf("backup: pg_dump failed: %v (log: %s)", err, stripDSN(snippet))
@@ -260,12 +271,57 @@ func pgDump(ctx context.Context, dsn, outPath string) error {
 }
 
 func serverVersion(ctx context.Context, dsn string) (string, error) {
-	cmd := exec.CommandContext(ctx, "psql", "--dbname", dsn, "-tAc", "SHOW server_version")
+	return psqlQuery(ctx, dsn, "SHOW server_version")
+}
+
+// psqlQuery runs a statement with the connection supplied via libpq env vars, so
+// the DSN never appears in argv.
+func psqlQuery(ctx context.Context, dsn, statement string) (string, error) {
+	env, err := dsnEnv(dsn)
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.CommandContext(ctx, "psql", "-tAc", statement)
+	cmd.Env = append(os.Environ(), env...)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+// dsnEnv decomposes a postgres:// URL into the libpq PG* variables that pg_dump and
+// psql read. It exists so no component is ever passed on a command line.
+func dsnEnv(dsn string) ([]string, error) {
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("backup: parse dsn: %w", err)
+	}
+	if parsed.Scheme != "postgres" && parsed.Scheme != "postgresql" {
+		return nil, errors.New("backup: dsn must be a postgres:// URL")
+	}
+	env := []string{}
+	if host := parsed.Hostname(); host != "" {
+		env = append(env, "PGHOST="+host)
+	}
+	if port := parsed.Port(); port != "" {
+		env = append(env, "PGPORT="+port)
+	}
+	if user := parsed.User.Username(); user != "" {
+		env = append(env, "PGUSER="+user)
+	}
+	if password, ok := parsed.User.Password(); ok {
+		env = append(env, "PGPASSWORD="+password)
+	}
+	if name := strings.TrimPrefix(parsed.Path, "/"); name != "" {
+		env = append(env, "PGDATABASE="+name)
+	}
+	if mode := parsed.Query().Get("sslmode"); mode != "" {
+		env = append(env, "PGSSLMODE="+mode)
+	} else {
+		env = append(env, "PGSSLMODE=prefer")
+	}
+	return env, nil
 }
 
 // writeTarGz streams the dump (and optional ledger) into one gzip'd tar, then
@@ -615,17 +671,16 @@ func FormatSize(bytes int64) string {
 // manifest records what a restore should reproduce.
 func snapshotShape(ctx context.Context, dsn string) (int, map[string]int64, error) {
 	schemaVersion := 0
-	out, err := exec.CommandContext(ctx, "psql", "--dbname", dsn, "-tAc",
-		"SELECT COALESCE(max(version), 0) FROM pg_schema_migrations").Output()
-	if err == nil {
-		if parsed, convErr := strconv.Atoi(strings.TrimSpace(string(out))); convErr == nil {
+	if out, queryErr := psqlQuery(ctx, dsn,
+		"SELECT COALESCE(max(version), 0) FROM pg_schema_migrations"); queryErr == nil {
+		if parsed, convErr := strconv.Atoi(out); convErr == nil {
 			schemaVersion = parsed
 		}
 	}
 	rows := map[string]int64{}
-	list, err := exec.CommandContext(ctx, "psql", "--dbname", dsn, "-tAc",
+	list, err := psqlQuery(ctx, dsn,
 		"SELECT relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "+
-			"WHERE n.nspname = current_schema() AND c.relkind = 'r' ORDER BY relname").Output()
+			"WHERE n.nspname = current_schema() AND c.relkind = 'r' ORDER BY relname")
 	if err != nil {
 		return schemaVersion, nil, err
 	}
@@ -638,9 +693,9 @@ func snapshotShape(ctx context.Context, dsn string) (int, map[string]int64, erro
 				goto next
 			}
 		}
-		if countOut, countErr := exec.Command("psql", "--dbname", dsn, "-tAc",
-			`SELECT count(*) FROM "`+name+`"`).Output(); countErr == nil {
-			if parsed, convErr := strconv.ParseInt(strings.TrimSpace(string(countOut)), 10, 64); convErr == nil {
+		if countOut, countErr := psqlQuery(ctx, dsn,
+			`SELECT count(*) FROM "`+name+`"`); countErr == nil {
+			if parsed, convErr := strconv.ParseInt(countOut, 10, 64); convErr == nil {
 				count = parsed
 			}
 		}
