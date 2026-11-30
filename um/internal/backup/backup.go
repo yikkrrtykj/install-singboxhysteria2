@@ -46,6 +46,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -122,6 +123,33 @@ type Result struct {
 
 // pgDumpVersion allows the runbook/tests to override the binary.
 var pgDumpVersion = "pg_dump"
+
+// resolveTool locates a PostgreSQL client binary. UM_PG_BIN_DIR wins (a portable
+// install is not on PATH), then PATH. Windows needs the .exe suffix.
+//
+// Both pg_dump AND psql go through here: an earlier version resolved only pg_dump,
+// so the psql-based shape/size queries failed on a portable Windows install while
+// CI stayed green because Ubuntu's psql IS on PATH.
+func resolveTool(name string) (string, error) {
+	candidates := []string{name}
+	if runtime.GOOS == "windows" {
+		candidates = append(candidates, name+".exe")
+	}
+	if dir := strings.TrimSpace(os.Getenv("UM_PG_BIN_DIR")); dir != "" {
+		for _, candidate := range candidates {
+			path := filepath.Join(dir, candidate)
+			if info, err := os.Stat(path); err == nil && !info.IsDir() {
+				return path, nil
+			}
+		}
+	}
+	for _, candidate := range candidates {
+		if path, err := exec.LookPath(candidate); err == nil {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("backup: %s not found (set UM_PG_BIN_DIR to the PostgreSQL bin directory)", name)
+}
 
 // Run performs one logical backup and publishes it atomically.
 func Run(ctx context.Context, opts Options) (Result, error) {
@@ -249,7 +277,11 @@ func pgDump(ctx context.Context, dsn, outPath string) error {
 	for _, table := range ExcludedTables {
 		args = append(args, "--exclude-table-data="+table)
 	}
-	cmd := exec.CommandContext(ctx, pgDumpVersion, args...)
+	pgDumpPath, err := resolveTool(pgDumpVersion)
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, pgDumpPath, args...)
 	// pg_dump must never receive the DSN on stdout/stderr capture: redirect both to
 	// a private file inside the work dir so a password embedded in the DSN cannot
 	// be echoed by an error message.
@@ -281,7 +313,11 @@ func psqlQuery(ctx context.Context, dsn, statement string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	cmd := exec.CommandContext(ctx, "psql", "-tAc", statement)
+	psqlPath, err := resolveTool("psql")
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.CommandContext(ctx, psqlPath, "-tAc", statement)
 	cmd.Env = append(os.Environ(), env...)
 	out, err := cmd.Output()
 	if err != nil {
