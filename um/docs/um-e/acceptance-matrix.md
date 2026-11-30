@@ -58,10 +58,11 @@ at ≈1.65 GiB.
 | Independent append-only ledger | **VERIFIED-IN-ISOLATION** | `internal/ledger` 12 tests: hash chain, fsync-before-commit ordering, Ed25519 checkpoint, latestness, tamper and truncation detection, closed vocabulary, no secrets |
 | Center requires + verifies ledger at startup | **VERIFIED-IN-ISOLATION** | `-ledger` mandatory; `ledger.Open` replays the full chain; a broken chain refuses to start |
 | Restore quarantine gate | **VERIFIED-IN-ISOLATION** | `internal/recovery` 9 tests: rewound DB stays quarantined, stale-but-valid ledger rejected, forged/absent checkpoint rejected, unreadable DB fails closed, manual release needs a complete head-matching confirmation |
-| Backup tooling (logical/physical, manifest, encryption) | **NOT-RUN** | not implemented |
-| WAL archiving / PITR | **NOT-RUN** | not implemented |
-| Restore drill | **NOT-RUN** | gate exists, drill not performed |
-| Off-host copy | **NOT-RUN** | no paid/remote resource authorized |
+| Backup mechanics (logical dump, SHA-256 manifest, AES-256-GCM sealing, atomic publish, keep 2 verified) | **VERIFIED-IN-ISOLATION** | `internal/backup` 8 contract tests + `TestBackupRestoreDrillPostgres`: 13.1 KiB artifact, verify re-passes, damaged artifact and wrong key both refused |
+| Session/CSRF state excluded from backups | **VERIFIED-IN-ISOLATION** | drill: `umc_sessions` 1→**0** after restore while snapshots 40→40 and users 1→1 |
+| Restore drill (real pg_dump → pg_restore) | **VERIFIED-IN-ISOLATION** | local: backup 390 ms, restore 439 ms, counts match; CI job reproduces it (backup 91 ms, restore 86 ms) on every run |
+| WAL archiving / PITR | **NOT-RUN** | not implemented; documented as a separate, stricter mechanism |
+| Off-host copy | **NOT-RUN** | no paid/remote resource authorized (Owner decision pending) |
 
 ## E4 — load / fault / soak
 
@@ -106,7 +107,7 @@ at ≈1.65 GiB.
 | Connection-pool identity isolation | **VERIFIED-IN-ISOLATION** | session GUC change does not alter visibility; zero temp relations |
 | Transaction isolation is READ COMMITTED | **VERIFIED-IN-ISOLATION** | `SHOW transaction_isolation` |
 | Full privacy audit (logs/screenshots/artifacts/WAL/backups) | **NOT-RUN** | secret scan over the tree is clean, but the contractual sentinel audit is not done |
-| Independent review of the **implementation** | **NOT-RUN** | the *contract* was reviewed twice (PASS); the implementation has not been reviewed |
+| Independent review of the **implementation** | **IN PROGRESS** | reviewer run started; verdict not yet returned |
 
 ## Summary
 
@@ -114,9 +115,11 @@ at ≈1.65 GiB.
   concurrency/pressure/crash recovery, E6 self-monitoring, E7 database security.
 - **FAIL:** E1 capacity against the frozen 5 GiB basis (measured 8.27 GiB for
   `snapshots` alone at 60 s cadence).
-- **NOT-RUN:** partitioning, backup tooling/PITR/restore drill, 1 h/24 h soak,
+- **VERIFIED-IN-ISOLATION (added this round):** backup mechanics + a real
+  pg_dump→pg_restore drill with session-state exclusion, reproduced in CI.
+- **NOT-RUN:** partitioning, WAL archiving/PITR, off-host copy, 1 h/24 h soak,
   real Linux/Windows client against the PostgreSQL Center, deployment drill,
-  full privacy audit, implementation review.
+  full privacy audit, implementation review verdict.
 - **OWNER-DECISION-REQUIRED:** the capacity basis tension, and anything production.
 
 Because E1 is a measured **FAIL** of an Owner-approved basis and E5/E3's backup
