@@ -3,17 +3,26 @@
 package store
 
 // SecurityFactReflected reports whether the database already reflects one
-// security fact from the independent ledger. It is the observer the
-// restore-quarantine gate uses to decide whether a restored database has lost a
-// revocation the ledger still knows about.
+// security fact from a ledger record. It is the observer the restore-quarantine
+// gate uses to decide whether a restored database has lost a revocation the
+// ledger still knows about.
 //
-// The rule is deliberately conservative: returning (false, nil) means "not
-// reflected", which keeps the Center quarantined. It NEVER returns true on a
-// guess — a false positive would release quarantine and resurrect a revoked
-// identity, which is exactly the failure this gate exists to prevent.
+// TWO RULES, both learned from an independent review that found the first version
+// of this file dangerous:
 //
-// Unknown actions return (false, nil): the Center stays quarantined until an
-// operator reconciles, which is safe and visible rather than silently permissive.
+//  1. The TARGET must be interpreted per action. The ledger does NOT record a
+//     uniform "subject" column: `key_revoked` records the NODE id, and
+//     `enroll_token_revoked` records the EVENT id (the key/token identity lives in
+//     the detail hash). Querying a different column than the producer wrote turned
+//     every such fact into "not found", which the old code then reported as
+//     reflected — a FALSE RELEASE.
+//
+//  2. A missing row is only "reflected" when that is genuinely the safe reading.
+//     For a revocation, absence of the object means it cannot be resurrected, so
+//     absence is safe. For anything we cannot interpret, the answer is
+//     (false, nil) which keeps the Center quarantined.
+//
+// Anything not handled here returns (false, nil): fail closed.
 
 import (
 	"context"
@@ -22,16 +31,16 @@ import (
 	"strings"
 )
 
-// SecurityFactReflected implements recovery.FactObserver.
+// SecurityFactReflected implements the recovery observer contract.
 func (s *Store) SecurityFactReflected(ctx context.Context, action, target string) (bool, error) {
 	switch action {
 	case "node_revoked":
-		// A revoked node must still be revoked (or gone) in the database.
+		// Target is the node id.
 		var state string
 		err := s.db.QueryRowContext(ctx,
 			`SELECT state FROM nodes WHERE node_id = ?`, target).Scan(&state)
 		if errors.Is(err, sql.ErrNoRows) {
-			return true, nil // the node is not present at all: not resurrected
+			return true, nil // node absent: nothing to resurrect
 		}
 		if err != nil {
 			return false, err
@@ -39,17 +48,16 @@ func (s *Store) SecurityFactReflected(ctx context.Context, action, target string
 		return strings.EqualFold(state, "revoked"), nil
 
 	case "key_revoked":
-		// A revoked key must be marked revoked/rotated in node_keys.
-		var revokedAt sql.NullInt64
+		// Target is the NODE id (see appendLedgerTx in b2.go); the key identity is in
+		// the detail hash, so the check is "does this node still have a revoked key".
+		var revoked int
 		err := s.db.QueryRowContext(ctx,
-			`SELECT revoked_at FROM node_keys WHERE key_id = ?`, target).Scan(&revokedAt)
-		if errors.Is(err, sql.ErrNoRows) {
-			return true, nil
-		}
+			`SELECT COUNT(*) FROM node_keys WHERE node_id = ? AND revoked_at IS NOT NULL`,
+			target).Scan(&revoked)
 		if err != nil {
 			return false, err
 		}
-		return revokedAt.Valid, nil
+		return revoked > 0, nil
 
 	case "event_purged":
 		var purgedAt sql.NullInt64
@@ -63,35 +71,48 @@ func (s *Store) SecurityFactReflected(ctx context.Context, action, target string
 		}
 		return purgedAt.Valid, nil
 
-	case "account_disabled":
-		// umc_users expresses enablement as 0/1 in `enabled`, not a state string.
-		var enabled int64
+	case "event_archived":
+		var archivedAt sql.NullInt64
 		err := s.db.QueryRowContext(ctx,
-			`SELECT enabled FROM umc_users WHERE username = ?`, target).Scan(&enabled)
+			`SELECT archived_at FROM event_catalog WHERE event_id = ?`, target).Scan(&archivedAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			return true, nil
 		}
 		if err != nil {
 			return false, err
 		}
-		return enabled == 0, nil
+		return archivedAt.Valid, nil
+
+	case "account_disabled":
+		// Target is the user id.
+		var enabled sql.NullInt64
+		err := s.db.QueryRowContext(ctx,
+			`SELECT enabled FROM umc_users WHERE user_id = ?`, target).Scan(&enabled)
+		if errors.Is(err, sql.ErrNoRows) {
+			return true, nil // account absent: cannot authenticate
+		}
+		if err != nil {
+			return false, err
+		}
+		return enabled.Valid && enabled.Int64 == 0, nil
 
 	case "enroll_token_revoked":
-		// enroll_tokens is keyed by token_hash.
-		var revokedAt sql.NullInt64
+		// Target is the EVENT id (see appendLedgerTx in b4.go); the token hash lives in
+		// the detail hash, so the check is "no live token remains for this event".
+		var live int
 		err := s.db.QueryRowContext(ctx,
-			`SELECT revoked_at FROM enroll_tokens WHERE token_hash = ?`, target).Scan(&revokedAt)
-		if errors.Is(err, sql.ErrNoRows) {
-			return true, nil
-		}
+			`SELECT COUNT(*) FROM enroll_tokens
+			 WHERE event_id = ? AND used_at IS NULL AND revoked_at IS NULL`, target).Scan(&live)
 		if err != nil {
 			return false, err
 		}
-		return revokedAt.Valid, nil
+		return live == 0, nil
 
 	default:
-		// Anything else cannot be positively confirmed here, so it counts as
-		// pending and the Center stays quarantined. This is the fail-closed choice.
+		// Every other action (config_update, rotation_*, password_reset, ...) either
+		// has no durable "already applied" marker or cannot be interpreted here.
+		// Returning false keeps the Center QUARANTINED, which is the safe outcome:
+		// an operator must reconcile explicitly rather than the gate guessing.
 		return false, nil
 	}
 }

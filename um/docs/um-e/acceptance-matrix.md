@@ -21,7 +21,7 @@ on this hardware; `NOT-RUN` = no evidence yet; `FAIL` = measured and failing;
 | Database-enforced identity uniqueness | **VERIFIED-IN-ISOLATION** | `TestPostgresDedupeAndNonce`: `report_id`, nonce, `(node,gen,boot,seq)` reject duplicates at the constraint |
 | Append-only route mappings | **VERIFIED-IN-ISOLATION** | `TestPostgresImmutabilityTriggers`: UPDATE and DELETE refused |
 | Harness-ported behaviour matrix on PostgreSQL | **VERIFIED-IN-ISOLATION** | `go test ./...` is green with `UM_TEST_POSTGRES_DSN` set. **Scope is exact:** the suites that use the engine-agnostic `store.OpenForTest*` harness run on PostgreSQL; the remaining SQLite-pinned files are listed below. |
-| **`internal/store` suite on PostgreSQL** | **VERIFIED-IN-ISOLATION** | the whole package now runs on PostgreSQL — `openTestStore` is engine-agnostic and **13 genuinely SQLite-only tests are SKIPPED with an explicit reason** (`skipSQLiteOnly`: PRAGMA durability, `sqlite_master`, `printf()` seeding, `typeof()`/type affinity, v13 migration, file permissions) rather than silently passing |
+| **`internal/store` suite on PostgreSQL** | **VERIFIED-IN-ISOLATION (with a known gap)** | `openTestStore` is engine-agnostic and 13 tests are guarded by `skipSQLiteOnly`. **The review found (P1-5) that 3 of those guards are wrong**: only their *seeding* is SQLite-specific (`printf()`), while their subject — the frozen 50 001-row purge batch boundary, restart resume and single-executor progress — is NOT, so those must run on PostgreSQL and currently do not. |
 | **Frozen B1/REC wire conformance on PostgreSQL** | **VERIFIED-IN-ISOLATION** | `internal/conformance` ported: all 11 executed REC cases pass on PostgreSQL, **including REC-14 and REC-28 which CLOSE and REOPEN the database** |
 | Capacity/disk-pressure sizes on PostgreSQL | **VERIFIED-IN-ISOLATION** | porting exposed a real defect: `CapacityStatsExtended` computed DB/WAL size with `os.Stat` on the **SQLite file path**, so on PostgreSQL both were **0 bytes** and the frozen 70/80/90/95 % disk ladder could never fire. Now dialect-aware (`pg_database_size`, `pg_ls_waldir`) |
 | **`internal/center` suite on PostgreSQL** | **VERIFIED-IN-ISOLATION** | the whole package now runs on PostgreSQL: B2 conformance (16) **and** the rev-7 overlay suite (11) pass against the real PostgreSQL Center, including the frozen rev-7 ingest/dedupe/projection assertions |
@@ -54,7 +54,8 @@ at ≈1.65 GiB.
 | Policy-B lifecycle (active 30 d, archive T+30 d tail) | **VERIFIED-IN-ISOLATION** | `TestPostgresRetentionPolicyB`: active 45 d deleted, active 5 d kept, archived in-window kept, out-of-window pruned |
 | Bounded, resumable, idempotent batches | **VERIFIED-IN-ISOLATION** | `TestPostgresRetentionCrashResumable`: injected failure → `degraded` → resume → complete |
 | Maintenance primitives | **VERIFIED-IN-ISOLATION** | `TestPostgresMaintenancePrimitives`: ANALYZE, VACUUM (ANALYZE), dead-tuple/bloat read |
-| Disk-pressure decision surface | **VERIFIED-IN-ISOLATION** | `TestPostgresDiskPressureSurface` + `/api/v1/system/status` thresholds 70/80/90/95 |
+| Disk-pressure MEASUREMENT | **VERIFIED-IN-ISOLATION** | database size, WAL size and per-table sizes are measured on PostgreSQL. |
+| Disk-pressure DECISION LADDER | **NOT IMPLEMENTED** | an independent review found (P2-10) that nothing consumes `DBSizeBytes`/`WALSizeBytes`: no used/total percentage is computed and no alarm can fire. The 70/80/90/95 constants are only echoed on the System page. |
 | Real disk-full / WAL-archive-failure injection | **NOT-RUN** | needs an isolated volume; no production disk touched |
 | Partition creation / drop guard | **NOT-RUN** | tables are not partitioned yet (see contract `11` §12/§13) |
 
@@ -65,7 +66,9 @@ at ≈1.65 GiB.
 | Independent append-only ledger | **VERIFIED-IN-ISOLATION** | `internal/ledger` 12 tests: hash chain, fsync-before-commit ordering, Ed25519 checkpoint, latestness, tamper and truncation detection, closed vocabulary, no secrets |
 | Center requires + verifies ledger at startup | **VERIFIED-IN-ISOLATION** | `-ledger` mandatory; `ledger.Open` replays the full chain; a broken chain refuses to start |
 | Restore quarantine gate | **VERIFIED-IN-ISOLATION** | `internal/recovery` 12 tests: rewound DB stays quarantined, stale-but-valid ledger rejected, forged/absent checkpoint rejected, unreadable DB fails closed, manual release needs a proven ledger head, contiguous-prefix reconciliation (no fact resurrection) |
-| Quarantine **wired into serving** | **VERIFIED-IN-ISOLATION** | `cmd/um-center` runs `recovery.Assess` at startup against a real ledger-fact observer (`store.SecurityFactReflected`); enforcement is active when the restore runbook left `<ledger>.restore-pending` or `UM_CENTER_REQUIRE_QUARANTINE=1`, and then a non-released gate REFUSES to start. The decision is also surfaced on `/api/v1/system/status`. |
+| Quarantine gate wired into startup | **IMPLEMENTED — NOT EFFECTIVE IN PRODUCTION** | `cmd/um-center` DOES run `recovery.Assess` at startup with a real observer and refuses to start when enforcement is on and the gate is unreleased. **But an independent review found (P1-1) that the independent ledger has NO PRODUCER**: no non-test code calls `ledger.Append`, `SignCheckpoint` or `WriteCheckpoint`, so `security-ledger.jsonl` stays empty, no signed checkpoint exists, and the ledger facts still live only in the in-DB mirror that contract `14` §6.5 forbids as authority. With enforcement on, startup cannot obtain a checkpoint; with enforcement off (the shipped default) a restored database still serves ingest after a log line. **The protection is therefore not real yet.** |
+| Owner-confirmed manual release | **NOT WIRED** | `ValidateConfirmation` is correct and tested (P1-4) but **dead code**: `main` calls `Decide(assessment, nil)` and nothing parses a signed confirmation, so a legitimately restored Center can never be released through the audited path. |
+| Backup artifact carries the signed ledger checkpoint | **NOT-RUN** | the backup copies `ledger.jsonl` but **not** the signed checkpoint, and `LedgerSeq`/`LedgerHead` in the manifest are caller-supplied without validation (P1-6), so the restore/quarantine inputs the contract requires are absent from the artifact. |
 | Ledger idempotency (retried append) | **VERIFIED-IN-ISOLATION** | `TestLedgerAppendIsIdempotentForTheSameFact`: a retried append of the head fact does not fork the chain; a distinct fact still appends |
 | Backup mechanics (logical dump, SHA-256 manifest, AES-256-GCM sealing, atomic publish, keep 2 verified) | **VERIFIED-IN-ISOLATION** | `internal/backup` 8 contract tests + `TestBackupRestoreDrillPostgres`: 13.1 KiB artifact, verify re-passes, damaged artifact and wrong key both refused |
 | Session/CSRF state excluded from backups | **VERIFIED-IN-ISOLATION** | drill: `umc_sessions` 1→**0** after restore while snapshots 40→40 and users 1→1 |
@@ -120,7 +123,8 @@ at ≈1.65 GiB.
 | No UNLOGGED/TEMP data tables | **VERIFIED-IN-ISOLATION** | `relpersistence` scan: all permanent |
 | Connection-pool identity isolation | **VERIFIED-IN-ISOLATION** | session GUC change does not alter visibility; zero temp relations |
 | Transaction isolation is READ COMMITTED | **VERIFIED-IN-ISOLATION** | `SHOW transaction_isolation` |
-| Operational-output privacy (credentials in startup/error output) | **VERIFIED-IN-ISOLATION** | `cmd/um-center/privacy_audit_test.go` runs the REAL binary with sentinel-bearing configuration: a DSN password, a corrupt ledger record and a malformed admin-auth file. All three fail loudly (270 B of diagnostics) and **none of the sentinels appear in the output** |
+| Operational-output privacy: DSN password | **VERIFIED-IN-ISOLATION** | `cmd/um-center/privacy_audit_test.go` runs the REAL binary with a sentinel password in the DSN; the failing-start output is 270 B of diagnostics with **no credential**. |
+| Operational-output privacy: ledger / admin-auth content | **NOT-RUN** | the review found (P2-11) that those two sub-cases are VACUOUS: the closed-port DSN fails first, so the ledger and admin-auth files are never read. They must be re-tested against a reachable database. |
 | Full privacy audit (frontend screenshots, WAL contents, off-host artifacts) | **NOT-RUN** | the operational-output surface above is covered; the frontend/artifact/WAL sweep is not |
 | Independent review of the **implementation** | **IN PROGRESS** | reviewer run started; verdict not yet returned |
 
@@ -140,6 +144,32 @@ findings. All were fixed and are covered by the tests above:
 | PG unique violation aborted the tx → `503` instead of `duplicate` | **FIXED** (`ON CONFLICT DO NOTHING ... RETURNING id`) + regression test |
 | P2/P3: PG batch delete lacked `ORDER BY`; translator not literal-safe; `pg_dump` DSN in argv; manifest `SchemaVersion`/`Rows` never populated; missing ledger silently skipped; health probe failure silently omitted; vacuous pool-identity test | **FIXED** (except `pg_dump` argv, still open — see below) |
 | `pg_dump`/`psql` received the DSN in argv (world-readable on Linux) | **FIXED**: the DSN is decomposed into libpq `PG*` environment variables for the child process only |
+
+## FINAL independent review (round 14) — NOT PASS, and what it means
+
+A second independent review of the whole implementation returned **NOT PASS** with
+6 new blocking findings. They are recorded here rather than fixed-and-forgotten
+because they change what may be claimed:
+
+| Finding | Status |
+| --- | --- |
+| P1-1 the independent ledger has **no producer**; quarantine is unstartable with enforcement on and vacuous with it off | **OPEN — largest remaining gap** |
+| P1-2 no end-to-end test of the wired gate (the only "marker" test re-implements the check) | **OPEN** |
+| P1-3 `SecurityFactReflected` mis-mapped 3 of 5 actions and turned a missing row into a false release | **FIXED** — targets corrected to what the producers actually write, unknown actions now fail closed, table-driven tests added on both engines |
+| P1-4 Owner-confirmed manual release is dead code | **OPEN** |
+| P1-5 3 `skipSQLiteOnly` guards hide PostgreSQL-relevant purge tests | **OPEN** (disclosed above) |
+| P1-6 backups omit the signed checkpoint and never validate the manifest ledger position | **OPEN** |
+| P2-8 `monitoringScopeClause` had the same bare-integer boolean defect | **FIXED** (`1=0`) |
+| P2-12 durability gate accepted `wal_level=minimal` | **FIXED** — `minimal` now refused |
+| P2-10 no disk-pressure decision ladder exists | **OPEN** (disclosed above) |
+| P2-11 two of three privacy sub-cases were vacuous | **OPEN** (disclosed above) |
+| P2-7, P2-9, P2-13, P3-14..P3-20 | **OPEN** — recorded, not fixed |
+
+**The implementation is therefore NOT complete, and no qualification is claimed.**
+The E0 migration itself, the retention lifecycle, the load/soak/crash gates and the
+database-level security properties stand on their own evidence. The E3
+restore-protection story does not: the ledger that is supposed to be the authority
+over a restore is never written.
 
 ## Summary
 

@@ -204,7 +204,10 @@ func (s *Store) verifyPostgresDurability(ctx context.Context) (PGDurability, err
 		{&d.FullPageWrites, "SHOW full_page_writes", "full_page_writes", func(v string) bool { return isOn(v) }},
 		{&d.WalLevel, "SHOW wal_level", "wal_level", func(v string) bool {
 			switch strings.ToLower(strings.TrimSpace(v)) {
-			case "minimal", "replica", "logical":
+			case "replica", "logical":
+				// NOT "minimal": a minimal-level cluster cannot archive WAL or feed a
+				// standby, so it breaks the documented backup/PITR requirement. The
+				// deployment contract requires wal_level >= replica.
 				return true
 			}
 			return false
