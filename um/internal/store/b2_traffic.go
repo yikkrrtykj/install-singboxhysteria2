@@ -95,7 +95,12 @@ func (scope TrafficEventScope) clause(column string) (string, []any) {
 		return "", nil
 	}
 	if len(scope.EventIDs) == 0 {
-		return "0", nil
+		// Deny-all. This must be a PORTABLE boolean expression: PostgreSQL rejects a
+		// bare integer as an AND operand ("argument of AND must be type boolean,
+		// not type integer") whereas SQLite accepts it, so "0" turned a legitimate
+		// empty-scope query into a 503 on the production engine instead of returning
+		// an empty result. "1=0" is boolean in both.
+		return "1=0", nil
 	}
 	placeholders := make([]string, len(scope.EventIDs))
 	args := make([]any, len(scope.EventIDs))
