@@ -140,6 +140,23 @@ jobs:
         run: go test -count=1 -timeout 30m ./...
       - name: PostgreSQL parity and migration gates
         run: go test -count=1 -v -run 'TestPostgres|TestMigration' ./internal/store ./internal/pgmigrate
+      - name: backup mechanics and restore drill (E3)
+        env:
+          UM_E_BACKUP: '1'
+          UM_PG_BIN_DIR: /usr/lib/postgresql/17/bin
+        run: |
+          set -euo pipefail
+          # Two dedicated databases: a populated source and an EMPTY restore target.
+          export PGPASSWORD=um_ci_password
+          psql -h 127.0.0.1 -U um_ci -d um_ci -v ON_ERROR_STOP=1 <<'SQL'
+          DROP DATABASE IF EXISTS um_backup_src;
+          DROP DATABASE IF EXISTS um_backup_dst;
+          CREATE DATABASE um_backup_src OWNER um_ci;
+          CREATE DATABASE um_backup_dst OWNER um_ci;
+          SQL
+          export UM_TEST_POSTGRES_DSN="postgres://um_ci:um_ci_password@127.0.0.1:5432/um_backup_src?sslmode=disable"
+          export UM_TEST_POSTGRES_RESTORE_DSN="postgres://um_ci:um_ci_password@127.0.0.1:5432/um_backup_dst?sslmode=disable"
+          go test -count=1 -v -run 'TestBackup' ./internal/backup
       - name: retention and maintenance gates
         env:
           UM_E_RETENTION: '1'
