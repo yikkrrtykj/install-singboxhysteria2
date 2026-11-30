@@ -71,6 +71,10 @@ cat > "$ADMIN_AUTH" <<JSON
  "tokens":[{"sha256":"$ADMIN_HASH","principal_id":"linux-lab-admin"}]}
 JSON
 chmod 0600 "$ADMIN_TOKEN" "$ADMIN_AUTH"
+# The production Center refuses a non-postgres DSN. This lab deliberately
+# exercises the legacy SQLite compatibility runtime, so it opts in for its
+# own child process only; nothing else in CI is affected.
+export UM_CENTER_ALLOW_SQLITE_RUNTIME=1
 # UM-E: mandatory independent security ledger, outside the database.
 "$ROOT/um-center" -contracts "$REPO/docs/um/contracts/v1" -db "$DB" \
   -ledger "$(dirname "$DB")/security-ledger.jsonl" \

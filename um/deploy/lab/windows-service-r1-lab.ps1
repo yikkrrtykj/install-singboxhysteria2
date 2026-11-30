@@ -121,7 +121,11 @@ Invoke-Native 'icacls' @($adminToken, '/inheritance:r', '/grant:r', "$($adminOwn
 Invoke-Native 'icacls' @($adminAuth, '/inheritance:r', '/grant:r', "$($adminOwner):(F)", 'SYSTEM:(F)', 'Administrators:(F)')
 # UM-E: the independent security ledger is mandatory and lives outside the database.
 $ledger = Join-Path (Split-Path -Parent $db) 'security-ledger.jsonl'
+# The production Center refuses a non-postgres DSN; this lab deliberately
+# exercises the legacy SQLite compatibility runtime for its own child only.
+$env:UM_CENTER_ALLOW_SQLITE_RUNTIME = '1'
 $centerProc = Start-Process -FilePath $center -ArgumentList @('-contracts', $contracts, '-db', $db, '-ledger', $ledger, '-ingest', '127.0.0.1:18080', '-admin', '127.0.0.1:18081', '-admin-auth-file', $adminAuth) -RedirectStandardOutput $centerLog -RedirectStandardError ($centerLog + '.err') -PassThru
+Remove-Item Env:\UM_CENTER_ALLOW_SQLITE_RUNTIME -ErrorAction SilentlyContinue
 $deadline = (Get-Date).AddSeconds(30)
 $healthy = $false
 while ((Get-Date) -lt $deadline) {

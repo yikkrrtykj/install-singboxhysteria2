@@ -443,6 +443,10 @@ with open(path, "w", encoding="utf-8") as handle:
 PY
 chmod 0600 "$ADMIN_AUTH"
 
+# The production Center refuses a non-postgres DSN. This lab deliberately
+# exercises the legacy SQLite compatibility runtime, so it opts in for its
+# own child process only; nothing else in CI is affected.
+export UM_CENTER_ALLOW_SQLITE_RUNTIME=1
 # UM-E: the independent security ledger is mandatory and lives outside the
 # database, so the lab gets its own file next to the lab database.
 LEDGER="$WORKDIR/center/security-ledger.jsonl"

@@ -733,10 +733,10 @@ class Lab:
         self.measurements[name] = value
 
     # -- process management --------------------------------------------------
-    def _start_process(self, name: str, command: list, cwd=None) -> lab.ManagedProcess:
+    def _start_process(self, name: str, command: list, cwd=None, env=None) -> lab.ManagedProcess:
         log_path = os.path.join(self.logs_dir, name + ".log")
         process = lab.ManagedProcess(name=name, command=command,
-                                     log_path=log_path, cwd=cwd).start()
+                                     log_path=log_path, cwd=cwd, env=env).start()
         time.sleep(0.1)
         if process.returncode() is not None:
             raise lab.LabError(
@@ -1005,7 +1005,11 @@ class Lab:
             "-web-static", self.web_static_dir,
             "-monitor-export-source-audit", "UM-LT-SOURCE-AUDIT-v1",
         ]
-        self.center_proc = self._start_process("um-center", command)
+        # The production Center refuses a non-postgres DSN; this lab deliberately
+        # exercises the legacy SQLite compatibility runtime, so the opt-in is set
+        # on this child process only.
+        self.center_proc = self._start_process("um-center", command,
+                                               env={"UM_CENTER_ALLOW_SQLITE_RUNTIME": "1"})
         for name, port in (("ingest", self.ports.center_ingest),
                            ("admin", self.ports.center_admin),
                            ("web", self.ports.center_web)):
