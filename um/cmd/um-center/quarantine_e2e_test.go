@@ -1,0 +1,180 @@
+//go:build linux || windows || darwin
+
+package main_test
+
+// E3 (P1-2) — END-TO-END proof that the restore-quarantine gate really refuses to
+// serve.
+//
+// A previous review found that the gate had no end-to-end test at all: the only
+// "marker" test re-implemented the production check with os.Stat instead of calling
+// it, so "quarantine wired into serving" was unsupported by evidence. These tests
+// run the REAL um-center binary and assert the process refuses to start.
+//
+// The gate is engine-independent, so SQLite is used as the fastest reachable
+// database (via the explicit compatibility opt-in); the PostgreSQL path exercises
+// the same code.
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/fileguard"
+)
+
+// runCenterWithEnv starts the binary with a controlled environment and returns its
+// combined output plus whether it exited by itself.
+func runCenterWithEnv(t *testing.T, bin string, env map[string]string, args ...string) (string, bool) {
+	t.Helper()
+	cmd := exec.Command(bin, args...)
+	base := map[string]string{}
+	for _, entry := range os.Environ() {
+		if index := strings.IndexByte(entry, '='); index > 0 {
+			base[entry[:index]] = entry[index+1:]
+		}
+	}
+	for key, value := range env {
+		base[key] = value
+	}
+	merged := make([]string, 0, len(base))
+	for key, value := range base {
+		merged = append(merged, key+"="+value)
+	}
+	cmd.Env = merged
+	out, err := cmd.CombinedOutput()
+	return string(out), err == nil
+}
+
+// fixture prepares a private directory containing a ledger and a SQLite database.
+func fixture(t *testing.T) (dir, ledgerPath, dbPath, contracts string) {
+	t.Helper()
+	dir = t.TempDir()
+	private := filepath.Join(dir, "private")
+	// Let fileguard establish the directory: a hand-made MkdirAll(0700) is NOT
+	// "privately protected" on Windows (permissions there are ACLs, not modes).
+	if err := fileguard.EnsurePrivateDir(private); err != nil {
+		t.Fatalf("prepare private dir: %v", err)
+	}
+	ledgerPath = filepath.Join(private, "security-ledger.jsonl")
+	if err := os.WriteFile(ledgerPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dbPath = filepath.Join(private, "center.db")
+	contracts = filepath.Join("..", "..", "..", "docs", "um", "contracts", "v1")
+	return dir, ledgerPath, dbPath, contracts
+}
+
+func baseEnv(ledgerPath, dbPath, contracts string) map[string]string {
+	return map[string]string{
+		"UM_CENTER_ALLOW_SQLITE_RUNTIME": "1",
+		"UM_CENTER_DB":                   dbPath,
+		"UM_CENTER_CONTRACTS":            contracts,
+		"UM_CENTER_LEDGER":               ledgerPath,
+		"UM_CENTER_INGEST_ADDR":          "127.0.0.1:0",
+		"UM_CENTER_ADMIN_ADDR":           "127.0.0.1:0",
+	}
+}
+
+// TestGateRefusesToStartWithPendingRestoreMarker is the missing end-to-end proof:
+// a restore marker plus enforcement means the process must NOT serve.
+func TestGateRefusesToStartWithPendingRestoreMarker(t *testing.T) {
+	bin := buildCenter(t)
+	_, ledgerPath, dbPath, contracts := fixture(t)
+	// The restore runbook leaves this marker.
+	if err := os.WriteFile(ledgerPath+".restore-pending", []byte("restore\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := baseEnv(ledgerPath, dbPath, contracts)
+	out, ok := runCenterWithEnv(t, bin, env)
+	if ok {
+		t.Fatalf("Center SERVED INGEST with a pending restore marker:\n%s", out)
+	}
+	if !strings.Contains(out, "restore quarantine is not released") {
+		t.Fatalf("the refusal is not the quarantine gate:\n%s", out)
+	}
+	t.Logf("gate refused to start as required: %s",
+		strings.TrimSpace(lastLine(out)))
+}
+
+// TestGateRefusesWhenEnforcementIsOnWithoutACheckpoint proves the fail-closed
+// default of the enforcement switch: REQUIRE=1 with no signed checkpoint cannot
+// prove the ledger is current, so the Center must not serve.
+func TestGateRefusesWhenEnforcementIsOnWithoutACheckpoint(t *testing.T) {
+	bin := buildCenter(t)
+	_, ledgerPath, dbPath, contracts := fixture(t)
+	env := baseEnv(ledgerPath, dbPath, contracts)
+	env["UM_CENTER_REQUIRE_QUARANTINE"] = "1"
+	out, ok := runCenterWithEnv(t, bin, env)
+	if ok {
+		t.Fatalf("Center served with enforcement on but no verified checkpoint:\n%s", out)
+	}
+	if !strings.Contains(out, "restore quarantine") {
+		t.Fatalf("unexpected failure (not the gate):\n%s", out)
+	}
+	t.Logf("enforcement without a checkpoint is refused: %s",
+		strings.TrimSpace(lastLine(out)))
+}
+
+// TestGateDoesNotBlockARoutineStart proves the gate is not simply always-failing:
+// with no marker and no enforcement it must get PAST the quarantine stage. The
+// process is killed after it starts, so this only asserts the refusal is absent.
+func TestGateDoesNotBlockARoutineStart(t *testing.T) {
+	bin := buildCenter(t)
+	_, ledgerPath, dbPath, contracts := fixture(t)
+	env := baseEnv(ledgerPath, dbPath, contracts)
+	// A routine start SERVES, so it does not exit; capture its startup output for a
+	// bounded window and then stop it.
+	cmd := exec.Command(bin)
+	cmd.Env = mergeEnv(env)
+	var buf bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &buf, &buf
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start center: %v", err)
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+	}()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		out := buf.String()
+		if strings.Contains(out, "restore quarantine is not released") {
+			t.Fatalf("a routine start was blocked by the quarantine gate:\n%s", out)
+		}
+		if strings.Contains(out, "restore quarantine NOT enforced") {
+			return // the gate ran, assessed, and did not block: correct
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("the Center did not report the quarantine assessment within the window:\n%s", buf.String())
+}
+
+// mergeEnv folds overrides into the current environment.
+func mergeEnv(overrides map[string]string) []string {
+	base := map[string]string{}
+	for _, entry := range os.Environ() {
+		if index := strings.IndexByte(entry, '='); index > 0 {
+			base[entry[:index]] = entry[index+1:]
+		}
+	}
+	for key, value := range overrides {
+		base[key] = value
+	}
+	merged := make([]string, 0, len(base))
+	for key, value := range base {
+		merged = append(merged, key+"="+value)
+	}
+	return merged
+}
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	return lines[len(lines)-1]
+}
+
+var _ = runtime.GOOS
