@@ -120,7 +120,8 @@ at ≈1.65 GiB.
 | No UNLOGGED/TEMP data tables | **VERIFIED-IN-ISOLATION** | `relpersistence` scan: all permanent |
 | Connection-pool identity isolation | **VERIFIED-IN-ISOLATION** | session GUC change does not alter visibility; zero temp relations |
 | Transaction isolation is READ COMMITTED | **VERIFIED-IN-ISOLATION** | `SHOW transaction_isolation` |
-| Full privacy audit (logs/screenshots/artifacts/WAL/backups) | **NOT-RUN** | secret scan over the tree is clean, but the contractual sentinel audit is not done |
+| Operational-output privacy (credentials in startup/error output) | **VERIFIED-IN-ISOLATION** | `cmd/um-center/privacy_audit_test.go` runs the REAL binary with sentinel-bearing configuration: a DSN password, a corrupt ledger record and a malformed admin-auth file. All three fail loudly (270 B of diagnostics) and **none of the sentinels appear in the output** |
+| Full privacy audit (frontend screenshots, WAL contents, off-host artifacts) | **NOT-RUN** | the operational-output surface above is covered; the frontend/artifact/WAL sweep is not |
 | Independent review of the **implementation** | **IN PROGRESS** | reviewer run started; verdict not yet returned |
 
 ## Independent implementation review — findings and disposition
