@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -131,8 +132,10 @@ func TestGateDoesNotBlockARoutineStart(t *testing.T) {
 	// bounded window and then stop it.
 	cmd := exec.Command(bin)
 	cmd.Env = mergeEnv(env)
-	var buf bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &buf, &buf
+	// The child writes from its own goroutine, so the capture must be synchronized:
+	// an unsynchronized bytes.Buffer here is a real data race under -race.
+	buf := &lockedBuffer{}
+	cmd.Stdout, cmd.Stderr = buf, buf
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start center: %v", err)
 	}
@@ -178,3 +181,21 @@ func lastLine(s string) string {
 }
 
 var _ = runtime.GOOS
+
+// lockedBuffer is a goroutine-safe io.Writer for capturing a child process.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
