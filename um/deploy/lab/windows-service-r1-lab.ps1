@@ -119,7 +119,9 @@ Set-Content -LiteralPath $adminAuth -Value $authDoc -Encoding ascii
 $adminOwner = "*$(([Security.Principal.WindowsIdentity]::GetCurrent()).User.Value)"
 Invoke-Native 'icacls' @($adminToken, '/inheritance:r', '/grant:r', "$($adminOwner):(F)", 'SYSTEM:(F)', 'Administrators:(F)')
 Invoke-Native 'icacls' @($adminAuth, '/inheritance:r', '/grant:r', "$($adminOwner):(F)", 'SYSTEM:(F)', 'Administrators:(F)')
-$centerProc = Start-Process -FilePath $center -ArgumentList @('-contracts', $contracts, '-db', $db, '-ingest', '127.0.0.1:18080', '-admin', '127.0.0.1:18081', '-admin-auth-file', $adminAuth) -RedirectStandardOutput $centerLog -RedirectStandardError ($centerLog + '.err') -PassThru
+# UM-E: the independent security ledger is mandatory and lives outside the database.
+$ledger = Join-Path (Split-Path -Parent $db) 'security-ledger.jsonl'
+$centerProc = Start-Process -FilePath $center -ArgumentList @('-contracts', $contracts, '-db', $db, '-ledger', $ledger, '-ingest', '127.0.0.1:18080', '-admin', '127.0.0.1:18081', '-admin-auth-file', $adminAuth) -RedirectStandardOutput $centerLog -RedirectStandardError ($centerLog + '.err') -PassThru
 $deadline = (Get-Date).AddSeconds(30)
 $healthy = $false
 while ((Get-Date) -lt $deadline) {
