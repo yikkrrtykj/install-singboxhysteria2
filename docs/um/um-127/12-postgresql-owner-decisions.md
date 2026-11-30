@@ -9,29 +9,19 @@
   deployment authorization, NOT a capacity approval, NOT a retention or quota
   change, and NOT a merge authorization for any implementation PR.
 
-**Conditional-merge authorization (verbatim scope).** The same 2026-11-29
-directive authorizes a conditional merge of THIS contract PR only, subject to all
-of: (a) the approved PostgreSQL direction recorded in §1; (b) no weakening of any
-existing security or data contract; (c) no unauthorized change to retention
-periods or production quotas; (d) independent review PASS; (e) CI PASS; (f) no
-unresolved blocking problems. Merge must use a normal Merge Commit (no squash,
-no rebase, no force, no direct main push, no protection bypass) followed by
-exact-main verification. This authorization covers the contract PR **only**: the
-UM-E implementation PR remains Draft and requires a separate final Owner
-authorization.
-- Supersedes as an authorization mechanism: `docs/um/um-a/02-technology-selection-adr.md`
-  **ADR-UM-004 (L94–118)** and `docs/um/um-a/05-retention-capacity-backup.md`
-  **§5 (L157–169)** — for the Center database only. The wire protocol revisions
-  rev-5 / rev-6 / rev-7 are **unchanged**.
-- Companion documents: [11-postgresql-architecture-adr.md](11-postgresql-architecture-adr.md)
-  (the ADR), [13-postgresql-storage-and-transaction-semantics.md](13-postgresql-storage-and-transaction-semantics.md),
-  [14-postgresql-migration-and-acceptance-matrix.md](14-postgresql-migration-and-acceptance-matrix.md).
-- Vocabulary (unchanged from [05-owner-decisions.md](05-owner-decisions.md) L5–9):
-  `PENDING` = no explicit Owner decision; `DIRECTION-ACCEPTED` = direction
-  accepted, **not** approval; `APPROVED` = explicitly approved within a stated
-  scope; `HOLD` = blocked on a prior gate. `APPROVED` here **never** means
-  "implementation may proceed past its own gate", and never means merge,
-  deploy or production.
+### 1a. Conditional-merge authorization for the contract PR
+
+The same 2026-11-29 directive authorizes a conditional merge of THIS contract PR
+**only**. The directive's conditions (a)–(e) are: (a) the approved PostgreSQL
+direction recorded in §1; (b) no weakening of any existing security or data
+contract; (c) no unauthorized change to retention periods or production quotas;
+(d) independent review PASS; (e) CI PASS. The integrator additionally requires
+(f) no unresolved blocking problem before merging. Merge must use a normal Merge
+Commit (no squash, no rebase, no force, no direct main push, no protection
+bypass) followed by exact-main verification. This is a faithful restatement, not
+a verbatim quotation; condition (a) resolves to §1 of this register. The
+authorization covers the contract PR only: the UM-E implementation PR remains
+Draft and requires a separate final Owner authorization.
 
 ## 1. The directive, verbatim in bullet form (status: APPROVED)
 

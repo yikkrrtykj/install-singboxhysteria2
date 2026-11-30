@@ -130,7 +130,8 @@
 
 ### 2.7 Collation and ordering
 
-- Cluster `LC_COLLATE` is byte-wise (`C`/`C.UTF-8`) so `ORDER BY` on ids/hashes
+- Cluster `LC_COLLATE` is byte-wise **`C` only** (`C.UTF-8` is rejected: glibc full
+  Unicode folding is not equivalent to SQLite `COLLATE NOCASE`, see `11` §6.2.4) so `ORDER BY` on ids/hashes
   and the `lower(username)` unique index are deterministic and portable
   (`11` §6.2.4).
 - Admin usernames are case-insensitive-unique via
@@ -371,7 +372,7 @@ would burn a pool slot plus WAL.
 ### 5.8 T-ADMIN-WRITE — event create/rename, alias, mapping version, enroll token
 
 One transaction each, with the mapping version append using
-`pg_advisory_xact_lock(event_id, windows_node_id)` to serialize
+`pg_advisory_xact_lock(hashtextextended(event_id || ':' || windows_node_id, 1))` to serialize
 "next version = max+1" and `effective_from` monotonicity, then re-reading the
 latest version inside the lock and re-validating. A backdated or equal
 `effective_from` is rejected (history is never re-attributed).

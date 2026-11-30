@@ -125,7 +125,7 @@ prove it is not weakened.
 | A5 | **L114–118** | "PostgreSQL decision gate (one of): sustained ingest writes > 50 writes/s for 1 h …; DB > 24 GB …; p95 write transaction > 50 ms; need for concurrent writers …; or a true HA/read-replica requirement. A migration plan must be reviewed as its own phase before any switch." | **SUPERSEDED as an authorization trigger** (the Owner directive already selects PG). The thresholds are **retained as non-normative diagnostic alarms** for E4 regression tracking. The final sentence is **UNCHANGED in force**: the migration plan is still its own reviewed phase (this ADR + `14` + E0–E7). |
 | A6 | **L187–188** | "No new service, container, database, message broker, agent framework or observability SaaS without a new ADR and owner review." | **SATISFIED, not amended.** This ADR is the new ADR and `12` is the owner review; PostgreSQL is therefore admitted as a second systemd service/process/user, and nothing else in that clause is loosened. |
 | A7 | **L211–213** | "Driver choice (`modernc.org/sqlite`) must be benchmarked in UM-B; if write latency is unacceptable, CGO `mattn/go-sqlite3` is the fallback, then the PostgreSQL gate." | **SUPERSEDED.** There is no `mattn/go-sqlite3` fallback and no SQLite performance path for the Center. Any SQLite code that remains is a migration source only (`14` §2). |
-| A8 | **L10–12** | "`database/sql` for storage" (ADR-UM-001 interface selection) | **SUPERSEDED in part.** The Center's storage path is now pgx/v5 through `database/sql`'s driver interface *or* native pgx; the interface choice is an implementation detail, not a frozen contract. The wire protocol, canonical signing and identity rules it sat beside are unchanged. |
+| A8 | **L10–12** | "`database/sql` for storage" (ADR-UM-001 interface selection) | **SUPERSEDED in part.** The Center's storage path is now pgx/v5; whether it is reached through `database/sql`'s driver interface or native pgx is an implementation detail (D2 records the choice), not a frozen contract. The wire protocol, canonical signing and identity rules it sat beside are unchanged. |
 | A9 | **L181** | "(a) SQLite driver" (ADR-UM-007 consequence) | **SUPERSEDED.** The Center driver is `pgx/v5`; SQLite remains only as the offline migration source. |
 
 ### 4.2 `docs/um/um-a/05-retention-capacity-backup.md`
@@ -652,7 +652,7 @@ Full matrix, evidence types and gate status: `14` §8.
 
 | Gate | Requirement (short) | Status at this ADR |
 | --- | --- | --- |
-| **E0** | Authorization & scope: this directive recorded; frozen files byte-identical (SHA-256); no wire/contract change; no unauthorized edit | `OWNER-DECISION-REQUIRED` (record exists in `12`; byte-identity proof at the final HEAD still to be produced) |
+| **E0** | Authorization & scope: this directive recorded; frozen files byte-identical (SHA-256); no wire/contract change; no unauthorized edit | `NOT-RUN` (record exists in `12`; byte-identity proof at the final HEAD still to be produced) |
 | **E1** | Migration correctness in isolation: v17 → PG conversion, canonical verification, dry-run/resume/idempotence | `NOT-RUN` |
 | **E2** | Schema & transaction conformance: frozen vectors + negative contract + dedupe/high-water/partition-uniqueness + 40001/40P01 + ambiguous commit | `NOT-RUN` |
 | **E3** | Durability: kill/crash/power-loss, commit-before-ACK, no UNLOGGED, config assertions | `NOT-RUN` |
@@ -693,7 +693,7 @@ Full matrix, evidence types and gate status: `14` §8.
    decision. `05` §7 L262's "no PostgreSQL switch without a new owner-approved
    design" is satisfied **only when this PR is merged and `12` is on `main`**;
    while the register exists only in an open PR it is recorded as
-   `OWNER-DECISION-REQUIRED` in `14` E0.1, never as satisfied.
+   `NOT-RUN` in `14` E0.1, never as satisfied.
 3. The storage interface boundary is now a **load-bearing contract**: any PG
    detail leaking into handlers, the query layer or the wire contract is a defect.
 4. SQLite code becomes **migration-source-only**; deleting it is a separate,

@@ -109,7 +109,7 @@ key. Therefore:
 | `snapshots UNIQUE(node_id, report_id)` | `UNIQUE(node_id, collected_at, report_id)` at best — semantically weaker | `report_dedupe` PK (global) in the same transaction |
 | `report_metrics PK(node_id, report_id)` | not portable | `report_dedupe` + a partition-local unique on `(node_id, collected_at, report_id)` |
 | `report_event_reports PK(node_id, report_id)` | not portable | `report_dedupe` |
-| `report_events UNIQUE(node_id, report_id, event_id_json)` | requires `collected_at` in the key, so the original three-column uniqueness cannot exist | **not fully portable** — the partitioned `report_event_reports` PK cannot enforce it either (row 19 of §2 is partitioned too). Recorded as an explicit downgrade (§3.3): `report_dedupe` guarantees one accepted report per `(node_id, report_id)` for the dedupe window, and per-event de-duplication inside that report is enforced by the ingest write path. E2 must prove a replayed events report cannot create duplicate `report_events` rows. |
+| `report_events UNIQUE(node_id, report_id, event_id_json)` | requires `collected_at` in the key, so the original three-column uniqueness cannot exist | **not fully portable** — the partitioned `report_event_reports` PK cannot enforce it either (row 19 of §2 is partitioned too). Recorded as an explicit downgrade (§3.3a): `report_dedupe` guarantees one accepted report per `(node_id, report_id)` for the dedupe window only (8 d), and **per-event de-duplication inside that report has no database constraint** — it is enforced solely by the ingest write path, which is a recorded gap, not an equivalence claim. E2 must prove a replayed events report cannot create duplicate `report_events` rows. |
 | `traffic_observation_reports UNIQUE(node_id, report_id)` | requires `collected_at` | `report_dedupe` |
 
 The E2 test must attempt an **identical report across two different partitions**
@@ -150,7 +150,7 @@ This is a real, recorded downgrade — not a hidden one:
 
 | Reference | Why unenforceable | Compensation |
 | --- | --- | --- |
-| `node_latest.snapshot_id → snapshots(id)` | partitioned parent | ingest transaction writes both; a periodic integrity query detects orphans; the reference is advisory and documented |
+| `node_latest.snapshot_id → snapshots(id)` | the parent has no unique constraint on `id` alone (a partitioned unique index must include the partition key), so there is no valid FK target | ingest transaction writes both; a periodic integrity query detects orphans; the reference is advisory and documented |
 | `traffic_observations.report_row_id → traffic_observation_reports(report_row_id)` | partitioned parent | same-transaction write; parent/child delete is one audited retention/purge path; no `ON DELETE CASCADE` across partitions |
 | `traffic_observation_reports.snapshot_id → snapshots(id)` | partitioned parent | same transaction |
 
