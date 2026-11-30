@@ -78,8 +78,8 @@ at ≈1.65 GiB.
 | Ingest latency under query pressure | **VERIFIED-IN-ISOLATION** | ingest p50 0.6 ms / p95 1.4 ms / p99 1.6 ms with 6 concurrent monitoring readers; pool max 12, **0 waits, 0 deadlocks** |
 | Ambiguous-commit recovery | **VERIFIED-IN-ISOLATION** | retry after lost ACK classified `duplicate`, payload rows stayed 1 |
 | Unclean PostgreSQL shutdown | **VERIFIED-IN-ISOLATION** | `pg_ctl -m immediate stop`: **25 committed snapshots survived**, schema intact, writes resumed; WAL recovery log captured |
-| Sustained soak | **VERIFIED-IN-ISOLATION (25 min, not the 1 h/24 h gate)** | `TestPostgresSoak`, 25m0s: **566,452 commits, 0 failures**, 89,195 concurrent monitoring reads, pool max_in_use 8/12 with **0 waits and 0 deadlocks**, dead tuples max 141 / final 52 (autovacuum keeping up), longest query max 36 ms, latency trend 0.9 ms → 0.0 ms (no degradation), retention ran concurrently throughout |
-| 1-hour sustained load | **NOT-RUN** | 25 minutes measured; the 1 h gate was not reached |
+| Sustained soak | **VERIFIED-IN-ISOLATION** | two runs: 25 min (566,452 commits, 0 failures) and **1 h 0 m (1,358,337 commits, 0 failures, 214,184 concurrent monitoring reads, pool max_in_use 9/12 with 0 waits and 0 deadlocks, dead tuples max 177 / final 57, longest query max 14 ms, no latency trend)**. Retention ran concurrently throughout both |
+| **1-hour sustained load** | **VERIFIED-IN-ISOLATION** | the 1 h gate was run in full: 3,600.84 s, 1,358,337 commits, 0 failures, 0 deadlocks, 0 pool waiters |
 | 24-hour soak | **NOT-RUN** | not executed |
 | Network / TLS / JWKS outage, clock rollback injection | **NOT-RUN** | partial coverage exists in the wire/REC suites |
 | Agent spool / replay under Center outage | **NOT-RUN** for PostgreSQL | covered on SQLite only |
