@@ -203,6 +203,9 @@ func (l *Ledger) replay(file *os.File) error {
 	return nil
 }
 
+// Path returns the ledger file path (for operator tooling and tests).
+func (l *Ledger) Path() string { return l.path }
+
 // Head returns the last committed (seq, hash) pair.
 func (l *Ledger) Head() (int64, string) {
 	l.mu.Lock()
