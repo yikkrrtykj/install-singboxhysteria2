@@ -6,7 +6,9 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,6 +25,7 @@ import (
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/fileguard"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/ledger"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/management"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/recovery"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/store"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/umcauth"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/web"
@@ -114,6 +117,36 @@ func run() error {
 	ledgerSeq, ledgerHead := securityLedger.Head()
 	log.Printf("um-center: security ledger verified seq=%d head=%s engine=%s",
 		ledgerSeq, ledgerHead[:16], st.RuntimeDialect())
+
+	// Restore quarantine (contract 05 §6.3). A restore is a point-in-time rollback:
+	// it can resurrect identities or data revoked/purged AFTER the backup was taken.
+	// The ledger is the authority for those facts, so the database must be reconciled
+	// against it BEFORE the Center serves machine ingest. Anything that cannot be
+	// proven keeps the Center out of service rather than silently permissive.
+	startupCtx, startupCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer startupCancel()
+	// Restore quarantine is ENFORCED when either the restore runbook left a pending
+	// marker next to the ledger, or the operator set UM_CENTER_REQUIRE_QUARANTINE=1
+	// (the production requirement). A routine start of an un-restored database is not
+	// a restore, so it is not blocked — but the state is always ASSESSED and logged so
+	// the operator System page shows the real gate result either way.
+	enforceQuarantine := strings.TrimSpace(os.Getenv("UM_CENTER_REQUIRE_QUARANTINE")) == "1" ||
+		restoreMarkerPresent(*ledgerPath)
+	quarantineDecision, err := assessRestoreQuarantine(startupCtx, st, securityLedger, *ledgerPath)
+	if err != nil {
+		return fmt.Errorf("restore quarantine: %w", err)
+	}
+	if enforceQuarantine && !quarantineDecision.IngestEnabled {
+		return fmt.Errorf("refusing to serve: restore quarantine is not released (%s); "+
+			"reconcile the restored database with the independent security ledger before starting",
+			quarantineDecision.Summary())
+	}
+	if !enforceQuarantine {
+		log.Printf("um-center: restore quarantine NOT enforced (no restore marker and "+
+			"UM_CENTER_REQUIRE_QUARANTINE is not set); assessed state: %s", quarantineDecision.Summary())
+	} else {
+		log.Printf("um-center: restore quarantine released (%s)", quarantineDecision.Summary())
+	}
 	if *ingestAddr == "" || *adminAddr == "" {
 		return errors.New("-ingest and -admin are required (or UM_CENTER_INGEST_ADDR / UM_CENTER_ADMIN_ADDR)")
 	}
@@ -123,6 +156,16 @@ func run() error {
 		if err != nil {
 			return err
 		}
+		// Surface the REAL gate decision on the operator System page instead of the
+		// "no restore detected" default.
+		quarantine := quarantineDecision
+		mgmtSvc.SetQuarantineProvider(func() management.QuarantineState {
+			return management.QuarantineState{
+				State:         string(quarantine.State),
+				Reasons:       quarantine.Reasons,
+				IngestEnabled: quarantine.IngestEnabled,
+			}
+		})
 	}
 	cfg := center.Config{
 		IngestAddr: *ingestAddr, AdminAddr: *adminAddr,
@@ -323,4 +366,60 @@ func isLoopbackHostPort(addr string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// assessRestoreQuarantine reconciles the opened database against the independent
+// ledger. The signed checkpoint next to the ledger proves latestness; without it
+// the gate reports an unproven ledger and refuses to release.
+func assessRestoreQuarantine(ctx context.Context, st *store.Store, securityLedger *ledger.Ledger,
+	ledgerPath string) (recovery.Decision, error) {
+
+	checkpoint, checkpointKey, err := loadLedgerCheckpoint(ledgerPath)
+	if err != nil {
+		// A missing checkpoint is not fatal to the assessment: it is precisely the
+		// condition that keeps the Center quarantined, which is the safe outcome.
+		log.Printf("um-center: no verified ledger checkpoint (%v); quarantine cannot release automatically", err)
+		checkpoint, checkpointKey = nil, nil
+	}
+	assessment, err := recovery.Assess(ctx, recovery.Options{
+		Ledger:        securityLedger,
+		Checkpoint:    checkpoint,
+		CheckpointKey: checkpointKey,
+		Observer: func(ctx context.Context, fact recovery.SecurityFact) (bool, error) {
+			return st.SecurityFactReflected(ctx, fact.Action, fact.Target)
+		},
+	})
+	if err != nil {
+		return recovery.Decision{}, err
+	}
+	return recovery.Decide(assessment, nil), nil
+}
+
+// loadLedgerCheckpoint reads the signed checkpoint published next to the ledger.
+// The verification key comes from UM_CENTER_LEDGER_CHECKPOINT_KEY (hex-encoded
+// Ed25519 public key) — never from the ledger itself, so a forged checkpoint cannot
+// vouch for itself.
+func loadLedgerCheckpoint(ledgerPath string) (*ledger.Checkpoint, []byte, error) {
+	keyHex := strings.TrimSpace(os.Getenv("UM_CENTER_LEDGER_CHECKPOINT_KEY"))
+	if keyHex == "" {
+		return nil, nil, errors.New("UM_CENTER_LEDGER_CHECKPOINT_KEY is not set")
+	}
+	key, err := hex.DecodeString(keyHex)
+	if err != nil || len(key) != ed25519.PublicKeySize {
+		return nil, nil, errors.New("UM_CENTER_LEDGER_CHECKPOINT_KEY must be a hex Ed25519 public key")
+	}
+	checkpointPath := ledgerPath + ".checkpoint.json"
+	checkpoint, err := ledger.ReadCheckpoint(checkpointPath, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &checkpoint, key, nil
+}
+
+// restoreMarkerPresent reports whether the restore runbook marked this database as
+// awaiting reconciliation. The marker lives beside the ledger so it survives a
+// database restore (which is exactly the event it describes).
+func restoreMarkerPresent(ledgerPath string) bool {
+	_, err := os.Stat(ledgerPath + ".restore-pending")
+	return err == nil
 }
