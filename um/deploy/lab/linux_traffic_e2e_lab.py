@@ -991,6 +991,9 @@ class Lab:
             "-ingest", "127.0.0.1:%d" % self.ports.center_ingest,
             "-admin", "127.0.0.1:%d" % self.ports.center_admin,
             "-db", self.center_db,
+            # UM-E: the independent security ledger is mandatory and lives outside
+            # the database; the lab gets its own file next to the lab database.
+            "-ledger", os.path.join(self.center_dir, "security-ledger.jsonl"),
             "-contracts", CONTRACTS_DIR,
             "-admin-auth-file", self.center_auth_file,
             "-web", "127.0.0.1:%d" % self.ports.center_web,

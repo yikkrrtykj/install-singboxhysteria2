@@ -71,7 +71,9 @@ cat > "$ADMIN_AUTH" <<JSON
  "tokens":[{"sha256":"$ADMIN_HASH","principal_id":"linux-lab-admin"}]}
 JSON
 chmod 0600 "$ADMIN_TOKEN" "$ADMIN_AUTH"
+# UM-E: mandatory independent security ledger, outside the database.
 "$ROOT/um-center" -contracts "$REPO/docs/um/contracts/v1" -db "$DB" \
+  -ledger "$(dirname "$DB")/security-ledger.jsonl" \
   -ingest "$INGEST" -admin "$ADMIN" -admin-auth-file "$ADMIN_AUTH" >"$CENTER_LOG" 2>&1 &
 CENTER_PID=$!
 for _ in $(seq 1 50); do

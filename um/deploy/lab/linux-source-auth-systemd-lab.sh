@@ -443,8 +443,11 @@ with open(path, "w", encoding="utf-8") as handle:
 PY
 chmod 0600 "$ADMIN_AUTH"
 
+# UM-E: the independent security ledger is mandatory and lives outside the
+# database, so the lab gets its own file next to the lab database.
+LEDGER="$WORKDIR/center/security-ledger.jsonl"
 "$CENTER_BIN" -ingest "127.0.0.1:$INGEST_PORT" -admin "127.0.0.1:$ADMIN_PORT" \
-  -db "$CENTER_DB" -contracts "$ROOT/docs/um/contracts/v1" \
+  -db "$CENTER_DB" -ledger "$LEDGER" -contracts "$ROOT/docs/um/contracts/v1" \
   -admin-auth-file "$ADMIN_AUTH" \
   -monitor-export-source-audit "UM-LT-SOURCE-AUDIT-v1" \
   >"$WORKDIR/logs/center.log" 2>&1 &
