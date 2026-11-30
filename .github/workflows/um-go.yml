@@ -71,6 +71,9 @@ jobs:
       # with fsync/synchronous_commit off would refuse to start, so the service
       # command pins them explicitly.
       UM_TEST_POSTGRES_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/um_ci?sslmode=disable
+      # Non-superuser runtime role: the privilege gate uses it when set, and
+      # reports NOT-RUN when only a superuser credential is available.
+      UM_TEST_POSTGRES_RUNTIME_DSN: postgres://um_runtime_ci:um_runtime_ci_pw@127.0.0.1:5432/um_ci?sslmode=disable
     services:
       postgres:
         image: postgres:17.8
@@ -101,6 +104,28 @@ jobs:
           go-version: '1.27.4'
           cache: true
           cache-dependency-path: um/go.sum
+      - name: create a least-privilege runtime role and verify the privilege split
+        env:
+          PGPASSWORD: um_ci_password
+        run: |
+          set -euo pipefail
+          # The official image's POSTGRES_USER is a superuser. Create a dedicated
+          # non-superuser runtime role so the privilege gate can actually run
+          # instead of reporting NOT-RUN.
+          psql -h 127.0.0.1 -U um_ci -d um_ci -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'um_runtime_ci') THEN
+              CREATE ROLE um_runtime_ci LOGIN PASSWORD 'um_runtime_ci_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE;
+            END IF;
+          END
+          $$;
+          GRANT CONNECT ON DATABASE um_ci TO um_runtime_ci;
+          SQL
+          # Prove the bootstrap user IS superuser (so the test's skip is honest),
+          # then prove the new role is not.
+          test "$(psql -h 127.0.0.1 -U um_ci -d um_ci -tAc "SELECT rolsuper FROM pg_roles WHERE rolname='um_ci'")" = "t"
+          test "$(psql -h 127.0.0.1 -U um_ci -d um_ci -tAc "SELECT rolsuper FROM pg_roles WHERE rolname='um_runtime_ci'")" = "f"
       - name: verify durability settings are what the Center requires
         run: |
           set -euo pipefail

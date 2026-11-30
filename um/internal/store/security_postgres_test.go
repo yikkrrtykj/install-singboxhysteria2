@@ -165,15 +165,31 @@ func TestPostgresRuntimeRolePrivileges(t *testing.T) {
 	if TestEngineFromEnv() != TestEnginePostgres {
 		t.Skip("PostgreSQL-specific security regression; requires UM_TEST_POSTGRES_DSN")
 	}
-	st := OpenForTestOnly(t)
+	// Prefer the dedicated non-superuser runtime DSN when the environment provides
+	// one; otherwise fall back to the main test DSN (and skip if that is superuser).
+	runtimeDSN := strings.TrimSpace(os.Getenv("UM_TEST_POSTGRES_RUNTIME_DSN"))
+	var (
+		db  *sql.DB
+		err error
+	)
+	if runtimeDSN != "" {
+		db, err = sql.Open("pgx", runtimeDSN)
+		if err != nil {
+			t.Fatalf("open runtime dsn: %v", err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+	} else {
+		store := OpenForTestOnly(t)
+		db = store.DBForTest()
+	}
 	ctx := context.Background()
 	var currentUser string
-	if err := st.DBForTest().QueryRowContext(ctx, `SELECT current_user`).Scan(&currentUser); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT current_user`).Scan(&currentUser); err != nil {
 		t.Fatalf("current_user: %v", err)
 	}
 	var isSuper bool
 	var canCreateRole, canCreateDB bool
-	if err := st.DBForTest().QueryRowContext(ctx,
+	if err := db.QueryRowContext(ctx,
 		`SELECT rolsuper, rolcreaterole, rolcreatedb FROM pg_roles WHERE rolname = current_user`).
 		Scan(&isSuper, &canCreateRole, &canCreateDB); err != nil {
 		t.Fatalf("role attributes: %v", err)
@@ -191,7 +207,7 @@ func TestPostgresRuntimeRolePrivileges(t *testing.T) {
 		t.Fatalf("%s can create roles/databases; a Center runtime role must not", currentUser)
 	}
 	// Server-side file read must be refused for a non-superuser.
-	if _, err := st.DBForTest().QueryContext(ctx, `SELECT pg_read_file('/etc/passwd')`); err == nil {
+	if _, err := db.QueryContext(ctx, `SELECT pg_read_file('/etc/passwd')`); err == nil {
 		t.Fatal("role was allowed to call pg_read_file")
 	}
 	// NOTE ON SCOPE: this suite connects with the TEST role, which legitimately
