@@ -176,6 +176,11 @@ jobs:
         env:
           UM_E_CAPACITY: '1'
         run: go test -count=1 -v -run 'TestPostgresCapacity' ./internal/store
+      - name: soak gate (E4, shortened for CI)
+        env:
+          UM_E_SOAK: '1'
+          UM_E_SOAK_SECONDS: '120'
+        run: go test -count=1 -v -timeout 10m -run 'TestPostgresSoak' ./internal/store
       - name: load, concurrency and ambiguous-commit gates (E4)
         env:
           UM_E_LOAD: '1'

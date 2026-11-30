@@ -34,6 +34,7 @@ on this hardware; `NOT-RUN` = no evidence yet; `FAIL` = measured and failing;
 | 30-day dataset measured (not projected) | **NOT-RUN** | 1 day measured, 30 days projected |
 | Rev-7 traffic capacity measured | **NOT-RUN** | traffic tables empty in the run |
 | Capacity within 5 GiB active basis | **FAIL** | measured **1,370.1 B/row**; 30 d @60 s × 150 nodes = **8.27 GiB** for `snapshots` alone (heap 7.06 + indexes 1.20) |
+| Storage optimisation can close the gap | **MEASURED — NO** | probe: best layout (`report_id` UUID + `body_sha256` BYTEA) reaches 873.8 B/row ≈ 5.27 GiB, still above 5 GiB; `fillfactor=90` is **worse** (6.33 GiB); TOAST tuning is a no-op; dropping the unique index saves little and costs correctness |
 | Capacity PASS | **NOT CLAIMED** | — |
 
 Breakdown recorded in `um/docs/um-e/e1-postgresql-capacity.md`: heap 7.06 GiB,
@@ -75,7 +76,8 @@ at ≈1.65 GiB.
 | Ingest latency under query pressure | **VERIFIED-IN-ISOLATION** | ingest p50 0.6 ms / p95 1.4 ms / p99 1.6 ms with 6 concurrent monitoring readers; pool max 12, **0 waits, 0 deadlocks** |
 | Ambiguous-commit recovery | **VERIFIED-IN-ISOLATION** | retry after lost ACK classified `duplicate`, payload rows stayed 1 |
 | Unclean PostgreSQL shutdown | **VERIFIED-IN-ISOLATION** | `pg_ctl -m immediate stop`: **25 committed snapshots survived**, schema intact, writes resumed; WAL recovery log captured |
-| 1-hour sustained load | **NOT-RUN** | not executed in this environment |
+| Sustained soak | **VERIFIED-IN-ISOLATION (25 min, not the 1 h/24 h gate)** | `TestPostgresSoak`, 25m0s: **566,452 commits, 0 failures**, 89,195 concurrent monitoring reads, pool max_in_use 8/12 with **0 waits and 0 deadlocks**, dead tuples max 141 / final 52 (autovacuum keeping up), longest query max 36 ms, latency trend 0.9 ms → 0.0 ms (no degradation), retention ran concurrently throughout |
+| 1-hour sustained load | **NOT-RUN** | 25 minutes measured; the 1 h gate was not reached |
 | 24-hour soak | **NOT-RUN** | not executed |
 | Network / TLS / JWKS outage, clock rollback injection | **NOT-RUN** | partial coverage exists in the wire/REC suites |
 | Agent spool / replay under Center outage | **NOT-RUN** for PostgreSQL | covered on SQLite only |
@@ -128,7 +130,7 @@ findings. All were fixed and are covered by the tests above:
 | Backup name reuse could destroy the last good artifact | **FIXED** (refuses to overwrite) + regression test |
 | PG unique violation aborted the tx → `503` instead of `duplicate` | **FIXED** (`ON CONFLICT DO NOTHING ... RETURNING id`) + regression test |
 | P2/P3: PG batch delete lacked `ORDER BY`; translator not literal-safe; `pg_dump` DSN in argv; manifest `SchemaVersion`/`Rows` never populated; missing ledger silently skipped; health probe failure silently omitted; vacuous pool-identity test | **FIXED** (except `pg_dump` argv, still open — see below) |
-| Open | `pg_dump --dbname <DSN>` passes the DSN in argv. **NOT FIXED**: needs a `.pgpass`/service-file path to avoid argv; tracked as a follow-up. |
+| `pg_dump`/`psql` received the DSN in argv (world-readable on Linux) | **FIXED**: the DSN is decomposed into libpq `PG*` environment variables for the child process only |
 
 ## Summary
 
