@@ -9,6 +9,7 @@ import (
 	"crypto/ed25519"
 	"crypto/tls"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -74,6 +76,7 @@ func run() error {
 		webTLSKey           = flag.String("web-tls-key", envOr("UM_CENTER_WEB_TLS_KEY", ""), "Web TLS private key")
 		webOrigin           = flag.String("web-origin", envOr("UM_CENTER_WEB_ORIGIN", ""), "comma-separated allowed https Web origins")
 		masterKeyFile       = flag.String("master-key", envOr("UM_CENTER_MASTER_KEY", ""), "protected UM-C master-key file")
+		quarantineConfirm   = flag.String("quarantine-confirmation", envOr("UM_CENTER_QUARANTINE_CONFIRMATION", ""), "path to an owner-signed quarantine-release confirmation (JSON, 0600)")
 		checkpointKeyFile   = flag.String("checkpoint-key", envOr("UM_CENTER_CHECKPOINT_KEY_FILE", ""), "Ed25519 PRIVATE key file (hex) used to sign ledger checkpoints; the public half must be published to verifiers")
 		checkpointInterval  = flag.Duration("checkpoint-interval", envOrDuration("UM_CENTER_CHECKPOINT_INTERVAL", 5*time.Minute), "how often to publish a signed ledger checkpoint (0 disables the periodic writer)")
 		ledgerPath          = flag.String("ledger", envOr("UM_CENTER_LEDGER", ""), "independent append-only security ledger path (outside the database; required to start)")
@@ -148,7 +151,7 @@ func run() error {
 	// the operator System page shows the real gate result either way.
 	enforceQuarantine := strings.TrimSpace(os.Getenv("UM_CENTER_REQUIRE_QUARANTINE")) == "1" ||
 		restoreMarkerPresent(*ledgerPath)
-	quarantineDecision, err := assessRestoreQuarantine(startupCtx, st, securityLedger, *ledgerPath)
+	quarantineDecision, err := assessRestoreQuarantine(startupCtx, st, securityLedger, *ledgerPath, *quarantineConfirm)
 	if err != nil {
 		return fmt.Errorf("restore quarantine: %w", err)
 	}
@@ -388,7 +391,7 @@ func isLoopbackHostPort(addr string) bool {
 // ledger. The signed checkpoint next to the ledger proves latestness; without it
 // the gate reports an unproven ledger and refuses to release.
 func assessRestoreQuarantine(ctx context.Context, st *store.Store, securityLedger *ledger.Ledger,
-	ledgerPath string) (recovery.Decision, error) {
+	ledgerPath, confirmationPath string) (recovery.Decision, error) {
 
 	checkpoint, checkpointKey, err := loadLedgerCheckpoint(ledgerPath)
 	if err != nil {
@@ -408,7 +411,49 @@ func assessRestoreQuarantine(ctx context.Context, st *store.Store, securityLedge
 	if err != nil {
 		return recovery.Decision{}, err
 	}
-	return recovery.Decide(assessment, nil), nil
+	// Owner-confirmed release (contract 05 §6.3). A genuine restore the owner has
+	// approved would otherwise be refused forever, because the ledger can never
+	// "prove" that an operator deliberately rewound the database. The confirmation is
+	// validated against THIS assessment (verified checkpoint + matching ledger head +
+	// every required acknowledgement) and the release is audited loudly.
+	confirmation, err := loadQuarantineConfirmation(strings.TrimSpace(confirmationPath))
+	if err != nil {
+		return recovery.Decision{}, err
+	}
+	decision := recovery.Decide(assessment, confirmation)
+	if decision.ManualRelease {
+		c := *confirmation
+		log.Printf("um-center: QUARANTINE RELEASED BY OWNER CONFIRMATION operator=%q at=%d backup=%q ledger_seq=%d note=%q",
+			c.Operator, c.At, c.BackupIdentity, c.LedgerSeq, c.Note)
+	}
+	return decision, nil
+}
+
+// loadQuarantineConfirmation reads the owner's release record. A missing path means
+// "no manual release", which is the normal case. A path that exists but is invalid
+// is a hard error: a half-valid confirmation must never silently fall through to
+// "no confirmation" and then be reported as a plain quarantine.
+func loadQuarantineConfirmation(path string) (*recovery.Confirmation, error) {
+	if path == "" {
+		return nil, nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("quarantine confirmation: %w", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("quarantine confirmation %s must not be group/world accessible (mode %o)",
+			path, info.Mode().Perm())
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("quarantine confirmation: %w", err)
+	}
+	var confirmation recovery.Confirmation
+	if err := json.Unmarshal(raw, &confirmation); err != nil {
+		return nil, fmt.Errorf("quarantine confirmation: parse: %w", err)
+	}
+	return &confirmation, nil
 }
 
 // loadLedgerCheckpoint reads the signed checkpoint published next to the ledger.

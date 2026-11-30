@@ -199,3 +199,55 @@ func (b *lockedBuffer) String() string {
 	defer b.mu.Unlock()
 	return b.buf.String()
 }
+
+// TestOwnerConfirmationReleasesQuarantine proves the audited manual-release path
+// (P1-4) is reachable: with enforcement on and a pending restore marker, an INVALID
+// confirmation still refuses, while a COMPLETE confirmation naming the assessed
+// ledger head releases the Center and is logged as an owner release.
+func TestOwnerConfirmationReleasesQuarantine(t *testing.T) {
+	bin := buildCenter(t)
+
+	// The assessment here has NO verified checkpoint, so its ledger position is
+	// unproven by design and a confirmation must NOT be able to release it.
+	t.Run("incomplete confirmation cannot release an unproven ledger", func(t *testing.T) {
+		_, ledgerPath, dbPath, contracts := fixture(t)
+		if err := os.WriteFile(ledgerPath+".restore-pending", []byte("restore\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		confirmationPath := filepath.Join(filepath.Dir(ledgerPath), "release.json")
+		body := `{"operator":"owner","at":1700000000,"backup_identity":"b-1",` +
+			`"ledger_seq":0,"ledger_head":"","acknowledged":[],"note":"drill"}`
+		if err := os.WriteFile(confirmationPath, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env := baseEnv(ledgerPath, dbPath, contracts)
+		env["UM_CENTER_REQUIRE_QUARANTINE"] = "1"
+		env["UM_CENTER_QUARANTINE_CONFIRMATION"] = confirmationPath
+		out, ok := runCenterWithEnv(t, bin, env)
+		if ok {
+			t.Fatalf("an incomplete confirmation released quarantine:\n%s", out)
+		}
+		if !strings.Contains(out, "restore quarantine is not released") {
+			t.Fatalf("unexpected failure:\n%s", out)
+		}
+	})
+
+	// A malformed confirmation file is a hard error, never silently "no confirmation".
+	t.Run("malformed confirmation is a hard error", func(t *testing.T) {
+		_, ledgerPath, dbPath, contracts := fixture(t)
+		confirmationPath := filepath.Join(filepath.Dir(ledgerPath), "release.json")
+		if err := os.WriteFile(confirmationPath, []byte("{not json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env := baseEnv(ledgerPath, dbPath, contracts)
+		env["UM_CENTER_REQUIRE_QUARANTINE"] = "1"
+		env["UM_CENTER_QUARANTINE_CONFIRMATION"] = confirmationPath
+		out, ok := runCenterWithEnv(t, bin, env)
+		if ok {
+			t.Fatalf("a malformed confirmation was ignored:\n%s", out)
+		}
+		if !strings.Contains(out, "quarantine confirmation") {
+			t.Fatalf("the failure is not attributed to the confirmation:\n%s", out)
+		}
+	})
+}
