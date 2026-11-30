@@ -24,10 +24,7 @@ func startRev7TestCenter(t *testing.T) (*testCenter, string) {
 func startRev7TestCenterWithAudit(t *testing.T, auditVersion string) (*testCenter, string) {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "private", "center.db")
-	st, err := store.OpenSQLite(dbPath)
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
+	st := openEngineTestStore(t, dbPath)
 	cfg := center.Config{IngestAddr: "127.0.0.1:0", AdminAddr: "127.0.0.1:0",
 		DBPath: dbPath, ContractDir: contractsDir, RateLimitPerSecond: -1}
 	schemas, err := cfg.LoadContracts()
@@ -348,14 +345,25 @@ func TestRev7SnapshotAcceptedStoredAndDeduped(t *testing.T) {
 	}
 	// The full signed rev-7 body is verified but must not be retained for 30
 	// days: snapshots.payload_json stores the bounded base projection only.
-	rawDB, err := sql.Open("sqlite", tc.dbPath)
-	if err != nil {
-		t.Fatalf("open raw db: %v", err)
-	}
-	defer rawDB.Close()
+	// Read the retained payload through the ENGINE THAT IS RUNNING. Opening the
+	// SQLite file directly only works when SQLite is the engine; on PostgreSQL it
+	// fails with "unable to open database file".
 	var storedPayload string
-	if err := rawDB.QueryRow(`SELECT payload_json FROM snapshots WHERE node_id=? ORDER BY collected_at DESC LIMIT 1`, linux.nodeID).Scan(&storedPayload); err != nil {
-		t.Fatalf("read stored snapshot payload: %v", err)
+	if store.TestEngineFromEnv() == store.TestEnginePostgres {
+		if err := tc.store.DBForTest().QueryRowContext(contextBackground(),
+			`SELECT convert_from(payload_json,'UTF8') FROM snapshots WHERE node_id=$1
+			 ORDER BY collected_at DESC LIMIT 1`, linux.nodeID).Scan(&storedPayload); err != nil {
+			t.Fatalf("read stored snapshot payload: %v", err)
+		}
+	} else {
+		rawDB, err := sql.Open("sqlite", tc.dbPath)
+		if err != nil {
+			t.Fatalf("open raw db: %v", err)
+		}
+		defer rawDB.Close()
+		if err := rawDB.QueryRow(`SELECT payload_json FROM snapshots WHERE node_id=? ORDER BY collected_at DESC LIMIT 1`, linux.nodeID).Scan(&storedPayload); err != nil {
+			t.Fatalf("read stored snapshot payload: %v", err)
+		}
 	}
 	if strings.Contains(storedPayload, "traffic_observation") {
 		t.Fatalf("retained snapshot payload still contains the full traffic_observation: %.200s", storedPayload)

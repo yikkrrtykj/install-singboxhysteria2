@@ -121,10 +121,7 @@ func b2CloseCenter(t *testing.T, tc *testCenter) {
 
 func b2FaultService(t *testing.T, dbPath string, failOnce bool) (*testCenter, *center.Server) {
 	t.Helper()
-	st, err := store.OpenSQLite(dbPath)
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
+	st := openEngineTestStore(t, dbPath)
 	schemas, err := schema.Load(contractsDir)
 	if err != nil {
 		t.Fatalf("schemas: %v", err)
