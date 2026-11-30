@@ -51,6 +51,75 @@ jobs:
         run: go test -count=1 -v -run 'TestCenterCommandProcessStartStop|TestServerStartShutdownRealListeners|TestB2SyntheticLoadSmoke|TestB2SustainedSyntheticAgent' ./internal/center
       - run: go build -trimpath ./...
 
+  postgres:
+    # UM-E: the Center's production database is PostgreSQL, so the SAME behaviour
+    # suites must run against a real PostgreSQL server, not only SQLite. The
+    # service container is ephemeral and isolated; no production database is
+    # reachable from CI.
+    name: postgres (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: 'https://proxy.golang.org,direct'
+      GOSUMDB: 'sum.golang.org'
+      # The durability settings are asserted by the Center at startup: a cluster
+      # with fsync/synchronous_commit off would refuse to start, so the service
+      # command pins them explicitly.
+      UM_TEST_POSTGRES_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/um_ci?sslmode=disable
+    services:
+      postgres:
+        image: postgres:17.8
+        env:
+          POSTGRES_USER: um_ci
+          POSTGRES_PASSWORD: um_ci_password
+          POSTGRES_DB: um_ci
+        ports:
+          - 5432:5432
+        # `options` are docker create flags, not postgres arguments. The image's
+        # defaults (fsync=on, synchronous_commit=on, full_page_writes=on) already
+        # satisfy the durability contract, and the step below PROVES it rather
+        # than assuming it.
+        options: >-
+          --health-cmd "pg_isready -U um_ci -d um_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    defaults:
+      run:
+        working-directory: um
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: true
+          cache-dependency-path: um/go.sum
+      - name: verify durability settings are what the Center requires
+        run: |
+          set -euo pipefail
+          PGPASSWORD=um_ci_password psql -h 127.0.0.1 -U um_ci -d um_ci -tAc "show fsync" | grep -qx on
+          PGPASSWORD=um_ci_password psql -h 127.0.0.1 -U um_ci -d um_ci -tAc "show synchronous_commit" | grep -qx on
+          PGPASSWORD=um_ci_password psql -h 127.0.0.1 -U um_ci -d um_ci -tAc "show full_page_writes" | grep -qx on
+      - run: go build -trimpath ./...
+      - run: go vet ./...
+      # Every behaviour suite, now on PostgreSQL (the harness switches engine on
+      # UM_TEST_POSTGRES_DSN).
+      - name: full suite on PostgreSQL
+        run: go test -count=1 -timeout 30m ./...
+      - name: PostgreSQL parity and migration gates
+        run: go test -count=1 -v -run 'TestPostgres|TestMigration' ./internal/store ./internal/pgmigrate
+      - name: retention and maintenance gates
+        env:
+          UM_E_RETENTION: '1'
+        run: go test -count=1 -v -run 'TestPostgresRetention|TestPostgresMaintenance|TestPostgresDiskPressure' ./internal/store
+
   race:
     name: linux-race
     runs-on: ubuntu-24.04
