@@ -140,6 +140,17 @@ jobs:
         run: go test -count=1 -timeout 30m ./...
       - name: PostgreSQL parity and migration gates
         run: go test -count=1 -v -run 'TestPostgres|TestMigration' ./internal/store ./internal/pgmigrate
+      - name: install a PostgreSQL 17 client matching the service container
+        run: |
+          set -euo pipefail
+          # The runner ships an older pg_dump, and pg_dump refuses to dump a NEWER
+          # server ("server version mismatch"), so install the matching major.
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc             https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc]             https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo $VERSION_CODENAME)-pgdg main"             | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-17
+          /usr/lib/postgresql/17/bin/pg_dump --version
       - name: backup mechanics and restore drill (E3)
         env:
           UM_E_BACKUP: '1'
