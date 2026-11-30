@@ -35,6 +35,12 @@ func tempStorePath(t *testing.T) string {
 
 func openTestStore(t *testing.T, path string) *Store {
 	t.Helper()
+	// Engine-agnostic: the store's behaviour must hold on the production engine.
+	// The per-call SQLite path doubles as the private-schema key, so a test that
+	// opens the same path twice sees the same database.
+	if TestEngineFromEnv() == TestEnginePostgres {
+		return OpenForTestAt(t, "store:"+path)
+	}
 	s, err := OpenSQLite(path)
 	if err != nil {
 		t.Fatalf("OpenSQLite(%q): %v", path, err)
@@ -87,6 +93,7 @@ func sha256Hex(text string) string {
 }
 
 func TestOpenSetsDurabilityPragmas(t *testing.T) {
+	skipSQLiteOnly(t, "asserts SQLite PRAGMA durability settings")
 	path := filepath.Join(t.TempDir(), "nested", "deeper", "um.db")
 	s := openTestStore(t, path)
 	ctx := testContext()
@@ -125,6 +132,7 @@ func TestOpenSetsDurabilityPragmas(t *testing.T) {
 }
 
 func TestMigrationIdempotentAndSchemaTables(t *testing.T) {
+	skipSQLiteOnly(t, "asserts the SQLite schema/migration bookkeeping")
 	path := tempStorePath(t)
 	ctx := testContext()
 	s := openTestStore(t, path)
@@ -238,6 +246,7 @@ func TestNodeAndBootRoundTrip(t *testing.T) {
 }
 
 func TestNumericBoundRoundTrip(t *testing.T) {
+	skipSQLiteOnly(t, "asserts SQLite type affinity")
 	s := openTestStore(t, tempStorePath(t))
 	ctx := testContext()
 	mustCreateNode(t, s, "node-a", "event-a", NodeClassLinuxVPS)
@@ -960,5 +969,17 @@ func TestRetentionSweep(t *testing.T) {
 		if count != 0 {
 			t.Fatalf("second sweep deleted %d rows from %s, want 0", count, table)
 		}
+	}
+}
+
+// skipSQLiteOnly marks an assertion that is meaningful ONLY on the SQLite engine
+// (PRAGMA durability, type affinity, sqlite_master catalogs, file permissions,
+// legacy schema migration). It keeps the suite honest: the test is SKIPPED on
+// PostgreSQL with an explicit reason instead of being silently deleted or made
+// vacuous.
+func skipSQLiteOnly(t *testing.T, reason string) {
+	t.Helper()
+	if TestEngineFromEnv() == TestEnginePostgres {
+		t.Skipf("SQLite-only assertion: %s", reason)
 	}
 }

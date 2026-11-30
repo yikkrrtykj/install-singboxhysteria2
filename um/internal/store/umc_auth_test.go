@@ -426,7 +426,18 @@ func TestUMCAuthTOTPHighWaterSurvivesCounterCleanupAndRestart(t *testing.T) {
 		t.Fatalf("newer counter after cleanup: %v", err)
 	}
 	_ = s.Close()
-	reopened, err := OpenSQLite(path)
+	// Reopen on the SAME engine the test is running on (PostgreSQL uses its private
+	// schema key rather than a file path).
+	var reopened *Store
+	if TestEngineFromEnv() == TestEnginePostgres {
+		reopened = OpenForTestAt(t, "store:"+path)
+	} else {
+		var openErr error
+		reopened, openErr = OpenSQLite(path)
+		if openErr != nil {
+			t.Fatal(openErr)
+		}
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,6 +458,7 @@ func TestUMCAuthTOTPHighWaterSurvivesCounterCleanupAndRestart(t *testing.T) {
 }
 
 func TestUMCStoreFilesPrivate(t *testing.T) {
+	skipSQLiteOnly(t, "asserts SQLite database-file permissions")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "nested", "center.db")
 	s := openTestStore(t, path)

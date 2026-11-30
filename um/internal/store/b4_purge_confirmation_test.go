@@ -12,6 +12,7 @@ import (
 // then a restart resumes the already-authorized operation even without a live
 // receipt.
 func TestB4PurgeConfirmed50kResume(t *testing.T) {
+	skipSQLiteOnly(t, "seeds rows with SQLite printf()")
 	path := tempStorePath(t)
 	s := openTestStore(t, path)
 	ctx := context.Background()

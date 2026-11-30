@@ -456,6 +456,7 @@ func TestB2PolicyBEventLifecycle(t *testing.T) {
 }
 
 func TestB2ArchiveMultipleReportsNoLoss(t *testing.T) {
+	skipSQLiteOnly(t, "asserts on sqlite_master (SQLite catalog)")
 	s := openTestStore(t, tempStorePath(t))
 	ctx := testContext()
 	now := int64(1_700_000_000)
@@ -1164,6 +1165,7 @@ func TestB2RotationExpiryEqualityBoundary(t *testing.T) {
 }
 
 func TestB2PurgeBatchProgressSurvivesRestart(t *testing.T) {
+	skipSQLiteOnly(t, "seeds rows with SQLite printf()")
 	path := tempStorePath(t)
 	s := openTestStore(t, path)
 	ctx := testContext()
@@ -1435,6 +1437,7 @@ func TestB2PurgeSingleIncompleteOperation(t *testing.T) {
 }
 
 func TestB2PurgeProgressAndSingleExecutor(t *testing.T) {
+	skipSQLiteOnly(t, "seeds rows with SQLite printf()")
 	s := openTestStore(t, tempStorePath(t))
 	ctx := testContext()
 	now := int64(1_700_000_000)

@@ -528,11 +528,29 @@ func (s *Store) CapacityStatsExtended(ctx context.Context) (CapacityStatsExtende
 	}
 	var c CapacityStatsExtended
 	c.CapacityStats = base
-	if info, err := os.Stat(s.path); err == nil {
-		c.DBSizeBytes = info.Size()
-	}
-	if info, err := os.Stat(s.path + "-wal"); err == nil {
-		c.WALSizeBytes = info.Size()
+	// Database/WAL size must be measured on the ENGINE THAT IS RUNNING. The legacy
+	// implementation stat()ed the SQLite file path, which on PostgreSQL is empty, so
+	// the capacity surface reported 0 bytes and the frozen disk-pressure ladder
+	// (70/80/90/95 %) could never fire on the production engine.
+	if s.dialect == dialectPostgres {
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT pg_database_size(current_database())`).Scan(&c.DBSizeBytes); err != nil {
+			c.DBSizeBytes = 0
+		}
+		// WAL is a directory, not a file. Summing it needs pg_monitor/superuser, so a
+		// permission failure leaves the value at 0 rather than failing the surface.
+		var wal sql.NullInt64
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT COALESCE(sum(size), 0) FROM pg_ls_waldir()`).Scan(&wal); err == nil && wal.Valid {
+			c.WALSizeBytes = wal.Int64
+		}
+	} else {
+		if info, err := os.Stat(s.path); err == nil {
+			c.DBSizeBytes = info.Size()
+		}
+		if info, err := os.Stat(s.path + "-wal"); err == nil {
+			c.WALSizeBytes = info.Size()
+		}
 	}
 	for _, q := range []struct {
 		dst *int64

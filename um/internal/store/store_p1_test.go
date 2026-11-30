@@ -17,6 +17,7 @@ import (
 // --- P1-01: strict numeric storage and migration fail-closed ---------------
 
 func TestStrictNumericTablesRejectNonIntegerStorage(t *testing.T) {
+	skipSQLiteOnly(t, "asserts SQLite type affinity")
 	s := openTestStore(t, tempStorePath(t))
 	ctx := testContext()
 	mustCreateNode(t, s, "node-a", "event-a", NodeClassLinuxVPS)
@@ -258,6 +259,7 @@ func checkPragmas(t *testing.T, q interface {
 }
 
 func TestConnectionReplacementKeepsPragmas(t *testing.T) {
+	skipSQLiteOnly(t, "asserts SQLite PRAGMA durability settings")
 	path := tempStorePath(t)
 	s := openTestStore(t, path)
 	ctx := context.Background()

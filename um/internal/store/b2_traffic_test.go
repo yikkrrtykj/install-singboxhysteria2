@@ -50,6 +50,7 @@ func storeTrafficSnapshot(t *testing.T, s *Store, id EnrolledIdentity, reportID 
 }
 
 func TestTrafficObservationStoredInSnapshotTransactionAndDeduped(t *testing.T) {
+	skipSQLiteOnly(t, "inspects columns via pragma_table_info")
 	s := openTestStore(t, tempStorePath(t))
 	now := int64(1_700_000_000)
 	id := testEnroll(t, s, NodeClassLinuxVPS, now)
@@ -313,6 +314,7 @@ func TestTrafficQueryBounds(t *testing.T) {
 }
 
 func TestTrafficMigrationFromV13AndConfigNormalization(t *testing.T) {
+	skipSQLiteOnly(t, "drives the SQLite v13->v17 migration path")
 	path := tempStorePath(t)
 	prepareSchemaVersion13(t, path)
 	s := openTestStore(t, path)
