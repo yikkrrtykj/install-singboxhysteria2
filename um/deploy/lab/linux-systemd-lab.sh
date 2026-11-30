@@ -76,10 +76,17 @@ chmod 0600 "$ADMIN_TOKEN" "$ADMIN_AUTH"
   -ledger "$(dirname "$DB")/security-ledger.jsonl" \
   -ingest "$INGEST" -admin "$ADMIN" -admin-auth-file "$ADMIN_AUTH" >"$CENTER_LOG" 2>&1 &
 CENTER_PID=$!
+ready=0
 for _ in $(seq 1 50); do
-  if curl -fsS "http://$ADMIN/api/health" >/dev/null 2>&1; then break; fi
+  if curl -fsS "http://$ADMIN/api/health" >/dev/null 2>&1; then ready=1; break; fi
   sleep 0.2
 done
+if [ "$ready" -ne 1 ]; then
+  # Surface the real startup error instead of an opaque curl failure.
+  echo "[center] did not become healthy; log follows:" >&2
+  sed 's/^/[center] /' "$CENTER_LOG" >&2 || true
+  exit 1
+fi
 curl -fsS "http://$ADMIN/api/health" >/dev/null
 "$ROOT/um-center" admin --url "http://$ADMIN" --token-file "$ADMIN_TOKEN" --json \
   event create --event-id "$EVENT" --name "linux-agent-lab" >/dev/null
