@@ -65,7 +65,7 @@ at ≈1.65 GiB.
 | Backup mechanics (logical dump, SHA-256 manifest, AES-256-GCM sealing, atomic publish, keep 2 verified) | **VERIFIED-IN-ISOLATION** | `internal/backup` 8 contract tests + `TestBackupRestoreDrillPostgres`: 13.1 KiB artifact, verify re-passes, damaged artifact and wrong key both refused |
 | Session/CSRF state excluded from backups | **VERIFIED-IN-ISOLATION** | drill: `umc_sessions` 1→**0** after restore while snapshots 40→40 and users 1→1 |
 | Restore drill (real pg_dump → pg_restore) | **VERIFIED-IN-ISOLATION** | local: backup 390 ms, restore 439 ms, counts match; CI job reproduces it (backup 91 ms, restore 86 ms) on every run |
-| WAL archiving / PITR | **NOT-RUN** | not implemented; documented as a separate, stricter mechanism |
+| WAL archiving / PITR | **NOT-RUN — environment cannot run it** | This portable PostgreSQL build ships only `initdb, pg_ctl, pg_dump, pg_isready, pg_restore, postgres, psql`; **`pg_basebackup` is absent**, so no physical base backup can be taken and WAL replay cannot be drilled. `archive_mode=on` IS accepted by the server and a **failing `archive_command` is surfaced loudly and retried** (observed: `FATAL: archive command was terminated by exception`, repeated), which is the correct fail-loud behaviour — but the archiving+recovery drill itself remains unproven. |
 | Off-host copy | **NOT-RUN** | no paid/remote resource authorized (Owner decision pending) |
 
 ## E4 — load / fault / soak
@@ -86,7 +86,9 @@ at ≈1.65 GiB.
 
 | Gate | Status | Evidence |
 | --- | --- | --- |
-| Linux real Protocol (sing-box → Monitor → Export → Agent → Center) | **NOT-RUN** for PostgreSQL Center | existing `real-protocol-traffic-lab` runs against the **SQLite** compatibility Center |
+| **Agent → PostgreSQL Center protocol** (real collectors, real ingest listener, real auth/signing) | **VERIFIED-IN-ISOLATION** | `internal/agentintegration` runs on PostgreSQL via the engine-agnostic harness: `TestLinuxCollectorToRealCenter`, `TestWindowsCollectorToRealCenter`, `TestAgentRunSchedulesSnapshotMetricsAndEvents`, `TestWindowsActiveOnlyEventsAcceptedByRealCenter` all PASS against the PostgreSQL store |
+| Linux real Protocol (real sing-box → Monitor → Export → Agent → Center) | **NOT-RUN** for PostgreSQL Center | the existing `real-protocol-traffic-lab` drives real sing-box/Reality binaries but against the **SQLite** compatibility Center; porting it to PostgreSQL requires replacing its direct SQLite row verification with `psql` queries |
+| Real sing-box/Reality binaries against PostgreSQL | **NOT-RUN** | only the synthetic collector path above is covered |
 | Windows real client (Clash Verge Rev / Mihomo, six tokens, HA) | **NOT-RUN** | no real Windows client/GUI available in this environment; `windows-service-r1-lab` covers the SCM/DPAPI/R1 *service* contract only |
 | R1 real production | **OWNER-DECISION-REQUIRED** | R1 PRODUCTION HOLD unchanged |
 
@@ -140,9 +142,10 @@ findings. All were fixed and are covered by the tests above:
   `snapshots` alone at 60 s cadence).
 - **VERIFIED-IN-ISOLATION (added this round):** backup mechanics + a real
   pg_dump→pg_restore drill with session-state exclusion, reproduced in CI.
-- **NOT-RUN:** partitioning, WAL archiving/PITR, off-host copy, 1 h/24 h soak,
-  real Linux/Windows client against the PostgreSQL Center, deployment drill,
-  full privacy audit, implementation review verdict.
+- **NOT-RUN:** partitioning, WAL archiving/PITR (blocked: no `pg_basebackup` in
+  this build), off-host copy, 1 h/24 h soak, real sing-box/Reality traffic and
+  real Windows GUI clients against the PostgreSQL Center, deployment drill,
+  full privacy audit.
 - **OWNER-DECISION-REQUIRED:** the capacity basis tension, and anything production.
 
 Because E1 is a measured **FAIL** of an Owner-approved basis, E5 (real client
