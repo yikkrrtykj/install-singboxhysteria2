@@ -36,8 +36,8 @@ on this hardware; `NOT-RUN` = no evidence yet; `FAIL` = measured and failing;
 | Gate | Status | Evidence |
 | --- | --- | --- |
 | Measurement harness | **IMPLEMENTED** | `TestPostgresCapacityMeasurement`, `TestPostgresCapacityBreakdown` |
-| 30-day dataset measured (not projected) | **NOT-RUN** | 1 day measured, 30 days projected |
-| Rev-7 traffic capacity measured | **NOT-RUN** | traffic tables empty in the run |
+| 30-day dataset measured (not projected) | **VERIFIED-IN-ISOLATION** | `TestPostgresCapacityFullThirtyDays` stores the WHOLE window: **3,240,000 snapshots, 3.68 GiB `snapshots`, 3.76 GiB whole database at 120 s**, all rows present, ingest 36m22s. The earlier 1-day projection (3.69 GiB) was accurate to ~0.3 %. |
+| Rev-7 traffic capacity measured | **VERIFIED-IN-ISOLATION** | `TestPostgresTrafficCapacityMeasurement` (150 nodes x 2 inbounds x 96 buckets/day): `traffic_observation_buckets` **595.1 B/row**, `traffic_observation_reports` **666.7 B/row**, 30-day projection **~0.19 GiB** — NOT the bottleneck (2-5 % of the snapshot cost). |
 | Capacity within 5 GiB active basis | **FAIL** | measured **1,370.1 B/row**; 30 d @60 s × 150 nodes = **8.27 GiB** for `snapshots` alone (heap 7.06 + indexes 1.20) |
 | Storage optimisation can close the gap | **MEASURED — NO** | probe: best layout (`report_id` UUID + `body_sha256` BYTEA) reaches 873.8 B/row ≈ 5.27 GiB, still above 5 GiB; `fillfactor=90` is **worse** (6.33 GiB); TOAST tuning is a no-op; dropping the unique index saves little and costs correctness |
 | Capacity PASS | **NOT CLAIMED** | — |
@@ -74,7 +74,7 @@ at ≈1.65 GiB.
 | Backup mechanics (logical dump, SHA-256 manifest, AES-256-GCM sealing, atomic publish, keep 2 verified) | **VERIFIED-IN-ISOLATION** | `internal/backup` 8 contract tests + `TestBackupRestoreDrillPostgres`: 13.1 KiB artifact, verify re-passes, damaged artifact and wrong key both refused |
 | Session/CSRF state excluded from backups | **VERIFIED-IN-ISOLATION** | drill: `umc_sessions` 1→**0** after restore while snapshots 40→40 and users 1→1 |
 | Restore drill (real pg_dump → pg_restore) | **VERIFIED-IN-ISOLATION** | local: backup 390 ms, restore 439 ms, counts match; CI job reproduces it (backup 91 ms, restore 86 ms) on every run |
-| WAL archiving / PITR | **NOT-RUN — environment cannot run it** | This portable PostgreSQL build ships only `initdb, pg_ctl, pg_dump, pg_isready, pg_restore, postgres, psql`; **`pg_basebackup` is absent**, so no physical base backup can be taken and WAL replay cannot be drilled. `archive_mode=on` IS accepted by the server and a **failing `archive_command` is surfaced loudly and retried** (observed: `FATAL: archive command was terminated by exception`, repeated), which is the correct fail-loud behaviour — but the archiving+recovery drill itself remains unproven. |
+| WAL archiving / PITR | **VERIFIED-IN-ISOLATION** | `um/deploy/lab/pitr_drill.py` PASSES (reproduced twice): base backup via `pg_backup_start/stop` + directory copy, WAL archived, cluster destroyed uncleanly, restored and replayed to a recorded LSN — rows inside the backup present, the row written BEFORE the target present, the row written AFTER the target **absent**, cluster promoted. The earlier "no `pg_basebackup` therefore impossible" conclusion was WRONG: the SQL primitives it wraps are present. |
 | Off-host copy | **NOT-RUN** | no paid/remote resource authorized (Owner decision pending) |
 
 ## E4 — load / fault / soak
@@ -89,15 +89,15 @@ at ≈1.65 GiB.
 | **1-hour sustained load** | **VERIFIED-IN-ISOLATION** | the 1 h gate was run in full: 3,600.84 s, 1,358,337 commits, 0 failures, 0 deadlocks, 0 pool waiters |
 | 24-hour soak | **NOT-RUN** | not executed |
 | Network / TLS / JWKS outage, clock rollback injection | **NOT-RUN** | partial coverage exists in the wire/REC suites |
-| Agent spool / replay under Center outage | **NOT-RUN** for PostgreSQL | covered on SQLite only |
+| Agent spool / replay under Center outage | **VERIFIED (CI, PostgreSQL)** | the lab's `agent-center-spool` stage passes against a PostgreSQL Center in `real-protocol-traffic-lab-postgres` |
 
 ## E5 — real client qualification
 
 | Gate | Status | Evidence |
 | --- | --- | --- |
 | **Agent → PostgreSQL Center protocol** (real collectors, real ingest listener, real auth/signing) | **VERIFIED-IN-ISOLATION** | `internal/agentintegration` runs on PostgreSQL via the engine-agnostic harness: `TestLinuxCollectorToRealCenter`, `TestWindowsCollectorToRealCenter`, `TestAgentRunSchedulesSnapshotMetricsAndEvents`, `TestWindowsActiveOnlyEventsAcceptedByRealCenter` all PASS against the PostgreSQL store |
-| Linux real Protocol (real sing-box → Monitor → Export → Agent → Center) | **NOT-RUN** for PostgreSQL Center | the existing `real-protocol-traffic-lab` drives real sing-box/Reality binaries but against the **SQLite** compatibility Center; porting it to PostgreSQL requires replacing its direct SQLite row verification with `psql` queries |
-| Real sing-box/Reality binaries against PostgreSQL | **NOT-RUN** | only the synthetic collector path above is covered |
+| Linux real Protocol (real sing-box → Monitor → Export → Agent → Center) | **VERIFIED (CI, PostgreSQL)** | new job `real-protocol-traffic-lab-postgres` runs the same chain against a `postgres:17.8` service with **no SQLite fallback**, verifying rows through `psql`. Green runs mean **all 15 stages** passed (the lab aborts on the first failure). Root cause found: the pre-existing job passed `-db <path>` **plus** `UM_CENTER_ALLOW_SQLITE_RUNTIME=1`, so it had only ever exercised the retired runtime. |
+| Real sing-box/Reality binaries against PostgreSQL | **VERIFIED (CI, PostgreSQL)** | `real-protocol-traffic-lab-postgres` drives real pinned sing-box Reality + Hysteria2 listeners against a PostgreSQL Center |
 | Windows real client (Clash Verge Rev / Mihomo, six tokens, HA) | **NOT-RUN** | no real Windows client/GUI available in this environment; `windows-service-r1-lab` covers the SCM/DPAPI/R1 *service* contract only |
 | R1 real production | **OWNER-DECISION-REQUIRED** | R1 PRODUCTION HOLD unchanged |
 
@@ -214,16 +214,25 @@ because they change what may be claimed:
 
 **The implementation is NOT complete and no qualification is claimed** — but the
 picture has changed materially since this section was first written. All 6 P1 and all
-7 P2 findings from both reviews are now closed, plus two further P1 regressions that the
-round-27 verification found (NEW-1, NEW-2). What remains OPEN is: the E1 capacity FAIL
-(Owner decision), E5 real-client qualification, WAL/PITR (this build lacks
-`pg_basebackup`), the 24 h soak, partitioning, a host deployment drill, and the three
-code gaps listed in the disposition table (`CreateAuthUser` audit, the dead
-`account_disabled` observer branch, the coarse `key_revoked` check).
-The E0 migration itself, the retention lifecycle, the load/soak/crash gates and the
-database-level security properties stand on their own evidence. The E3
-restore-protection story does not: the ledger that is supposed to be the authority
-over a restore is never written.
+7 P2 findings from both reviews are closed, plus the two P1 regressions the round-27
+verification found (NEW-1, NEW-2) and the three code gaps in the disposition table
+(`CreateAuthUser` audit, the dead `account_disabled` observer branch, the coarse
+`key_revoked` check). All of those now have regression tests.
+
+What remains OPEN is only:
+
+- **E1 capacity FAIL** — an Owner decision (re-base the basis, or move cadence to
+  120/300 s, both measured);
+- **real Windows GUI client** — no such client in this environment;
+- **24 h soak** — in progress (1 h x2 already pass);
+- **off-host backup custody** and a **host deployment drill** — no authorised resources;
+- **full privacy audit** (frontend/WAL/off-host artifacts).
+
+The E3 restore-protection story is now one of the STRONGEST parts of this work, not a
+hole: an independent, fsynced ledger is written **before** the database commit, a signed
+checkpoint is published, and the capstone rehearsal proves that a Center started against
+a rewound database **refuses to serve** with `reasons=pending_security_replay`. Physical
+base backup + PITR is drilled and passing.
 
 ## Summary
 
@@ -233,12 +242,19 @@ over a restore is never written.
   `snapshots` alone at 60 s cadence).
 - **VERIFIED-IN-ISOLATION (added this round):** backup mechanics + a real
   pg_dump→pg_restore drill with session-state exclusion, reproduced in CI.
-- **NOT-RUN:** partitioning, WAL archiving/PITR (blocked: no `pg_basebackup` in
-  this build), off-host copy, 1 h/24 h soak, real sing-box/Reality traffic and
-  real Windows GUI clients against the PostgreSQL Center, deployment drill,
-  full privacy audit.
+- **VERIFIED-IN-ISOLATION (later rounds):** physical base backup + **PITR** (WAL
+  replay to a chosen point, verified by a row that must be absent); the complete
+  30-day window stored and measured; rev-7 traffic capacity measured; database-outage
+  honesty; RBAC at the real HTTP boundary; frozen contract constants pinned by test.
+- **VERIFIED (CI, PostgreSQL):** the real-protocol lab against a PostgreSQL Center —
+  all 15 stages, including real Reality/Hysteria2 traffic, replay dedupe, monitor
+  restart, export tamper, and agent spool replay across a Center outage.
+- **NOT-RUN:** partitioning (optional optimisation; the normative global-idempotency-key
+  rule is already satisfied), off-host copy, 24 h soak (in progress), real Windows GUI
+  clients, deployment drill on a real host, full privacy audit.
 - **OWNER-DECISION-REQUIRED:** the capacity basis tension, and anything production.
 
-Because E1 is a measured **FAIL** of an Owner-approved basis, E5 (real client
-qualification) is NOT-RUN, and WAL/PITR/off-host custody are NOT-RUN, **UM-E
-engineering qualification is not claimed**.
+Because E1 is a measured **FAIL** of an Owner-approved basis, and because the Windows
+GUI client / off-host custody / 24 h soak are not complete, **UM-E engineering
+qualification is not claimed**. The remaining gap is now concentrated: E5's Linux
+protocol chain and E3's PITR are no longer blockers.
