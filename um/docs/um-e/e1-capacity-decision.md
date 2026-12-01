@@ -14,8 +14,8 @@ overhead observed in the full-database measurement:
 | --- | --- | --- | --- | --- |
 | 30 s | 12,960,000 | 16.54 GiB | **17.86 GiB** | FAIL |
 | **60 s (contract planning default)** | 6,480,000 | 8.27 GiB | **8.93 GiB** | **FAIL (measured)** |
-| 120 s | 3,240,000 | 4.13 GiB | **4.46 GiB** | **PASS (within range)** |
-| 300 s (contract maximum) | 1,296,000 | 1.65 GiB | **1.79 GiB** | **PASS (within range)** |
+| 120 s | 3,240,000 | 4.13 GiB | **4.46 GiB** | **PASS (within range; MEASURED at 3.69 GiB)** |
+| 300 s (contract maximum) | 1,296,000 | 1.65 GiB | **1.79 GiB** | **PASS (within range; MEASURED at 1.48 GiB)** |
 
 The contract allows node cadence anywhere in **30–300 s** (`04` rev-7 L486: "range
 120..600 s for the frozen 30..300 s cadence"). So **120 s and 300 s are contract-legal
@@ -45,8 +45,10 @@ GiB at 60 s, plus headroom), and the overlap cap to **~18 GiB**.
 
 ### Option B — move production cadence to 120 s, or 300 s (no basis change)
 
-- **120 s ⇒ 4.46 GiB**, comfortably inside 5 GiB with ~11 % headroom.
-- **300 s ⇒ 1.79 GiB**, large headroom, but coarser monitoring resolution.
+- **120 s ⇒ MEASURED 3.69 GiB for `snapshots` (~4.0 GiB with other tables)** — comfortably
+  inside 5 GiB with ~20 % headroom.
+- **300 s ⇒ MEASURED 1.48 GiB for `snapshots` (~1.6 GiB with other tables)** — large
+  headroom, but coarser monitoring resolution.
 - Pro: **needs no contract change at all** — both values are already legal.
 - Con: monitoring sees fewer samples. At 120 s a node reports every 2 minutes, which is
   still well inside the "freshness" window the Monitor uses
