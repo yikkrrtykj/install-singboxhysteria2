@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,9 +53,17 @@ func TestPostgresCapacityMeasurement(t *testing.T) {
 		linuxNodes  = 100
 		winNodes    = 50
 		snapshotDay = 1 // snapshots for one day only (see projection below)
-		cadenceS    = 60
 		metricsPer  = 96
 	)
+	// cadenceS defaults to the 60 s planning cadence; UM_E_CAPACITY_CADENCE lets the
+	// SAME harness measure a candidate cadence (120 / 300 s), so the capacity decision
+	// rests on measurement rather than extrapolation.
+	cadenceS := 60
+	if raw := strings.TrimSpace(os.Getenv("UM_E_CAPACITY_CADENCE")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			cadenceS = parsed
+		}
+	}
 	eventIDs := []string{
 		"ca000000-1111-4111-8111-000000000001",
 		"ca000000-2222-4222-8222-000000000002",
@@ -108,7 +117,7 @@ func TestPostgresCapacityMeasurement(t *testing.T) {
 		eventID := eventIDs[index%events]
 		if err := st.WithTx(ctx, func(tx *Tx) error {
 			for seq := int64(0); seq < perNode*snapshotDay; seq++ {
-				at := start + seq*cadenceS
+				at := start + seq*int64(cadenceS)
 				reportID := fmt.Sprintf("cap%05d-5555-4555-8555-%012d", index, seq)
 				if _, err := tx.StoreSnapshotTx(ctx, SnapshotRecord{NodeID: node.id, EventID: eventID,
 					NodeClass: node.class, ReportID: reportID, CollectedAt: at, ReceivedAt: at + 1,
