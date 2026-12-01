@@ -708,4 +708,37 @@ var StoreFactKinds = map[string]string{
 	"enroll_token_created":  "enroll_token_created",
 	"enroll_token_revoked":  "enroll_token_revoked",
 	"umc_bootstrap_admin":   "account_created",
+
+	// UM-C Web auth facts. These reach the SAME appendLedgerTx path as the store's own
+	// kinds, so they must be mapped too: an unmapped kind fails closed, which in
+	// production would roll back every login/logout/password/TOTP/user-admin mutation.
+	// Each maps onto an existing external action; none introduces a new word.
+	"umc_login":                      "account_enabled",
+	"umc_login_failed":               "account_enabled",
+	"umc_logout":                     "session_revoked",
+	"umc_password_changed":           "password_reset",
+	"umc_password_change_failed":     "password_reset",
+	"umc_session_revoked":            "session_revoked",
+	"umc_sessions":                   "session_revoked",
+	"umc_totp_enrolled":              "totp_reset",
+	"umc_totp_setup_started":         "totp_reset",
+	"umc_totp_update_started":        "totp_reset",
+	"umc_totp_update_failed":         "totp_reset",
+	"umc_totp_replay":                "totp_reset",
+	"umc_totp_locked":                "totp_reset",
+	"umc_recovery_used":              "recovery_code_used",
+	"umc_recovery_code_used":         "recovery_code_used",
+	"umc_recovery_codes_regenerated": "recovery_code_used",
+	"umc_recovery_codes_rotated":     "recovery_code_used",
+	"umc_recovery_failed":            "recovery_code_used",
+	"umc_user_created":               "account_created",
+	"umc_user_disabled":              "account_disabled",
+	"umc_user_enabled":               "account_enabled",
+	"umc_user_password_reset":        "password_reset",
+	"umc_user_scope_changed":         "role_scope_change",
+	"umc_user_session_revoked":       "session_revoked",
+	"umc_user_sessions_listed":       "session_revoked",
+	"umc_user_viewed":                "account_enabled",
+	"umc_users_listed":               "account_enabled",
+	"umc_user_admin_denied":          "account_disabled",
 }

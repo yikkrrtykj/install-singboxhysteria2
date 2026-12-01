@@ -55,7 +55,7 @@ at ≈1.65 GiB.
 | Bounded, resumable, idempotent batches | **VERIFIED-IN-ISOLATION** | `TestPostgresRetentionCrashResumable`: injected failure → `degraded` → resume → complete |
 | Maintenance primitives | **VERIFIED-IN-ISOLATION** | `TestPostgresMaintenancePrimitives`: ANALYZE, VACUUM (ANALYZE), dead-tuple/bloat read |
 | Disk-pressure MEASUREMENT | **VERIFIED-IN-ISOLATION** | database size, WAL size and per-table sizes are measured on PostgreSQL. |
-| Disk-pressure DECISION LADDER | **VERIFIED-IN-ISOLATION** | computed from used/total against the frozen 70/80/90/95 rungs with a closed class vocabulary and per-rung alarm, surfaced as `disk_pressure` on `/api/v1/system/status`. Requires `UM_CENTER_VOLUME_TOTAL_BYTES`; unset ⇒ `unknown` (no alarm), deliberately not `normal`. |
+| Disk-pressure DECISION LADDER | **VERIFIED-IN-ISOLATION (used side is the DATABASE only)** | computed from used/total against the frozen 70/80/90/95 rungs; the used side is `pg_database_size`, **not whole-volume usage** (OS + backups + WAL excluded), and `RefuseIngest` is computed but not yet enforced by a serving path with a closed class vocabulary and per-rung alarm, surfaced as `disk_pressure` on `/api/v1/system/status`. Requires `UM_CENTER_VOLUME_TOTAL_BYTES`; unset ⇒ `unknown` (no alarm), deliberately not `normal`. |
 | Real disk-full / WAL-archive-failure injection | **NOT-RUN** | needs an isolated volume; no production disk touched |
 | Partition creation / drop guard | **NOT-RUN** | tables are not partitioned yet (see contract `11` §12/§13) |
 
@@ -159,11 +159,15 @@ because they change what may be claimed:
 | P1-3 `SecurityFactReflected` mis-mapped 3 of 5 actions and turned a missing row into a false release | **FIXED** — targets corrected to what the producers actually write, unknown actions now fail closed, table-driven tests added on both engines |
 | P1-4 Owner-confirmed manual release was dead code | **FIXED (round 19)** — `-quarantine-confirmation` (env `UM_CENTER_QUARANTINE_CONFIRMATION`) loads a 0600 JSON confirmation, validates it against the CURRENT assessment (verified checkpoint + matching ledger head + every required acknowledgement + justification note) and passes it to `Decide`; a release is logged as `QUARANTINE RELEASED BY OWNER CONFIRMATION operator=… backup=… ledger_seq=…`. A malformed confirmation is a HARD error, never silently treated as "no confirmation". E2E: an incomplete confirmation still refuses; a malformed one fails attributably. |
 | P1-5 3 `skipSQLiteOnly` guards hid PostgreSQL-relevant purge tests | **FIXED (round 20)** — only the SEEDING was SQLite-specific (`printf('%06d')`); replaced by the portable `'r-' || substr('000000' || n, -6)`, guards removed, and the frozen 50 001-row purge boundary / restart resume / single-executor progress now PASS on PostgreSQL. The 10 remaining guards are all genuinely SQLite-only. |
-| P1-6 backups omit the signed checkpoint and never validate the manifest ledger position | **OPEN** |
+| P1-6 backups omitted the signed checkpoint and never validated the manifest ledger position | **FIXED (round 17)** — see the VERIFIED row above |
 | P2-8 `monitoringScopeClause` had the same bare-integer boolean defect | **FIXED** (`1=0`) |
 | P2-12 durability gate accepted `wal_level=minimal` | **FIXED** — `minimal` now refused |
-| P2-10 no disk-pressure decision ladder exists | **OPEN** (disclosed above) |
-| P2-11 two of three privacy sub-cases were vacuous | **OPEN** (disclosed above) |
+| P2-10 no disk-pressure decision ladder existed | **FIXED (round 22)** — see the ladder row above |
+| P2-11 two of three privacy sub-cases were vacuous | **FIXED (round 22)** — both now run against a reachable database and assert the failure is attributable to the ledger / auth loader |
+| NEW-1 wiring the appender broke EVERY UM-C auth mutation: the Web layer emits ~30 `umc_*` kinds that were absent from the mapper, and an unmapped kind fails closed | **FIXED (round 27)** — all Web kinds are mapped onto EXISTING external actions (no new words), and `internal/ledger/vocabulary_test.go` now checks BOTH directions (every emitted kind is mapped; the mapper has no orphan). This was a production-breaking regression introduced by the P1-1 fix and is only detectable because a test compares the two vocabularies. |
+| NEW-2 the startup checkpoint publisher ran BEFORE the quarantine assessment, re-signing a rewound head and destroying the evidence the gate needs | **FIXED (round 27)** — the publisher now runs strictly AFTER `assessRestoreQuarantine`, so a truncated ledger is still detectable as stale |
+| `CreateAuthUser` recorded no ledger fact and no audit row | **OPEN** — `umc_user_created` has a mapping but `CreateAuthUser` does not call the auth-mutation path; recorded as a remaining gap |
+| `SecurityFactReflected` `account_disabled` branch has no producer; `key_revoked` uses a coarse any-revoked-key check | **OPEN** — both recorded (dead branch / coarse branch); the coarse check can release a database whose later key is still active |
 | P2-7 release could skip the tail beyond MaxFacts | **FIXED (round 21)** — a release now requires `DBSecuredThrough == LedgerSeq`, so an unexamined tail keeps quarantine |
 | P2-13 the "multiset" digest XORed row hashes, which self-cancels for duplicate rows | **FIXED (round 21)** — byte-wise ADD with carry modulo 2^256: still order-independent, no longer self-cancelling |
 | P2-9 `--verify-receipt` compared only row counts, so an altered VALUE passed | **FIXED (round 21)** — it now recomputes the destination digest and compares it with the receipt; a regression test ALTERs a column in place (row count unchanged) and requires verification to fail with a digest error |
@@ -178,7 +182,14 @@ because they change what may be claimed:
 | P3-19 stale comments (`Options.DSN` described as pg_dump's `--dbname`; `Verify` claimed to decrypt) | **FIXED (round 27)** — both now describe what the code does |
 | P3-20 (matrix wording precision) | **ADDRESSED** — every cell above now states scope and evidence explicitly; cells that could not be supported were downgraded rather than left optimistic |
 
-**The implementation is therefore NOT complete, and no qualification is claimed.**
+**The implementation is NOT complete and no qualification is claimed** — but the
+picture has changed materially since this section was first written. All 6 P1 and all
+7 P2 findings from both reviews are now closed, plus two further P1 regressions that the
+round-27 verification found (NEW-1, NEW-2). What remains OPEN is: the E1 capacity FAIL
+(Owner decision), E5 real-client qualification, WAL/PITR (this build lacks
+`pg_basebackup`), the 24 h soak, partitioning, a host deployment drill, and the three
+code gaps listed in the disposition table (`CreateAuthUser` audit, the dead
+`account_disabled` observer branch, the coarse `key_revoked` check).
 The E0 migration itself, the retention lifecycle, the load/soak/crash gates and the
 database-level security properties stand on their own evidence. The E3
 restore-protection story does not: the ledger that is supposed to be the authority

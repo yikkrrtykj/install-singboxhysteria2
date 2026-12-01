@@ -126,13 +126,6 @@ func run() error {
 	// the restore gate has nothing to reconcile against.
 	st.SetLedgerAppender(securityLedger)
 
-	// Publish a SIGNED checkpoint so a restored Center can prove the ledger it was
-	// handed is the newest state (a chain that merely verifies only proves a known
-	// prefix). Without a publisher the restore gate can never release, which is why
-	// the contract requires a checkpoint at every backup and after recovery.
-	stopCheckpoints := startCheckpointPublisher(securityLedger, *ledgerPath, *checkpointKeyFile, *checkpointInterval)
-	defer stopCheckpoints()
-
 	ledgerSeq, ledgerHead := securityLedger.Head()
 	log.Printf("um-center: security ledger verified seq=%d head=%s engine=%s",
 		ledgerSeq, ledgerHead[:16], st.RuntimeDialect())
@@ -166,6 +159,17 @@ func run() error {
 	} else {
 		log.Printf("um-center: restore quarantine released (%s)", quarantineDecision.Summary())
 	}
+
+	// Publish a SIGNED checkpoint so a restored Center can prove the ledger it was
+	// handed is the newest state (a chain that merely verifies only proves a known
+	// prefix).
+	//
+	// ORDER IS LOAD-BEARING: this runs only AFTER the assessment. Publishing first
+	// would re-sign the (possibly rewound) local head with the trusted key and thereby
+	// DESTROY the evidence the gate needs — a truncated ledger could then never be
+	// detected as stale.
+	stopCheckpoints := startCheckpointPublisher(securityLedger, *ledgerPath, *checkpointKeyFile, *checkpointInterval)
+	defer stopCheckpoints()
 	if *ingestAddr == "" || *adminAddr == "" {
 		return errors.New("-ingest and -admin are required (or UM_CENTER_INGEST_ADDR / UM_CENTER_ADMIN_ADDR)")
 	}
