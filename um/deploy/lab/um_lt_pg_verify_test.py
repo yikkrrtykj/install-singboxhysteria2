@@ -120,5 +120,39 @@ class LiveCatalogTests(unittest.TestCase):
         self.assertFalse(pgv.table_exists(self.psql, self.dsn, "x' OR '1'='1"))
 
 
+class WorkflowWiringTests(unittest.TestCase):
+    """Guard the CI wiring itself.
+
+    A one-character typo in the apt repository list ("-pgd" instead of "-pgdg") reddened
+    the PostgreSQL lab job before it ever reached the lab. These are cheap assertions on
+    the workflow file so that class of mistake fails here instead of costing a CI round.
+    """
+
+    WORKFLOW = os.path.join(HERE, "..", "..", "..", ".github", "workflows",
+                            "um-lt-traffic-lab.yml")
+
+    def _text(self) -> str:
+        if not os.path.exists(self.WORKFLOW):
+            raise unittest.SkipTest("workflow file not found")
+        with open(self.WORKFLOW, encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_pgdg_repository_name_is_spelled_correctly(self):
+        text = self._text()
+        self.assertNotIn("-pgd main", text,
+                         "apt repository must be '-pgdg main'; '-pgd main' breaks apt-get")
+        self.assertIn("-pgdg main", text)
+
+    def test_postgres_lab_job_exists_and_does_not_opt_into_sqlite(self):
+        text = self._text()
+        self.assertIn("real-protocol-traffic-lab-postgres:", text)
+        # The whole point of that job is the PRODUCTION engine, so it must not carry the
+        # retired-runtime opt-in.
+        head = text.split("real-protocol-traffic-lab-postgres:", 1)[1]
+        job = head.split("\n  real-protocol-traffic-lab:", 1)[0]
+        self.assertNotIn("UM_CENTER_ALLOW_SQLITE_RUNTIME", job)
+        self.assertIn("UM_E_LAB_POSTGRES_DSN", job)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
