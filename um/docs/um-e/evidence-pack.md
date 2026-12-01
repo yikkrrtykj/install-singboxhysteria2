@@ -121,9 +121,46 @@ single sample. The **24-hour** soak remains NOT-RUN.
   pinning, non-superuser role, no UNLOGGED tables, pool identity, READ COMMITTED,
   literal-safe translator.
 
+### E3 — physical base backup + PITR (previously believed impossible)
+
+```
+python um/deploy/lab/pitr_drill.py
+```
+
+| Step | Result |
+| --- | --- |
+| base backup via `pg_backup_start/stop` + directory copy | taken, label captured |
+| WAL archived (`archive_mode=on`) | archived |
+| cluster destroyed uncleanly | source gone |
+| restore + replay to a recorded LSN | `redo starts` -> promoted |
+| **rows inside the backup** | present |
+| **row written BEFORE the target** | present |
+| **row written AFTER the target** | **absent (correct)** |
+| cluster promoted read-write | yes |
+
+**`PITR VERDICT: PASS`** — reproduced on a second independent run.
+
+This corrects a long-standing error: `pg_basebackup` was assumed necessary, but the
+SQL primitives it wraps are present in this build, so physical backup and WAL replay
+are fully drillable.
+
+### E5 — real-protocol lab against a PostgreSQL Center (CI)
+
+The pre-existing `real-protocol-traffic-lab` job passed `-db <path>` together with
+`UM_CENTER_ALLOW_SQLITE_RUNTIME=1`, i.e. it exercised the **retired SQLite runtime** and
+never touched PostgreSQL. A new job, `real-protocol-traffic-lab-postgres`, runs the real
+chain (sing-box Reality + Hysteria2 -> monitor export -> Go agent -> real `um-center`)
+against a `postgres:17.8` service with **no SQLite fallback**, and verifies the stored
+traffic rows through `psql` (series by `(source_epoch, inbound_tag)`, `source`,
+`counter_scope`, `exactness`).
+
+**Result: PASS** (`real-protocol-traffic-lab-postgres pass 2m33s`, and the legacy job
+also passes).
+
 ## What is NOT covered here
 
-- WAL archiving / PITR: this portable PostgreSQL build ships **no `pg_basebackup`**.
+- **Real Windows GUI client** (Clash Verge Rev / Mihomo): no such client here. The
+  Windows *service* contract is covered by `windows-service-r1-lab`.
 - Off-host backup custody (no remote resource authorised).
 - Partitioning, host install/upgrade/rollback drill, 24-hour soak.
 - E5 real-client qualification.
