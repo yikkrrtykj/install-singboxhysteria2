@@ -73,6 +73,11 @@ type ledgerAppender interface {
 	AppendFact(at int64, kind, subject, detailSHA string) error
 }
 
+// LedgerAppender is the EXPORTED form of the appender contract, so a caller outside
+// this package (the Center, and integration tests that need to observe the seam) can
+// supply one. It is identical to the internal interface by construction.
+type LedgerAppender = ledgerAppender
+
 // SetLedgerAppender wires the independent ledger. The Center sets this at startup.
 // A nil appender means only the in-DB mirror is written — acceptable for tests,
 // never for the production runtime.

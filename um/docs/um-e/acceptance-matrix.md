@@ -129,6 +129,19 @@ at ≈1.65 GiB.
 | Full privacy audit (frontend screenshots, WAL contents, off-host artifacts) | **NOT-RUN** | the operational-output surface above is covered; the frontend/artifact/WAL sweep is not |
 | Independent review of the **implementation** | **IN PROGRESS** | reviewer run started; verdict not yet returned |
 
+## Cross-layer seam test (why NEW-1 happened, and how it is now prevented)
+
+Round 27's production-breaking defect lived in a SEAM: the store and the web layer
+each looked correct, but the ledger vocabulary covered only the store's kinds. Unit
+tests per layer cannot catch that.
+
+`internal/center/seam_ledger_test.go` now runs a real Center server (real listeners,
+real store) with the appender wired exactly as production does, and requires that a
+security mutation performed through the live Center **reaches the independent ledger**,
+and that a ledger failure **refuses** the mutation instead of silently proceeding.
+Paired with `internal/ledger/vocabulary_test.go` (which checks both directions of the
+kind mapping), the class of defect that caused NEW-1 is now covered from both sides.
+
 ## CAPSTONE rehearsal: the whole restore-protection chain, end to end
 
 `TestCapstoneRestoreQuarantineAgainstRealPostgres` (`UM_E_CAPSTONE=1`) runs the exact
