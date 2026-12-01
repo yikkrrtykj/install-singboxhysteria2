@@ -43,11 +43,46 @@ end to end, but:
 3. A **Reality handshake target** is needed for a full Reality path; the lab uses a
    local TLS target for that. Reproducing it portably on Windows is additional work.
 
+   *(The SQLite coupling listed as reason 2 in the previous revision is now resolved —
+   see "Progress made" above.)*
+
 One more honest detail: the lab in CI has been observed to fail intermittently with
 `STAGE FAILED: singbox-reset (timed out after 30.0s waiting for post-restart traffic to
 be banked)`, i.e. a **timing-sensitive** real-traffic assertion. That is a property of
 the lab itself, not of the Center; it does not affect the Center-side protocol
 correctness, which is covered separately.
+
+## Progress made: the lab's SQLite coupling is now removable
+
+The lab's row verification was the concrete blocker for pointing it at a PostgreSQL
+Center. That is now solved with a **read-only PostgreSQL verification module**:
+
+`um/deploy/lab/um_lt_pg_verify.py` provides the same capabilities the SQLite helpers
+provided, against PostgreSQL:
+
+| SQLite helper (old) | PostgreSQL equivalent (new) |
+| --- | --- |
+| `open_sqlite_readonly` | `_psql(psql, dsn, sql)` — libpq env credentials, never argv |
+| `sqlite_table_exists` | `table_exists(psql, dsn, table)` |
+| `sqlite_table_columns` | `table_columns(psql, dsn, table)` (ordinal order) |
+| `sqlite_schema_version` | `schema_version(psql, dsn)` (0 when the table is absent) |
+| ad-hoc row reads | `fetch_rows(psql, dsn, query)` → list of dicts via `json_agg` |
+
+It adds **no Python dependency** (it uses `psql`, which is present wherever a
+PostgreSQL Center runs) and is read-only by construction: there is no generic
+`execute()`.
+
+Verified by `um_lt_pg_verify_test.py` against a **real PostgreSQL server**: **10/10 pass**,
+covering schema version, core-table columns, rev-7 traffic table presence, empty-result
+handling, injection-safe literal quoting, and DSN decomposition (password never reaches
+argv). One assertion was corrected during the work: applying `schema_postgres.sql` by
+hand creates tables but does **not** write `pg_schema_migrations` — the version row is
+recorded by the Center's own migration path — so the test now asserts the reader reports
+that honestly rather than assuming a hand-applied schema is "migrated".
+
+So the SQLite coupling is **no longer the blocker**. What remains for E5 is the runner:
+the lab still orchestrates real Reality/Hysteria2 listeners and a Python monitor runtime
+on Ubuntu/bash.
 
 ## What IS covered for the Center side
 
