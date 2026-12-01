@@ -241,7 +241,10 @@ jobs:
         # they were never wired into any workflow, so the guard could not catch a typo.
         run: |
           set -euo pipefail
-          python3 -m unittest discover -s um/deploy/lab -p 'um_lt_pg_verify_test.py' -v
+          # Run the file directly: `unittest discover` requires an importable package,
+          # and um/deploy/lab is a plain script directory (no __init__.py).
+          cd um/deploy/lab
+          python3 um_lt_pg_verify_test.py
 
       - name: soak gate (E4, shortened for CI)
         env:
