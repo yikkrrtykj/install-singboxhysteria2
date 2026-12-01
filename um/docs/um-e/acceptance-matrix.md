@@ -56,7 +56,7 @@ at ≈1.65 GiB.
 | Maintenance primitives | **VERIFIED-IN-ISOLATION** | `TestPostgresMaintenancePrimitives`: ANALYZE, VACUUM (ANALYZE), dead-tuple/bloat read |
 | Disk-pressure MEASUREMENT | **VERIFIED-IN-ISOLATION** | database size, WAL size and per-table sizes are measured on PostgreSQL. |
 | Disk-pressure DECISION LADDER | **VERIFIED-IN-ISOLATION (used side is the DATABASE only)** | computed from used/total against the frozen 70/80/90/95 rungs; the used side is `pg_database_size`, **not whole-volume usage** (OS + backups + WAL excluded), and `RefuseIngest` is computed but not yet enforced by a serving path with a closed class vocabulary and per-rung alarm, surfaced as `disk_pressure` on `/api/v1/system/status`. Requires `UM_CENTER_VOLUME_TOTAL_BYTES`; unset ⇒ `unknown` (no alarm), deliberately not `normal`. |
-| Real disk-full / WAL-archive-failure injection | **NOT-RUN** | needs an isolated volume; no production disk touched |
+| WAL-archive-failure injection | **VERIFIED-IN-ISOLATION** | `um/deploy/lab/wal_archive_failure_drill.py` breaks `archive_command` on an isolated cluster and requires: the failure is REPORTED (`failed_count` rises and `last_failed_wal` names the segment), the segment is **RETAINED in `pg_wal`** (not silently dropped), and after the command is repaired the archiver **self-recovers** and archives that exact segment. This is the property PITR depends on. (The disk-full half still needs an isolated volume.) |
 | Partition creation / drop guard | **NOT-RUN** | tables are not partitioned yet (see contract `11` §12/§13) |
 
 ## E3 — backup / restore / ledger / quarantine
@@ -125,7 +125,7 @@ at ≈1.65 GiB.
 | Connection-pool identity isolation | **VERIFIED-IN-ISOLATION** | session GUC change does not alter visibility; zero temp relations |
 | Transaction isolation is READ COMMITTED | **VERIFIED-IN-ISOLATION** | `SHOW transaction_isolation` |
 | Operational-output privacy: DSN password | **VERIFIED-IN-ISOLATION** | `cmd/um-center/privacy_audit_test.go` runs the REAL binary with a sentinel password in the DSN; the failing-start output is 270 B of diagnostics with **no credential**. |
-| Operational-output privacy: ledger / admin-auth content | **NOT-RUN** | the review found (P2-11) that those two sub-cases are VACUOUS: the closed-port DSN fails first, so the ledger and admin-auth files are never read. They must be re-tested against a reachable database. |
+| Operational-output privacy: ledger / admin-auth content | **VERIFIED-IN-ISOLATION** | `TestCenterOutputNeverEchoesLedgerSecret` / `TestCenterOutputNeverEchoesAdminToken` run the real binary against a **reachable** database (the P2-11 vacuity is fixed): each embeds a sentinel in a corrupt ledger record / malformed admin-auth file, asserts the **sentinel never appears** in the output, and asserts the failure is **attributable to that loader** (the output must mention `ledger` / `admin`), proving the loader actually ran. |
 | Full privacy audit (frontend screenshots, WAL contents, off-host artifacts) | **NOT-RUN** | the operational-output surface above is covered; the frontend/artifact/WAL sweep is not |
 | Independent review of the **implementation** | **IN PROGRESS** | reviewer run started; verdict not yet returned |
 

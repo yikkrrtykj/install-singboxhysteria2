@@ -171,6 +171,27 @@ traffic rows through `psql` (series by `(source_epoch, inbound_tag)`, `source`,
 **Result: PASS** (`real-protocol-traffic-lab-postgres pass 2m33s`, and the legacy job
 also passes).
 
+### E2/E3 — WAL archive FAILURE is surfaced and retried, never dropped
+
+```
+python um/deploy/lab/wal_archive_failure_drill.py
+```
+
+| Step | Result |
+| --- | --- |
+| `archive_command` deliberately broken | `failed_count` rises, `last_failed_wal` names the segment |
+| is the failed segment kept? | **retained in `pg_wal`** (not dropped) |
+| repair the command | archiver **self-recovers** and archives that exact segment |
+
+**`WAL ARCHIVE-FAILURE VERDICT: PASS`** — the failure is visible, the segment is kept for
+retry, and no manual intervention is needed once the command works again. This is exactly
+what makes the PITR drill trustworthy: a silently dropped segment would make the base
+backup unrecoverable past that point with nothing to say so.
+
+(Prerequisites: an initialised drill cluster at `$TEMP/pgdata-arcfail` with
+`archive_mode = on`, PostgreSQL binaries under `$TEMP/pg17/pgsql/bin`, Windows-style
+`cmd /c copy` archive commands. Ports are fixed at 55442.)
+
 ## What is NOT covered here
 
 - **Real Windows GUI client** (Clash Verge Rev / Mihomo): no such client here. The
