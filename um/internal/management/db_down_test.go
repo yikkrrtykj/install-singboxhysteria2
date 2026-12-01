@@ -73,9 +73,29 @@ func TestSystemStatusAlarmsWhenDatabaseIsUnreachable(t *testing.T) {
 		t.Fatalf("a database outage produced NO database_unavailable alarm; alarms=%v database_block_present=%t",
 			after.Alarms, after.Database != nil)
 	}
-	// And disk pressure cannot claim a healthy class without a measurement.
-	if after.Database == nil && after.DiskPressure.Class == management.DiskPressureNormal {
-		t.Fatal("disk pressure reported 'normal' while the database was unreachable")
+	// The decisive disk-pressure assertion. The earlier version only checked this when
+	// the volume was UNCONFIGURED, which is the one case where the bug could not appear:
+	// with no denominator the ladder already returned "unknown". Configure a realistic
+	// volume first, so a zero used-side would otherwise compute a comfortable percentage
+	// and report `normal` — the exact false all-clear an operator must never see during
+	// an outage.
+	t.Setenv("UM_CENTER_VOLUME_TOTAL_BYTES", "10737418240") // 10 GiB
+	configured, err := svc.SystemStatus(ctx, platform)
+	if err != nil {
+		t.Fatalf("status after configuring a volume: %v", err)
+	}
+	if configured.DiskPressure.Class != management.DiskPressureUnknown {
+		t.Fatalf("with a configured volume and an unreachable database the disk-pressure "+
+			"class is %q (used_percent=%d); an unmeasurable used side MUST be %q, never a "+
+			"confident class",
+			configured.DiskPressure.Class, configured.DiskPressure.UsedPercent,
+			management.DiskPressureUnknown)
+	}
+	for _, alarm := range configured.Alarms {
+		if alarm == "disk_warning" || alarm == "disk_degrade" ||
+			alarm == "disk_stop_summaries" || alarm == "disk_emergency" {
+			t.Fatalf("an unmeasurable disk state raised the %q rung", alarm)
+		}
 	}
 	t.Logf("outage handled honestly: alarms=%v disk_pressure=%s", after.Alarms, after.DiskPressure.Class)
 }

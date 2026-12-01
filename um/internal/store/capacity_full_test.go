@@ -57,7 +57,6 @@ func TestPostgresCapacityFullThirtyDays(t *testing.T) {
 		nodeCount, days, cadence, int64(nodeCount)*rowsPerNode, rowsPerNode)
 
 	const batch = 2000 // bounded transaction per node-chunk
-	written := int64(0)
 	started := time.Now()
 	for n := 0; n < nodeCount; n++ {
 		nodeID := fmt.Sprintf("f0%06d-2222-4222-8222-%012d", n, n)
@@ -89,7 +88,6 @@ func TestPostgresCapacityFullThirtyDays(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("seed node %d: %v", n, err)
 			}
-			written += upto - (seq - (upto - seq))
 			if n%25 == 0 {
 				t.Logf("  progress: %d/%d nodes, %d snapshots, elapsed %s",
 					n+1, nodeCount, int64(n+1)*rowsPerNode, time.Since(started).Round(time.Second))
@@ -137,11 +135,40 @@ func TestPostgresCapacityFullThirtyDays(t *testing.T) {
 	t.Logf("  ingest duration = %s", time.Since(started).Round(time.Second))
 
 	// This is the number the Owner decision needs: the ACTUAL month, measured.
-	if snapshotsGiB <= 5.0 {
-		t.Logf("  VERDICT: snapshots fit the 5 GiB active basis at this cadence (measured)")
-	} else {
-		t.Logf("  VERDICT: snapshots EXCEED the 5 GiB active basis at this cadence (measured)")
+	//
+	// It must be an ASSERTION, not a log line. The whole point of this test is the
+	// question "does the frozen 5 GiB active basis hold at this cadence?"; a version
+	// that only prints the verdict would stay green through a regression to >5 GiB.
+	//
+	// UM_E_CAPACITY_EXPECT lets the caller declare which answer is expected, so the
+	// same harness can VERIFY a PASS cadence (120/300 s) or VERIFY a known FAIL cadence
+	// (60 s) instead of degenerating into a print statement:
+	//     UM_E_CAPACITY_EXPECT=pass  (default) -> must be <= 5 GiB
+	//     UM_E_CAPACITY_EXPECT=fail           -> must be  > 5 GiB
+	const activeBasisGiB = 5.0
+	expect := "pass"
+	if raw := strings.ToUpper(strings.TrimSpace(os.Getenv("UM_E_CAPACITY_EXPECT"))); raw != "" {
+		expect = strings.ToLower(raw)
 	}
+	fits := snapshotsGiB <= activeBasisGiB
+	switch expect {
+	case "pass":
+		if !fits {
+			t.Fatalf("VERDICT: snapshots need %.2f GiB at %d s cadence, which EXCEEDS the "+
+				"frozen %.0f GiB active basis; this cadence does not satisfy the basis",
+				snapshotsGiB, cadence, activeBasisGiB)
+		}
+	case "fail":
+		if fits {
+			t.Fatalf("VERDICT: expected this cadence to EXCEED the %.0f GiB basis, but it "+
+				"measured %.2f GiB; the recorded capacity FAIL no longer reproduces",
+				activeBasisGiB, snapshotsGiB)
+		}
+	default:
+		t.Fatalf("UM_E_CAPACITY_EXPECT must be 'pass' or 'fail', got %q", expect)
+	}
+	t.Logf("  VERDICT (%s, asserted): %.2f GiB vs the frozen %.0f GiB active basis",
+		expect, snapshotsGiB, activeBasisGiB)
 }
 
 // fullThirtyDayPayload builds a realistic rev-5 snapshot body (the frozen shape).

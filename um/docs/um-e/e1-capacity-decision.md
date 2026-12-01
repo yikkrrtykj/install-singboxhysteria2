@@ -49,14 +49,22 @@ x 2 inbounds x 96 buckets/day** (the fixed 900 s bucket) and measures both rev-7
 
 | Relation | Rows (1 day) | Bytes | Per row | 30-day projection |
 | --- | --- | --- | --- | --- |
-| `traffic_observation_buckets` | 7,200 | 4,284,416 | **595.1 B** | 216,000 rows ≈ **0.12 GiB** |
-| `traffic_observation_reports` | 3,600 | 2,400,256 | **666.7 B** | 108,000 rows ≈ **0.07 GiB** |
-| **total traffic** | | | | **≈ 0.19 GiB** |
+| `traffic_observation_buckets` | 28,800 | 18,931,712 | **657.4 B** | 864,000 rows ≈ **0.53 GiB** |
+| `traffic_observation_reports` | 9,600 | 9,248,768 | **963.4 B** | **ring-bounded, does not grow** (64/node) ≈ **0.01 GiB** |
+| **total traffic** | | | | **≈ 0.54 GiB** |
 
-**Conclusion: the traffic side is NOT the capacity risk.** At this shape it is ~0.19 GiB
-against the snapshot table's 3.69–8.27 GiB — roughly **2–5 %** of the snapshot cost. The
-earlier "rev-7 traffic capacity NOT-RUN" gap is now measured, and it does not change the
-decision: cadence remains the lever because `snapshots` dominates.
+**Conclusion: the traffic side is NOT the capacity risk.** At this shape it is ~0.54 GiB
+against the snapshot table's 3.68–8.27 GiB — roughly **15 %** of the snapshot cost. The
+traffic does NOT change the decision: cadence remains the lever because `snapshots`
+dominates.
+
+**Correction:** an earlier revision reported 0.19 GiB. That was wrong for two reasons —
+the fixture wrote one report per FOUR 900 s buckets (a 4x under-sample of its own stated
+"96 buckets/day" shape), and it projected `traffic_observation_reports` as growing for 30
+days although the store keeps a **64-report/node raw ring** with CASCADE-deleted child
+observations. Only the BUCKET table grows with time. The re-measured fixture now writes
+every bucket, drives the ring past its bound so the pruning is asserted, and projects each
+table by its real growth law.
 
 (Measured sample is 1 day with an explicit projection; not a full-month PASS.)
 

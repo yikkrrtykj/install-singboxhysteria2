@@ -196,10 +196,28 @@ jobs:
         env:
           UM_E_RETENTION: '1'
         run: go test -count=1 -v -run 'TestPostgresRetention|TestPostgresMaintenance|TestPostgresDiskPressure' ./internal/store
-      - name: capacity measurement and breakdown (E1)
+      - name: capacity measurement, breakdown and rev-7 traffic (E1)
         env:
           UM_E_CAPACITY: '1'
-        run: go test -count=1 -v -run 'TestPostgresCapacity' ./internal/store
+        # The traffic measurement is named TestPostgresTrafficCapacityMeasurement, which
+        # the previous `-run 'TestPostgresCapacity'` regex did NOT match — so the
+        # "measured" traffic figure had never actually run in CI. Anchor the alternation
+        # explicitly.
+        run: go test -count=1 -v -run 'TestPostgresCapacity|TestPostgresTrafficCapacity' ./internal/store
+      - name: database-outage honesty (E6)
+        env:
+          # Use the service superuser for provisioning + the DSN: creating a throwaway
+          # database needs CREATEDB, which the non-superuser runtime role deliberately
+          # does not have.
+          UM_E_DB_DOWN_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/um_ci_dbdown?sslmode=disable
+          PGADMIN_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/postgres?sslmode=disable
+        # Prove the System page alarms honestly when the database is unreachable, and
+        # that disk pressure never reports a false "normal" during the outage.
+        run: |
+          set -euo pipefail
+          psql "$PGADMIN_DSN" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS um_ci_dbdown' || true
+          psql "$PGADMIN_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE um_ci_dbdown'
+          go test -count=1 -v -run 'TestSystemStatusAlarmsWhenDatabaseIsUnreachable' ./internal/management
       - name: soak gate (E4, shortened for CI)
         env:
           UM_E_SOAK: '1'

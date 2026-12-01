@@ -77,8 +77,17 @@ func newSeamCenter(t *testing.T, appender store.LedgerAppender) (*center.Server,
 	return srv, st
 }
 
-// TestSeamAdminMutationReachesIndependentLedger proves an admin mutation performed
-// through the real management path records its fact in the external ledger.
+// TestSeamAdminMutationReachesIndependentLedger proves that with a LIVE Center server
+// running and the appender wired the way production wires it, a store-level security
+// mutation reaches the independent ledger — and that a ledger failure refuses the
+// mutation instead of silently proceeding.
+//
+// SCOPE, stated precisely: this exercises the store → appender seam under a running
+// server. It does NOT drive the HTTP request path into the store; doing that needs an
+// authenticated management call, and the NEW-1 class of defect (a web-layer fact kind
+// missing from the ledger vocabulary) is covered by the bidirectional
+// `internal/ledger/vocabulary_test.go`, which fails if either side gains an unmapped
+// kind. Claiming "through the live Center" for this test would overstate it.
 func TestSeamAdminMutationReachesIndependentLedger(t *testing.T) {
 	appender := &seamLedger{}
 	srv, st := newSeamCenter(t, appender)

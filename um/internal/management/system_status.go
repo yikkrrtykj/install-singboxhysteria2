@@ -151,13 +151,23 @@ func (s *Service) SystemStatus(ctx context.Context, p Principal) (SystemStatus, 
 	// Disk pressure: the ladder needs a used/total pair. The used side comes from the
 	// measured database size; the total is OPERATOR CONFIGURATION because PostgreSQL
 	// cannot report filesystem free space.
-	var usedBytes int64
-	if status.Database != nil {
-		usedBytes = status.Database.DatabaseSizeBytes
-	}
-	status.DiskPressure = EvaluateDiskPressure(usedBytes, volumeTotalFromEnv(), SystemThresholds)
-	if status.DiskPressure.Alarm != "" {
-		status.Alarms = append(status.Alarms, status.DiskPressure.Alarm)
+	//
+	// CRITICAL: when the database probe fails there IS no measurement. Passing a zero
+	// used-side into the ladder would compute a comfortable percentage and report
+	// `normal` — a false all-clear during exactly the incident where the operator needs
+	// the truth. An unmeasurable used side must surface as `unknown`, never `normal`.
+	if status.Database == nil {
+		status.DiskPressure = UnmeasurableDiskPressure()
+		// An unmeasurable disk state cannot justify a confident class either.
+		if status.DiskPressure.Alarm != "" {
+			status.Alarms = append(status.Alarms, status.DiskPressure.Alarm)
+		}
+	} else {
+		status.DiskPressure = EvaluateDiskPressure(
+			status.Database.DatabaseSizeBytes, volumeTotalFromEnv(), SystemThresholds)
+		if status.DiskPressure.Alarm != "" {
+			status.Alarms = append(status.Alarms, status.DiskPressure.Alarm)
+		}
 	}
 
 	// Retention state.

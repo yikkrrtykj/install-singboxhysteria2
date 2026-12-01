@@ -2,18 +2,21 @@
 
 package store
 
-// E1 — rev-7 TRAFFIC capacity, MEASURED.
+// E1 — rev-7 TRAFFIC capacity, MEASURED with the ring semantics respected.
 //
-// The capacity model so far covered `snapshots` only. The rev-7 contract adds two
-// tables whose cost was never measured:
+// The earlier version of this measurement was WRONG in two ways, and both made the
+// traffic cost look smaller than it is:
 //
-//	traffic_observation_reports  one row per report that carried an export
-//	traffic_observation_buckets  one row per (inbound, 900 s bucket)
+//  1. It wrote an observation only every 4th 900 s bucket, while labelling the shape
+//     "96 buckets/day". That under-sampled the bucket table by 4x.
+//  2. It projected `traffic_observation_reports` (and its cascading child rows) as if
+//     they grew for 30 days. They do NOT: the store keeps a bounded recent raw ring of
+//     **64 reports per node** and CASCADE-deletes the child observations with them
+//     (see `prune traffic raw ring` in b2_traffic.go). Only the BUCKET table grows with
+//     time, capped per (node, inbound, bucket) by `trafficMaxEpochsPerBucket`.
 //
-// The bucket table is the one that grows with node count x inbound count x time, so
-// it is the capacity risk. This measures its real per-row cost on PostgreSQL and
-// projects the 30-day shape, so the traffic side of the budget is evidence rather
-// than a guess.
+// This version writes every bucket, drives the ring past its bound so the pruning is
+// actually exercised, and projects each table according to its real growth law.
 //
 //	UM_E_CAPACITY=1
 
@@ -26,6 +29,9 @@ import (
 	"testing"
 	"time"
 )
+
+// trafficRingReports is the per-node raw report ring bound enforced by the store.
+const trafficRingReports = 64
 
 func TestPostgresTrafficCapacityMeasurement(t *testing.T) {
 	if os.Getenv("UM_E_CAPACITY") != "1" {
@@ -42,16 +48,15 @@ func TestPostgresTrafficCapacityMeasurement(t *testing.T) {
 		t.Fatalf("create event: %v", err)
 	}
 
-	// Shape: 150 nodes, 2 inbounds each, one day of 900 s buckets.
-	// That is 150 * 2 * 96 = 28,800 bucket rows/day; 30 days = 864,000 rows.
+	// Shape: 150 nodes x 2 inbounds, ONE report per 900 s bucket for a full day = 96
+	// reports per node. That is > 64, so the ring pruning runs.
 	const nodes = 150
 	const inbounds = 2
 	const bucketsPerDay = 86400 / 900 // 96
 	const days = 1
+	const reportsPerNode = bucketsPerDay * days
 
 	seedStart := now - 86400
-	bucketRows := 0
-	reportRows := 0
 	for n := 0; n < nodes; n++ {
 		nodeID := fmt.Sprintf("7a%06d-2222-4222-8222-%012d", n, n)
 		if err := st.CreateNode(ctx, Node{NodeID: nodeID, EventID: eventID,
@@ -59,45 +64,42 @@ func TestPostgresTrafficCapacityMeasurement(t *testing.T) {
 			t.Fatalf("create node %d: %v", n, err)
 		}
 		if err := st.WithTx(ctx, func(tx *Tx) error {
-			for b := 0; b < bucketsPerDay*days; b++ {
+			for b := 0; b < reportsPerNode; b++ {
 				at := seedStart + int64(b)*900
 				reportID := fmt.Sprintf("7a%06d-3333-4333-8333-%012d", n, b)
-				var observation *TrafficObservationRecord
-				if b%4 == 0 { // every 15 min the report carries an export
-					upBytes, downBytes := int64(12345678), int64(987654321)
-					upRate, downRate := 1024.0, 4096.0
-					observation = &TrafficObservationRecord{
-						Source:       "monitor_readonly_export",
-						SourceEpoch:  strings.Repeat("a", 32),
-						Sequence:     int64(b),
-						ObservedAt:   at,
-						CollectedAt:  at,
-						ReceivedAt:   at + 1,
-						Availability: "ok",
-						Freshness:    "fresh",
-						// The store validates the closed observation vocabulary before the
-						// constrained insert; these are the tokens the contract requires.
-						CounterScope: "observation_epoch",
-						Exactness:    "lower_bound",
-						Inbounds:     make([]TrafficInboundRecord, 0, inbounds),
-					}
-					for i := 0; i < inbounds; i++ {
-						observation.Inbounds = append(observation.Inbounds, TrafficInboundRecord{
-							InboundTag:                      fmt.Sprintf("in-%d", i),
-							Kind:                            []string{"reality", "hysteria2"}[i%2],
-							ObservedAt:                      at,
-							Availability:                    "ok",
-							Quality:                         "lower_bound",
-							UplinkObservedLowerBoundBytes:   &upBytes,
-							DownlinkObservedLowerBoundBytes: &downBytes,
-							UplinkObservedRateBps:           &upRate,
-							DownlinkObservedRateBps:         &downRate,
-							ActiveConnections:               7,
-						})
-					}
+				upBytes, downBytes := int64(12345678), int64(987654321)
+				upRate, downRate := 1024.0, 4096.0
+				observation := &TrafficObservationRecord{
+					Source:       "monitor_readonly_export",
+					SourceEpoch:  strings.Repeat("a", 32),
+					Sequence:     int64(b),
+					ObservedAt:   at,
+					CollectedAt:  at,
+					ReceivedAt:   at + 1,
+					Availability: "ok",
+					Freshness:    "fresh",
+					// The store validates the closed observation vocabulary before the
+					// constrained insert; these are the tokens the contract requires.
+					CounterScope: "observation_epoch",
+					Exactness:    "lower_bound",
+					Inbounds:     make([]TrafficInboundRecord, 0, inbounds),
+				}
+				for i := 0; i < inbounds; i++ {
+					observation.Inbounds = append(observation.Inbounds, TrafficInboundRecord{
+						InboundTag:                      fmt.Sprintf("in-%d", i),
+						Kind:                            []string{"reality", "hysteria2"}[i%2],
+						ObservedAt:                      at,
+						Availability:                    "ok",
+						Quality:                         "lower_bound",
+						UplinkObservedLowerBoundBytes:   &upBytes,
+						DownlinkObservedLowerBoundBytes: &downBytes,
+						UplinkObservedRateBps:           &upRate,
+						DownlinkObservedRateBps:         &downRate,
+						ActiveConnections:               7,
+					})
 				}
 				payload, _ := json.Marshal(map[string]any{"v": 1, "type": "snapshot",
-					"collected_at": at, "traffic_observation": observation != nil})
+					"collected_at": at, "traffic_observation": true})
 				if _, err := tx.StoreSnapshotTx(ctx, SnapshotRecord{NodeID: nodeID, EventID: eventID,
 					NodeClass: NodeClassLinuxVPS, ReportID: reportID,
 					CollectedAt: at, ReceivedAt: at + 1, BodySHA256: fmt.Sprintf("%064d", n*1000+b),
@@ -111,22 +113,15 @@ func TestPostgresTrafficCapacityMeasurement(t *testing.T) {
 		}
 	}
 
-	// Count what actually landed.
-	var reports, buckets int64
-	if err := st.DBForTest().QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM traffic_observation_reports`).Scan(&reports); err != nil {
-		t.Fatalf("count reports: %v", err)
+	count := func(relation string) int64 {
+		t.Helper()
+		var n int64
+		if err := st.DBForTest().QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM `+relation).Scan(&n); err != nil {
+			t.Fatalf("count %s: %v", relation, err)
+		}
+		return n
 	}
-	if err := st.DBForTest().QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM traffic_observation_buckets`).Scan(&buckets); err != nil {
-		t.Fatalf("count buckets: %v", err)
-	}
-	reportRows = int(reports)
-	bucketRows = int(buckets)
-	if bucketRows == 0 {
-		t.Fatal("fixture error: no traffic bucket rows were written")
-	}
-
 	size := func(relation string) int64 {
 		t.Helper()
 		var bytes int64
@@ -138,33 +133,64 @@ func TestPostgresTrafficCapacityMeasurement(t *testing.T) {
 		}
 		return bytes
 	}
+
+	reports := count("traffic_observation_reports")
+	buckets := count("traffic_observation_buckets")
+	observations := count("traffic_observations")
+
+	// ---- ASSERT the ring, instead of pretending the table grows forever -----------
+	// Each node wrote 96 reports but the store keeps only the newest 64.
+	if want := int64(nodes * trafficRingReports); reports != want {
+		t.Fatalf("traffic_observation_reports = %d, want the ring bound %d "+
+			"(nodes %d x %d); the ring pruning did not behave as modelled",
+			reports, want, nodes, trafficRingReports)
+	}
+	// Buckets DO grow with time: one per (node, inbound, 900 s bucket).
+	if want := int64(nodes * inbounds * bucketsPerDay * days); buckets != want {
+		t.Fatalf("traffic_observation_buckets = %d, want %d (nodes x inbounds x buckets/day)",
+			buckets, want)
+	}
+	// Observations cascade with their reports, so they are ring-bounded too.
+	if observations > int64(nodes*trafficRingReports*inbounds) {
+		t.Fatalf("traffic_observations = %d exceeds the ring bound %d",
+			observations, nodes*trafficRingReports*inbounds)
+	}
+
 	bucketBytes := size("traffic_observation_buckets")
 	reportBytes := size("traffic_observation_reports")
+	bucketPerRow := float64(bucketBytes) / float64(buckets)
+	reportPerRow := float64(reportBytes) / float64(reports)
 
-	bucketPerRow := float64(bucketBytes) / float64(bucketRows)
-	reportPerRow := 0.0
-	if reportRows > 0 {
-		reportPerRow = float64(reportBytes) / float64(reportRows)
-	}
-
-	// 30-day projection at the same shape.
-	monthBuckets := float64(bucketRows) * 30
-	monthReports := float64(reportRows) * 30
+	// ---- Project each table by its REAL growth law -------------------------------
+	// buckets grow linearly with time; reports/observations are ring-bounded constants.
+	monthBuckets := float64(nodes*inbounds*bucketsPerDay) * 30
 	bucketGiB := monthBuckets * bucketPerRow / (1 << 30)
-	reportGiB := monthReports * reportPerRow / (1 << 30)
+	// The ring is already at steady state after one day, so the month holds the SAME
+	// number of report/observation rows — not 30x.
+	reportGiB := float64(reports) * reportPerRow / (1 << 30)
 
-	t.Logf("traffic shape: %d nodes x %d inbounds x %d buckets/day", nodes, inbounds, bucketsPerDay)
-	t.Logf("  traffic_observation_buckets: rows=%d bytes=%d per_row=%.1f B",
-		bucketRows, bucketBytes, bucketPerRow)
-	t.Logf("  traffic_observation_reports: rows=%d bytes=%d per_row=%.1f B",
-		reportRows, reportBytes, reportPerRow)
-	t.Logf("  30-day projection: buckets=%.0f rows ≈ %.2f GiB; reports=%.0f rows ≈ %.2f GiB; total ≈ %.2f GiB",
-		monthBuckets, bucketGiB, monthReports, reportGiB, bucketGiB+reportGiB)
-	t.Logf("  NOTE: MEASURED SAMPLE (1 day) with an explicit 30-day projection, not a full-month PASS.")
+	t.Logf("traffic shape: %d nodes x %d inbounds x %d buckets/day (1 day seeded)", nodes, inbounds, bucketsPerDay)
+	t.Logf("  traffic_observation_buckets: rows=%d bytes=%d per_row=%.1f B  [GROWS with time]",
+		buckets, bucketBytes, bucketPerRow)
+	t.Logf("  traffic_observation_reports: rows=%d bytes=%d per_row=%.1f B  [RING, %d/node]",
+		reports, reportBytes, reportPerRow, trafficRingReports)
+	t.Logf("  traffic_observations:        rows=%d  [cascade-bounded by the report ring]", observations)
+	t.Logf("  30-day projection: buckets=%.0f rows ≈ %.2f GiB; ring tables ≈ %.2f GiB; traffic total ≈ %.2f GiB",
+		monthBuckets, bucketGiB, reportGiB, bucketGiB+reportGiB)
 
-	// Sanity: the bucket table must be the dominant traffic cost, as the model claims.
+	// The bucket table must be the dominant traffic cost; if it is not, the model is wrong.
 	if bucketGiB < reportGiB {
-		t.Logf("  UNEXPECTED: reports cost more than buckets (%.2f vs %.2f GiB); revisit the model",
-			reportGiB, bucketGiB)
+		t.Fatalf("traffic model is wrong: the ring-bounded report table (%.2f GiB) costs more "+
+			"than the time-growing bucket table (%.2f GiB)", reportGiB, bucketGiB)
 	}
+	// Sanity on the published claim: traffic must stay a minor share of the snapshot cost.
+	const snapshotCostAt120sGiB = 3.68 // measured by TestPostgresCapacityFullThirtyDays
+	if total := bucketGiB + reportGiB; total > 0.25*snapshotCostAt120sGiB {
+		t.Fatalf("traffic cost %.2f GiB is more than a quarter of the measured snapshot cost "+
+			"(%.2f GiB); the 'traffic is not the bottleneck' claim no longer holds",
+			total, snapshotCostAt120sGiB)
+	}
+	t.Logf("  VERDICT: traffic is NOT the capacity bottleneck (buckets dominate, and the "+
+		"whole traffic side is < %.0f%% of the 120 s snapshot cost)",
+		100*0.25)
 }

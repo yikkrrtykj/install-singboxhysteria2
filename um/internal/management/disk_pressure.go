@@ -78,6 +78,14 @@ func volumeTotalFromEnv() int64 {
 	return parsed
 }
 
+// UnmeasurableDiskPressure is the honest answer when the used side CANNOT be measured
+// (for example the database probe failed). It deliberately reports no alarm and no
+// rung: "we do not know" is not the same as "normal", and it must never read as a
+// comfortable percentage.
+func UnmeasurableDiskPressure() DiskPressure {
+	return DiskPressure{Class: DiskPressureUnknown}
+}
+
 // EvaluateDiskPressure maps a used/total pair onto the frozen 70/80/90/95 ladder.
 //
 // The rungs are the contract's; this function only decides which one is active. An

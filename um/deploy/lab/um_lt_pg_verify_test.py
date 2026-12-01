@@ -50,9 +50,39 @@ class DSNDecompositionTests(unittest.TestCase):
         self.assertEqual(env["PGPASSWORD"], "secret")
         self.assertEqual(env["PGDATABASE"], "db")
         self.assertEqual(env["PGSSLMODE"], "disable")
-        # The password lives in the env dict, which is what subprocess receives; the
-        # command line built by _psql contains no DSN.
-        self.assertNotIn("secret", str(env.get("PGHOST")))
+
+    def test_psql_spawned_argv_contains_no_credential(self):
+        """Capture the REAL argv subprocess receives and assert the secret is absent.
+
+        The earlier version of this file asserted a substring on PGHOST, which could not
+        fail. Credentials must travel only in the child ENVIRONMENT; a password on argv
+        is readable by any local user via /proc/<pid>/cmdline.
+        """
+        captured = {}
+
+        class _Done:
+            returncode = 0
+            stdout = "t\n"
+            stderr = ""
+
+        def fake_run(args, **kwargs):
+            captured["args"] = list(args)
+            captured["env"] = kwargs.get("env") or {}
+            return _Done()
+
+        original = pgv.subprocess.run
+        pgv.subprocess.run = fake_run
+        try:
+            pgv._psql("psql", "postgres://user:s3cr3t-pw@host:6000/db?sslmode=disable",
+                      "SELECT 1")
+        finally:
+            pgv.subprocess.run = original
+
+        argv = " ".join(captured["args"])
+        self.assertNotIn("s3cr3t-pw", argv, "the password leaked onto the command line")
+        self.assertNotIn("postgres://", argv, "the DSN leaked onto the command line")
+        self.assertEqual(captured["env"].get("PGPASSWORD"), "s3cr3t-pw",
+                         "the password must be present in the child environment")
 
     def test_default_sslmode_is_prefer(self):
         env = pgv._dsn_env("postgres://u:p@h/db")
@@ -82,7 +112,19 @@ class LiveCatalogTests(unittest.TestCase):
         """
         version = pgv.schema_version(self.psql, self.dsn)
         self.assertIsInstance(version, int)
-        self.assertGreaterEqual(version, 0)
+        # Assert the READER AGREES WITH THE TABLE, not that any particular number appears.
+        # `schema_postgres.sql` creates `pg_schema_migrations` but writes no row (the
+        # Centre's own migration path records the version), so "table exists" does not
+        # imply "version present". Comparing against the catalog can fail for the right
+        # reason; asserting an integer range cannot fail at all.
+        if pgv.table_exists(self.psql, self.dsn, "pg_schema_migrations"):
+            raw = pgv._psql(self.psql, self.dsn,
+                            "SELECT COALESCE(MAX(version), 0) FROM pg_schema_migrations")
+            self.assertEqual(version, int(raw.strip() or "0"),
+                             "schema_version() disagrees with pg_schema_migrations")
+        else:
+            self.assertEqual(version, 0,
+                             "no migrations table, but a version was reported")
         # The reader must not invent a version when the table is empty.
         if not pgv.table_exists(self.psql, self.dsn, "pg_schema_migrations"):
             self.assertEqual(version, 0)
@@ -123,16 +165,34 @@ class LiveCatalogTests(unittest.TestCase):
         zero series and tripped the lab's "normalized a series" assertion — the reason
         the PostgreSQL lab job first failed.
         """
+        import um_lt_lab_lib as lab
+
         rows = pgv.traffic_observations(self.psql, self.dsn, limit=5)
+        # The PostgreSQL module deliberately has no aggregation of its own; the lab's
+        # single implementation must be able to consume these rows unchanged.
+        self.assertFalse(hasattr(pgv, "traffic_series"),
+                         "pgv must not reimplement traffic_series (the lab has the one true copy)")
+        if not rows:
+            self.skipTest("no traffic_observation rows in this database to shape-check")
         required = {"id", "inbound_tag", "kind", "source_epoch",
-                    "report_sequence", "report_availability", "report_freshness"}
+                    "report_sequence", "report_availability", "report_freshness",
+                    "uplink_observed_lower_bound_bytes",
+                    "downlink_observed_lower_bound_bytes",
+                    "quality", "availability"}
         for row in rows:
             self.assertTrue(required <= set(row),
                             "observation row missing %s" % (required - set(row)))
-        # traffic_series must therefore be able to build a keyed series.
-        series = pgv.traffic_series(rows)
+        # The authoritative aggregator must produce a (source_epoch, tag) series, and it
+        # must use per-epoch MAX (never a sum) as its docstring requires.
+        series = lab.traffic_series(rows)
+        self.assertTrue(series, "the lab aggregator built no series from non-empty rows")
         for key in series:
+            self.assertIsInstance(key, tuple)
             self.assertEqual(len(key), 2, "series key must be (source_epoch, tag)")
+        for slot in series.values():
+            self.assertIn("max_uplink_lower_bound", slot)
+            self.assertNotIn("uplink", slot,
+                             "a summed total means a fabricated lifetime figure")
 
     def test_literal_quoting_is_injection_safe(self):
         # A quote in the value must not break out of the literal.

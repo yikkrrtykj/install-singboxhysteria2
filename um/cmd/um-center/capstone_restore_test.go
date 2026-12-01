@@ -134,14 +134,33 @@ func TestCapstoneRestoreQuarantineAgainstRealPostgres(t *testing.T) {
 		"UM_CENTER_REQUIRE_QUARANTINE":    "1",
 	})
 
-	// ---- step 4: the gate must refuse ------------------------------------
+	// ---- step 4: the gate must refuse, FOR THE RIGHT REASON ---------------
+	//
+	// A bare "it refused" assertion is not enough. The Center refuses for several
+	// distinct reasons (missing checkpoint, unverifiable checkpoint, quarantine not
+	// released, ...), so a test that only matches the refusal sentence would still PASS
+	// if checkpoint signing, key loading or ledger reconciliation were completely
+	// broken. The decisive claim is the REASON CODE: the database is rewound while the
+	// external ledger still proves a revocation, and only that combination produces
+	// pending_security_replay.
 	if served {
 		t.Fatalf("the Center SERVED after a database restore that lost a revocation:\n%s", out)
 	}
 	if !strings.Contains(out, "restore quarantine is not released") {
 		t.Fatalf("the refusal did not come from the quarantine gate:\n%s", out)
 	}
-	t.Logf("step 3/4: gate refused as required -> %s", lastOutputLine(out))
+	if !strings.Contains(out, "reasons=pending_security_replay") {
+		t.Fatalf("the Center refused, but NOT for pending_security_replay — so this run "+
+			"does not prove the restored-database-vs-ledger mismatch was detected. "+
+			"A broken checkpoint or an unresolvable ledger would also refuse. Output:\n%s", out)
+	}
+	// The checkpoint must have VERIFIED; otherwise the reason above could be an artefact
+	// of an unverifiable checkpoint rather than a genuine replay gap.
+	if !strings.Contains(out, "reconcile the restored database with the independent security ledger") {
+		t.Fatalf("the refusal did not carry the reconciliation guidance that accompanies "+
+			"a detected replay gap:\n%s", out)
+	}
+	t.Logf("step 3/4: gate refused with reasons=pending_security_replay -> %s", lastOutputLine(out))
 }
 
 // placeholder renders the engine positional placeholder (PostgreSQL here).
