@@ -57,6 +57,9 @@ type SystemStatus struct {
 	Quarantine QuarantineStatusView `json:"quarantine"`
 	// IngestEnabled is the single field the serving path trusts.
 	IngestEnabled bool `json:"ingest_enabled"`
+	// DiskPressure is the COMPUTED ladder decision (P2-10). It is emitted only when
+	// the volume size is configured; otherwise Class is "unknown".
+	DiskPressure DiskPressure `json:"disk_pressure"`
 	// Alarms is a closed vocabulary of active alarm codes.
 	Alarms []string `json:"alarms"`
 	// Thresholds documents the contract thresholds the alarms compare against.
@@ -143,6 +146,18 @@ func (s *Service) SystemStatus(ctx context.Context, p Principal) (SystemStatus, 
 		if status.Database.PoolMax > 0 && status.Database.PoolInUse >= status.Database.PoolMax {
 			status.Alarms = append(status.Alarms, "pool_exhausted")
 		}
+	}
+
+	// Disk pressure: the ladder needs a used/total pair. The used side comes from the
+	// measured database size; the total is OPERATOR CONFIGURATION because PostgreSQL
+	// cannot report filesystem free space.
+	var usedBytes int64
+	if status.Database != nil {
+		usedBytes = status.Database.DatabaseSizeBytes
+	}
+	status.DiskPressure = EvaluateDiskPressure(usedBytes, volumeTotalFromEnv(), SystemThresholds)
+	if status.DiskPressure.Alarm != "" {
+		status.Alarms = append(status.Alarms, status.DiskPressure.Alarm)
 	}
 
 	// Retention state.

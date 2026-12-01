@@ -20,6 +20,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/fileguard"
 )
 
 // sentinel is a distinctive value that can only come from our configuration.
@@ -79,15 +81,21 @@ func TestCenterOutputNeverEchoesLedgerSecret(t *testing.T) {
 	dir := t.TempDir()
 	// A ledger file whose content is a sentinel "secret": a corrupt chain must be
 	// reported WITHOUT quoting the record contents.
-	ledgerPath := filepath.Join(dir, "private", "security-ledger.jsonl")
-	if err := os.MkdirAll(filepath.Dir(ledgerPath), 0o700); err != nil {
-		t.Fatal(err)
+	privateDir := filepath.Join(dir, "private")
+	if err := fileguard.EnsurePrivateDir(privateDir); err != nil {
+		t.Fatalf("prepare private dir: %v", err)
 	}
+	ledgerPath := filepath.Join(privateDir, "security-ledger.jsonl")
 	if err := os.WriteFile(ledgerPath, []byte(`{"seq":1,"at":1,"actor":"x","action":"node_revoked","target":"`+sentinel+`","result":"ok","detail_sha":"`+strings.Repeat("a", 64)+`","prev_hash":"`+strings.Repeat("0", 64)+`","record_hash":"`+strings.Repeat("b", 64)+`"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// A REACHABLE database is required so the ledger is actually loaded and its
+	// corrupt record is what fails. With an unreachable DSN the store fails first and
+	// this case would be vacuous (the review's P2-11).
+	dbPath := filepath.Join(dir, "private", "center.db")
 	out := runCenter(t, bin, []string{
-		"UM_CENTER_DB=postgres://um_audit:" + sentinel + "@127.0.0.1:1/um_audit?sslmode=disable",
+		"UM_CENTER_ALLOW_SQLITE_RUNTIME=1",
+		"UM_CENTER_DB=" + dbPath,
 		"UM_CENTER_CONTRACTS=" + contracts,
 		"UM_CENTER_LEDGER=" + ledgerPath,
 		"UM_CENTER_INGEST_ADDR=127.0.0.1:0",
@@ -95,6 +103,10 @@ func TestCenterOutputNeverEchoesLedgerSecret(t *testing.T) {
 	})
 	if strings.Contains(out, sentinel) {
 		t.Fatalf("Center output quoted ledger record content:\n%s", out)
+	}
+	// The failure must be about the LEDGER, proving the loader actually ran.
+	if !strings.Contains(strings.ToLower(out), "ledger") {
+		t.Fatalf("the run did not reach the ledger loader:\n%s", out)
 	}
 }
 
@@ -110,14 +122,28 @@ func TestCenterOutputNeverEchoesAdminToken(t *testing.T) {
 	if err := os.WriteFile(authPath, []byte(`{"principals":[{"id":"`+sentinel+`"`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	privateDir := filepath.Join(dir, "private")
+	if err := fileguard.EnsurePrivateDir(privateDir); err != nil {
+		t.Fatalf("prepare private dir: %v", err)
+	}
+	ledgerPath := filepath.Join(privateDir, "security-ledger.jsonl")
+	if err := os.WriteFile(ledgerPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Reachable database so the admin-auth loader is the thing that runs and fails.
 	out := runCenter(t, bin, []string{
-		"UM_CENTER_DB=postgres://um_audit:" + sentinel + "@127.0.0.1:1/um_audit?sslmode=disable",
+		"UM_CENTER_ALLOW_SQLITE_RUNTIME=1",
+		"UM_CENTER_DB=" + filepath.Join(dir, "private", "center.db"),
 		"UM_CENTER_CONTRACTS=" + contracts,
-		"UM_CENTER_LEDGER=" + filepath.Join(dir, "private", "security-ledger.jsonl"),
+		"UM_CENTER_LEDGER=" + ledgerPath,
 		"UM_CENTER_INGEST_ADDR=127.0.0.1:0",
 		"UM_CENTER_ADMIN_ADDR=127.0.0.1:0",
 	}, "-admin-auth-file", authPath)
 	if strings.Contains(out, sentinel) {
 		t.Fatalf("Center output echoed admin-auth content:\n%s", out)
+	}
+	// And the failure must be attributable to the auth file.
+	if !strings.Contains(strings.ToLower(out), "auth") {
+		t.Fatalf("the run did not reach the admin-auth loader:\n%s", out)
 	}
 }

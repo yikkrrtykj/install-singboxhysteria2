@@ -55,7 +55,7 @@ at ≈1.65 GiB.
 | Bounded, resumable, idempotent batches | **VERIFIED-IN-ISOLATION** | `TestPostgresRetentionCrashResumable`: injected failure → `degraded` → resume → complete |
 | Maintenance primitives | **VERIFIED-IN-ISOLATION** | `TestPostgresMaintenancePrimitives`: ANALYZE, VACUUM (ANALYZE), dead-tuple/bloat read |
 | Disk-pressure MEASUREMENT | **VERIFIED-IN-ISOLATION** | database size, WAL size and per-table sizes are measured on PostgreSQL. |
-| Disk-pressure DECISION LADDER | **NOT IMPLEMENTED** | an independent review found (P2-10) that nothing consumes `DBSizeBytes`/`WALSizeBytes`: no used/total percentage is computed and no alarm can fire. The 70/80/90/95 constants are only echoed on the System page. |
+| Disk-pressure DECISION LADDER | **VERIFIED-IN-ISOLATION** | computed from used/total against the frozen 70/80/90/95 rungs with a closed class vocabulary and per-rung alarm, surfaced as `disk_pressure` on `/api/v1/system/status`. Requires `UM_CENTER_VOLUME_TOTAL_BYTES`; unset ⇒ `unknown` (no alarm), deliberately not `normal`. |
 | Real disk-full / WAL-archive-failure injection | **NOT-RUN** | needs an isolated volume; no production disk touched |
 | Partition creation / drop guard | **NOT-RUN** | tables are not partitioned yet (see contract `11` §12/§13) |
 
@@ -167,7 +167,9 @@ because they change what may be claimed:
 | P2-7 release could skip the tail beyond MaxFacts | **FIXED (round 21)** — a release now requires `DBSecuredThrough == LedgerSeq`, so an unexamined tail keeps quarantine |
 | P2-13 the "multiset" digest XORed row hashes, which self-cancels for duplicate rows | **FIXED (round 21)** — byte-wise ADD with carry modulo 2^256: still order-independent, no longer self-cancelling |
 | P2-9 `--verify-receipt` compared only row counts, so an altered VALUE passed | **FIXED (round 21)** — it now recomputes the destination digest and compares it with the receipt; a regression test ALTERs a column in place (row count unchanged) and requires verification to fail with a digest error |
-| P2-10, P2-11, P3-14..P3-20 | **OPEN** — recorded, not fixed |
+| P2-10 no disk-pressure DECISION existed (only echoed constants) | **FIXED (round 22)** — `EvaluateDiskPressure` implements the frozen 70/80/90/95 ladder with a closed class vocabulary and an alarm code per rung; `SystemStatus` now emits a computed `disk_pressure` block. Boundaries are pinned by tests (699/700, 799/800, 899/900, 949/950, over-report). The denominator is operator configuration (`UM_CENTER_VOLUME_TOTAL_BYTES`) because PostgreSQL cannot report filesystem free space; **with no configured volume the class is `unknown` and raises no alarm**, never a false all-clear. |
+| P2-11 two of three privacy sub-cases were vacuous | **FIXED (round 22)** — the ledger and admin-auth cases now run against a REACHABLE database so those loaders actually execute, and each asserts the failure is attributable to the ledger / auth loader rather than to the store. |
+| P3-14..P3-20 | **OPEN** — recorded, not fixed |
 
 **The implementation is therefore NOT complete, and no qualification is claimed.**
 The E0 migration itself, the retention lifecycle, the load/soak/crash gates and the

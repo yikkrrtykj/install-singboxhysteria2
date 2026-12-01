@@ -1,0 +1,114 @@
+//go:build linux || windows || darwin
+
+package management
+
+// E2 (P2-10) — the disk-pressure DECISION ladder.
+//
+// An independent review found that the System page only echoed the 70/80/90/95
+// constants: nothing computed a used percentage and no alarm could ever fire, so a
+// "disk-pressure decision surface" did not exist.
+//
+// The denominator is operator-supplied configuration, not a probe, because
+// PostgreSQL cannot report filesystem free space: `pg_database_size` gives the
+// database's bytes, and the contract's ladder is about the VOLUME. The Center
+// therefore needs `UM_CENTER_VOLUME_TOTAL_BYTES` (the size of the filesystem the
+// data directory lives on). With no configured volume the ladder reports
+// "unknown" — it never guesses a denominator, because a guessed total would fire
+// alarms or hide real pressure.
+
+import (
+	"os"
+	"strconv"
+	"strings"
+)
+
+// DiskPressureClass is the closed vocabulary of ladder outcomes.
+type DiskPressureClass string
+
+const (
+	// DiskPressureUnknown means the volume size is not configured, so no percentage
+	// can be computed. It is NOT a healthy readout.
+	DiskPressureUnknown DiskPressureClass = "unknown"
+	// DiskPressureNormal is below the warning threshold.
+	DiskPressureNormal DiskPressureClass = "normal"
+	// DiskPressureWarning is the 70 % rung: the operator is told to plan capacity.
+	DiskPressureWarning DiskPressureClass = "warning"
+	// DiskPressureDegrade is the 80 % rung: non-essential work is deferred.
+	DiskPressureDegrade DiskPressureClass = "degrade"
+	// DiskPressureStopSummaries is the 90 % rung: bounded summaries stop.
+	DiskPressureStopSummaries DiskPressureClass = "stop_summaries"
+	// DiskPressureEmergency is the 95 % rung: ingest is refused.
+	DiskPressureEmergency DiskPressureClass = "emergency"
+)
+
+// DiskPressure is the computed ladder decision.
+type DiskPressure struct {
+	Class DiskPressureClass `json:"class"`
+	// UsedBytes / TotalBytes are the inputs; TotalBytes 0 means unknown.
+	UsedBytes  int64 `json:"used_bytes"`
+	TotalBytes int64 `json:"total_bytes"`
+	// UsedPercent is integer percent, 0 when the total is unknown.
+	UsedPercent int `json:"used_percent"`
+	// Alarm is the closed alarm code to raise, empty when normal/unknown.
+	Alarm string `json:"alarm,omitempty"`
+	// RefuseIngest reports whether the emergency rung has been reached.
+	RefuseIngest bool `json:"refuse_ingest"`
+}
+
+// volumeTotalFromEnv reads the configured volume size.
+func volumeTotalFromEnv() int64 {
+	raw := strings.TrimSpace(os.Getenv("UM_CENTER_VOLUME_TOTAL_BYTES"))
+	if raw == "" {
+		return 0
+	}
+	parsed, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || parsed <= 0 {
+		return 0
+	}
+	return parsed
+}
+
+// EvaluateDiskPressure maps a used/total pair onto the frozen 70/80/90/95 ladder.
+//
+// The rungs are the contract's; this function only decides which one is active. An
+// unknown denominator yields DiskPressureUnknown and no alarm, so the operator sees
+// "not configured" rather than a false all-clear.
+func EvaluateDiskPressure(usedBytes, totalBytes int64, thresholds map[string]int) DiskPressure {
+	if totalBytes <= 0 {
+		return DiskPressure{Class: DiskPressureUnknown, UsedBytes: usedBytes}
+	}
+	if usedBytes < 0 {
+		usedBytes = 0
+	}
+	percent := int(usedBytes * 100 / totalBytes)
+	pressure := DiskPressure{
+		UsedBytes: usedBytes, TotalBytes: totalBytes, UsedPercent: percent,
+	}
+	switch {
+	case percent >= threshold(thresholds, "disk_emergency_percent", 95):
+		pressure.Class = DiskPressureEmergency
+		pressure.Alarm = "disk_emergency"
+		pressure.RefuseIngest = true
+	case percent >= threshold(thresholds, "disk_stop_summaries_percent", 90):
+		pressure.Class = DiskPressureStopSummaries
+		pressure.Alarm = "disk_stop_summaries"
+	case percent >= threshold(thresholds, "disk_degrade_percent", 80):
+		pressure.Class = DiskPressureDegrade
+		pressure.Alarm = "disk_degrade"
+	case percent >= threshold(thresholds, "disk_warning_percent", 70):
+		pressure.Class = DiskPressureWarning
+		pressure.Alarm = "disk_warning"
+	default:
+		pressure.Class = DiskPressureNormal
+	}
+	return pressure
+}
+
+func threshold(thresholds map[string]int, key string, fallback int) int {
+	if thresholds != nil {
+		if value, ok := thresholds[key]; ok && value > 0 {
+			return value
+		}
+	}
+	return fallback
+}
