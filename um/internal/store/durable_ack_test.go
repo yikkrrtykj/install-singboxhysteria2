@@ -17,16 +17,22 @@ package store
 
 import (
 	"context"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
 )
 
 func TestACKedMutationIsDurableAcrossReopen(t *testing.T) {
-	// The key must be UNIQUE PER RUN, because the whole point is to reopen the same
-	// database: a fixed key would collide with a previous run's data on SQLite (where
-	// the key IS a file path) and fail on the second execution.
-	key := "durable-ack-" + sanitizeTestName(t.Name()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	// The key is BOTH the reopen identity and, on SQLite, the database PATH. It must
+	// therefore live under the test's temp dir (a bare name would create the database
+	// in the package source directory and pollute the commit) and be unique per run.
+	//
+	// OpenForTestAt(t, key) is called twice with the SAME key so the second call
+	// reopens the first one's database, which is the whole point of this test.
+	dir := t.TempDir()
+	key := filepath.Join(dir, "private", "durable-ack-"+sanitizeTestName(t.Name())+"-"+
+		strconv.FormatInt(time.Now().UnixNano(), 36)+".db")
 
 	// ---- open, mutate, ACK, close -----------------------------------------
 	first := OpenForTestAt(t, key)
