@@ -242,8 +242,9 @@ jobs:
         run: |
           set -euo pipefail
           # Run the file directly: `unittest discover` requires an importable package,
-          # and um/deploy/lab is a plain script directory (no __init__.py).
-          cd um/deploy/lab
+          # and um/deploy/lab is a plain script directory (no __init__.py). Anchor the
+          # path on GITHUB_WORKSPACE because this job runs with cwd=um/.
+          cd "$GITHUB_WORKSPACE/um/deploy/lab"
           python3 um_lt_pg_verify_test.py
 
       - name: soak gate (E4, shortened for CI)
