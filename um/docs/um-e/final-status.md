@@ -50,17 +50,25 @@ Every item below has a **passing, reproducible gate** recorded in
 - **Cadence is the only lever that closes the gap**: at **300 s** the same table
   projects to **≈1.65 GiB**, comfortably inside 5 GiB.
 
-The options are therefore genuinely narrow:
+The options are therefore genuinely narrow, and now **quantified per cadence** in
+`e1-capacity-decision.md`:
 
-1. **Re-base the active planning basis** for PostgreSQL, using the measured 8.27 GiB
-   (plus the other tables) as the input. This changes an Owner-approved number.
-2. **Move the production cadence to 300 s.** This changes an Owner-approved value too,
-   but stays inside the rev-7 allowed range (30–300 s) and is the option that fits the
-   existing basis.
-3. Re-scope the payload/retention contract (larger change, not recommended).
+| Cadence | Total projection | vs 5 GiB |
+| --- | --- | --- |
+| 30 s | 17.86 GiB | FAIL |
+| **60 s (planning default)** | **8.93 GiB** | **FAIL** |
+| **120 s** | **4.46 GiB** | **PASS** |
+| **300 s (contract max)** | **1.79 GiB** | **PASS** |
+
+1. **Option A — re-base the basis** to ~9 GiB active / ~18 GiB overlap (keeps 60 s).
+   Changes an Owner-approved number.
+2. **Option B — set production cadence to 120 s (or 300 s).** The contract already
+   allows 30–300 s (`04` rev-7 L486), so this needs **no contract change at all** and
+   passes the existing 5 GiB basis with headroom. **Recommended: 120 s.**
+3. Option C — re-scope payload/retention (weakens a contract; not recommended).
 
 All three require the Owner. **The contract basis was NOT relaxed by this work** — it
-is reported as failing instead.
+is reported as failing instead, with the arithmetic exposed.
 
 ## Boundary state (unchanged)
 
