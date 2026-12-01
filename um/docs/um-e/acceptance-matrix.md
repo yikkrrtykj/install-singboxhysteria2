@@ -129,6 +129,22 @@ at ≈1.65 GiB.
 | Full privacy audit (frontend screenshots, WAL contents, off-host artifacts) | **NOT-RUN** | the operational-output surface above is covered; the frontend/artifact/WAL sweep is not |
 | Independent review of the **implementation** | **IN PROGRESS** | reviewer run started; verdict not yet returned |
 
+## CAPSTONE rehearsal: the whole restore-protection chain, end to end
+
+`TestCapstoneRestoreQuarantineAgainstRealPostgres` (`UM_E_CAPSTONE=1`) runs the exact
+scenario the contract is written about, against a real PostgreSQL Center:
+
+| Step | What happens |
+| --- | --- |
+| 1 | A real Center mutation revokes a node; the fact is fsynced into the independent ledge **before** the DB commit (ledger seq=1). |
+| 2 | An operator restores an EARLIER database: the node is ACTIVE again — the revocation is gone from the database, but the external ledger still proves it happened. |
+| 3 | The Center is started again with the real ledger, its signed checkpoint, a verifying public key, and the restore marker. |
+| 4 | **The gate refuses to serve**, reporting `reasons=pending_security_replay`. |
+
+This is the case a database-only design **cannot detect at all** — the restored
+database is internally consistent; only the external authority knows a revocation is
+missing. It is the single strongest piece of evidence for the E3 design.
+
 ## Independent implementation review — findings and disposition
 
 An independent review of the implementation returned **NOT PASS** with 7 blocking
