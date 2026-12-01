@@ -274,6 +274,11 @@ func (l *Ledger) Append(input AppendInput) (Record, error) {
 	if err != nil {
 		return Record{}, fmt.Errorf("ledger: encode record: %w", err)
 	}
+	// Detect whether this append CREATES the file: a new directory entry is not
+	// durable until the parent directory is synced, so without this a crash right
+	// after the first security fact could lose the ledger entirely.
+	_, statErr := os.Stat(l.path)
+	created := errors.Is(statErr, os.ErrNotExist)
 	file, err := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return Record{}, fmt.Errorf("ledger: open for append: %w", err)
@@ -290,6 +295,12 @@ func (l *Ledger) Append(input AppendInput) (Record, error) {
 	}
 	if err := file.Sync(); err != nil {
 		return Record{}, fmt.Errorf("ledger: fsync record: %w", err)
+	}
+	if created {
+		// Make the new directory entry durable too.
+		if err := syncDir(filepath.Dir(l.path)); err != nil {
+			return Record{}, fmt.Errorf("ledger: fsync ledger directory: %w", err)
+		}
 	}
 	l.seq = record.Seq
 	l.head = record.RecordHash

@@ -171,9 +171,23 @@ func TestBackupRestoreDrillPostgres(t *testing.T) {
 	}
 	pgRestore := pgBin(t, "pg_restore")
 	restoreBegin := time.Now()
+	// Same rule as the backup path: the DSN carries credentials, so it goes into the
+	// child's environment rather than argv (argv is world-readable on Linux).
+	restoreEnv, err := dsnEnv(dstDSN)
+	if err != nil {
+		t.Fatalf("restore dsn env: %v", err)
+	}
+	// pg_restore REQUIRES -d/--dbname explicitly; PGDATABASE alone is not enough, so
+	// the database NAME is passed on the command line while the credentials stay in
+	// the environment. A bare database name is not a secret.
+	dbName, err := databaseName(dstDSN)
+	if err != nil {
+		t.Fatalf("destination database name: %v", err)
+	}
 	restore := exec.CommandContext(ctx, pgRestore,
-		"--dbname", dstDSN, "--no-owner", "--no-privileges", "--clean", "--if-exists",
+		"--dbname", dbName, "--no-owner", "--no-privileges", "--clean", "--if-exists",
 		"--exit-on-error", dumpPath)
+	restore.Env = append(os.Environ(), restoreEnv...)
 	if out, err := restore.CombinedOutput(); err != nil {
 		t.Fatalf("pg_restore: %v\n%s", err, stripDSN(string(out)))
 	}
@@ -217,8 +231,13 @@ func countRows(t *testing.T, st *store.Store, table string) int {
 
 func countRowsDSN(t *testing.T, psql, dsn, table string) int {
 	t.Helper()
-	out, err := exec.Command(psql, "--dbname", dsn, "-tAc",
-		`SELECT count(*) FROM "`+table+`"`).Output()
+	env, err := dsnEnv(dsn)
+	if err != nil {
+		t.Fatalf("count dsn env for %s: %v", table, err)
+	}
+	cmd := exec.Command(psql, "-tAc", `SELECT count(*) FROM "`+table+`"`)
+	cmd.Env = append(os.Environ(), env...)
+	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("count %s in restored db: %v", table, err)
 	}

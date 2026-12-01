@@ -169,7 +169,10 @@ because they change what may be claimed:
 | P2-9 `--verify-receipt` compared only row counts, so an altered VALUE passed | **FIXED (round 21)** — it now recomputes the destination digest and compares it with the receipt; a regression test ALTERs a column in place (row count unchanged) and requires verification to fail with a digest error |
 | P2-10 no disk-pressure DECISION existed (only echoed constants) | **FIXED (round 22)** — `EvaluateDiskPressure` implements the frozen 70/80/90/95 ladder with a closed class vocabulary and an alarm code per rung; `SystemStatus` now emits a computed `disk_pressure` block. Boundaries are pinned by tests (699/700, 799/800, 899/900, 949/950, over-report). The denominator is operator configuration (`UM_CENTER_VOLUME_TOTAL_BYTES`) because PostgreSQL cannot report filesystem free space; **with no configured volume the class is `unknown` and raises no alarm**, never a false all-clear. |
 | P2-11 two of three privacy sub-cases were vacuous | **FIXED (round 22)** — the ledger and admin-auth cases now run against a REACHABLE database so those loaders actually execute, and each asserts the failure is attributable to the ledger / auth loader rather than to the store. |
-| P3-14..P3-20 | **OPEN** — recorded, not fixed |
+| P3-17 `Append` fsynced the file but not the parent directory, so a newly created ledger could lose its first record after a crash | **FIXED (round 23)** — a create is detected and the directory is synced |
+| P3-18 the drill passed the DSN in `pg_restore`/`psql` argv | **FIXED (round 23)** — credentials go through libpq env vars and only the database NAME is passed with `-d` (which `pg_restore` requires explicitly) |
+| `stripDSN` truncated the whole message at `postgres://`, destroying the diagnostic | **FIXED (round 23)** — single-pass redaction of the userinfo / `password=` only, keeping scheme and host |
+| P3-14, P3-15, P3-16, P3-19, P3-20 | **OPEN** — recorded, not fixed |
 
 **The implementation is therefore NOT complete, and no qualification is claimed.**
 The E0 migration itself, the retention lifecycle, the load/soak/crash gates and the

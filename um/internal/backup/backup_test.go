@@ -224,11 +224,21 @@ func TestBackupNameRejectsTraversal(t *testing.T) {
 func TestStripDSNRedactsCredentials(t *testing.T) {
 	snippet := "pg_dump: error: connection to server failed postgres://um:secret@host/db"
 	out := stripDSN(snippet)
-	if strings.Contains(out, "secret") || strings.Contains(out, "postgres://") {
-		t.Fatalf("DSN not redacted: %s", out)
+	// The CREDENTIAL must be gone. The scheme and the host are deliberately kept:
+	// they are the actionable part of the diagnostic, and hiding them is what made a
+	// failing pg_restore undebuggable in the earlier truncating implementation.
+	if strings.Contains(out, "secret") {
+		t.Fatalf("the DSN password survived redaction: %s", out)
 	}
 	if !strings.Contains(out, "[redacted]") {
 		t.Fatalf("redaction marker missing: %s", out)
+	}
+	if !strings.Contains(out, "host/db") {
+		t.Fatalf("the diagnostic after the DSN was destroyed: %s", out)
+	}
+	// password= fragments are redacted too.
+	if got := stripDSN("connect failed password=hunter2 host=x"); strings.Contains(got, "hunter2") {
+		t.Fatalf("password= fragment survived: %s", got)
 	}
 }
 

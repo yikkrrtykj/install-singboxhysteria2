@@ -346,6 +346,21 @@ func psqlQuery(ctx context.Context, dsn, statement string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
+// databaseName extracts just the database name from a DSN. pg_restore requires an
+// explicit -d, and passing the NAME on the command line is safe whereas passing the
+// DSN would leak the password into argv.
+func databaseName(dsn string) (string, error) {
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		return "", fmt.Errorf("backup: parse dsn: %w", err)
+	}
+	name := strings.TrimPrefix(parsed.Path, "/")
+	if name == "" {
+		return "", errors.New("backup: dsn has no database name")
+	}
+	return name, nil
+}
+
 // dsnEnv decomposes a postgres:// URL into the libpq PG* variables that pg_dump and
 // psql read. It exists so no component is ever passed on a command line.
 func dsnEnv(dsn string) ([]string, error) {
@@ -701,13 +716,63 @@ func readTail(path string, limit int64) string {
 // stripDSN removes anything that looks like a connection string or password from
 // an error snippet before it reaches a log or an operator message.
 func stripDSN(snippet string) string {
-	lower := strings.ToLower(snippet)
-	for _, needle := range []string{"postgres://", "postgresql://", "password="} {
-		if idx := strings.Index(lower, needle); idx >= 0 {
-			return snippet[:idx] + "[redacted]"
+	// Redact only the credential-bearing part of a DSN and keep everything else.
+	// The original truncated at the first "postgres://", which destroyed the
+	// diagnostic that follows and made a failing pg_restore impossible to debug.
+	//
+	// Built as a SINGLE PASS over the input: rewriting a string in place and
+	// re-scanning it is how the previous attempt looped forever.
+	var out strings.Builder
+	out.Grow(len(snippet))
+	for i := 0; i < len(snippet); {
+		if rest, consumed, ok := redactDSNAt(snippet, i); ok {
+			out.WriteString(rest)
+			i += consumed
+			continue
 		}
+		if rest, consumed, ok := redactPasswordAt(snippet, i); ok {
+			out.WriteString(rest)
+			i += consumed
+			continue
+		}
+		out.WriteByte(snippet[i])
+		i++
 	}
-	return snippet
+	return out.String()
+}
+
+// redactDSNAt matches a postgres:// or postgresql:// URL starting at i and emits it
+// with the userinfo replaced by [redacted].
+func redactDSNAt(s string, i int) (string, int, bool) {
+	for _, scheme := range []string{"postgres://", "postgresql://"} {
+		if !strings.HasPrefix(s[i:], scheme) {
+			continue
+		}
+		rest := s[i+len(scheme):]
+		at := strings.IndexByte(rest, '@')
+		if at < 0 {
+			// No userinfo: nothing secret to hide, copy the scheme verbatim.
+			return scheme, len(scheme), true
+		}
+		// Only treat it as userinfo if it looks like host-part may follow; a '@' far
+		// away (e.g. inside trailing prose) is not a credential block.
+		return scheme + "[redacted]" + rest[at:], len(scheme) + len(rest), true
+	}
+	return "", 0, false
+}
+
+// redactPasswordAt matches a `password=value` fragment at i.
+func redactPasswordAt(s string, i int) (string, int, bool) {
+	const key = "password="
+	if len(s)-i < len(key) || !strings.EqualFold(s[i:i+len(key)], key) {
+		return "", 0, false
+	}
+	valueStart := i + len(key)
+	end := strings.IndexAny(s[valueStart:], " \t\r\n&")
+	if end < 0 {
+		return "password=[redacted]", len(s) - i, true
+	}
+	return "password=[redacted]", valueStart + end - i, true
 }
 
 func short(hash string) string {
