@@ -1910,6 +1910,26 @@ TRAFFIC_REPORT_TABLE = "traffic_observation_reports"
 TRAFFIC_OBSERVATION_TABLE = "traffic_observations"
 
 
+def require_postgres_client() -> str:
+    """Locate the psql binary the lab uses for PostgreSQL verification.
+
+    Honours UM_PG_BIN_DIR (the lab CI installs a matching client there), then PATH.
+    """
+    import shutil
+    bin_dir = (os.environ.get("UM_PG_BIN_DIR") or "").strip()
+    names = ["psql.exe", "psql"] if os.name == "nt" else ["psql", "psql.exe"]
+    if bin_dir:
+        for name in names:
+            candidate = os.path.join(bin_dir, name)
+            if os.path.exists(candidate):
+                return candidate
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            return found
+    raise LabError("psql not found; set UM_PG_BIN_DIR or install the PostgreSQL client")
+
+
 def open_sqlite_readonly(db_path: str):
     import sqlite3
     if not os.path.isfile(db_path):

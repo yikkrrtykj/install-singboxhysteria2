@@ -100,9 +100,37 @@ So the **Center's ingest/auth/dedupe/high-water behaviour is verified against re
 collector and agent code on the production engine**. What is NOT verified here is the
 *physical* protocol leg (real Reality/Hysteria2 sockets) and a real Windows GUI client.
 
+## The REAL root cause, found this round
+
+The lab was not merely "SQLite-bound in its assertions". Reading the Center launch code
+reveals something more important:
+
+* the lab passes `-db <workdir>/center/center.db` — a **filesystem path**;
+* `um-center` refuses a non-postgres DSN unless `UM_CENTER_ALLOW_SQLITE_RUNTIME=1`;
+* the lab **sets that opt-in explicitly**.
+
+So the CI job named "real-protocol traffic lab" has been exercising the **retired SQLite
+compatibility runtime** the entire time. It never once ran the PostgreSQL engine that UM-E
+is about. That is why E5 could never be satisfied by it, no matter how many times it ran.
+
+### What was changed to fix it
+
+1. **`um/deploy/lab/linux_traffic_e2e_lab.py`** now honours `UM_E_LAB_POSTGRES_DSN`:
+   when set, `-db` receives the DSN, **no SQLite opt-in is passed** (so the Center must
+   accept it as the real production engine), and `db_rows()` verifies through
+   `psql` via the new module instead of opening a SQLite file.
+2. **`um/deploy/lab/um_lt_pg_verify.py`** (previous round) supplies the read-only
+   PostgreSQL catalog/row readers.
+3. **A new CI job `real-protocol-traffic-lab-postgres`** runs the *same* chain —
+   real sing-box Reality/Hysteria2, the Python monitor, the Go agent and a real
+   `um-center` — but against a `postgres:17.8` service, with no SQLite fallback.
+
+The original SQLite job is kept for the legacy compatibility runtime; the new job is the
+one that speaks to the production engine.
+
 ## Status
 
-**E5 remains NOT-RUN**, for two environment reasons (no Linux runner; no real Windows
-GUI client) plus one unfinished port (lab assertions are SQLite-bound). This is recorded
-rather than papered over: the probe above proves the path is *tractable* on Windows,
-but it does not make the gate pass.
+**E5 remains NOT-RUN *in this environment***, because the PostgreSQL job must actually pass in CI first, and because no real Windows
+GUI client is available here. The blocking condition has narrowed substantially: the
+SQLite coupling is gone and a PostgreSQL job now exists, so the remaining question is
+whether that job runs green — not whether the path is buildable at all.

@@ -44,6 +44,122 @@ permissions:
   contents: read
 
 jobs:
+  # UM-E: the same real-protocol lab, but against the ONLY production Center engine.
+  # The original job below exercises the retired SQLite compatibility runtime, so it
+  # never validated the engine UM-E is about. This job runs the identical
+  # Reality/Hysteria2 -> monitor -> agent -> Center chain with a PostgreSQL Center, and
+  # verifies the stored traffic rows through psql.
+  real-protocol-traffic-lab-postgres:
+    name: real-protocol-traffic-lab-postgres
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:17.8
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: um_lt_lab_pw
+          POSTGRES_DB: um_lt_lab
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: 'https://proxy.golang.org,direct'
+      GOSUMDB: 'sum.golang.org'
+      UM_E_LAB_POSTGRES_DSN: postgres://postgres:um_lt_lab_pw@127.0.0.1:5432/um_lt_lab?sslmode=disable
+      UM_PG_BIN_DIR: /usr/lib/postgresql/17/bin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+
+      - name: install a PostgreSQL 17 client
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo install -d /usr/share/postgresql-common/pgdg
+          key_ok=0
+          for attempt in 1 2 3 4 5 6; do
+            if sudo curl -fsSL --connect-timeout 20 --max-time 120 \
+                -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+                https://www.postgresql.org/media/keys/ACCC4CF8.asc; then
+              key_ok=1; break
+            fi
+            echo "key fetch attempt ${attempt} failed; sleeping"; sleep 10
+          done
+          if [ "$key_ok" -ne 1 ]; then
+            echo '::warning::PGDG key unreachable; checking for a preinstalled client'
+            test -x /usr/lib/postgresql/17/bin/psql
+            exit 0
+          fi
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
+            https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo $VERSION_CODENAME)-pgd main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq -o Acquire::Retries=5
+          sudo apt-get install -y -qq -o Acquire::Retries=5 postgresql-client-17
+          /usr/lib/postgresql/17/bin/psql --version
+
+      - name: verify the PostgreSQL Center is reachable
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$UM_PG_BIN_DIR/psql" "$UM_E_LAB_POSTGRES_DSN" -tAc 'select version()'
+
+      - name: download the pinned sing-box
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 - <<'PY' > "$RUNNER_TEMP/singbox-path.txt"
+          import os, sys
+          sys.path.insert(0, "um/deploy/lab")
+          import um_lt_lab_lib as lab
+          path = lab.download_pinned_singbox(
+              os.path.join(os.environ["RUNNER_TEMP"], "um-lt-singbox"))
+          print(path)
+          PY
+          cat "$RUNNER_TEMP/singbox-path.txt"
+          "$(cat "$RUNNER_TEMP/singbox-path.txt")" version
+
+      - name: Build UM center and agent binaries for the lab
+        shell: bash
+        working-directory: um
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/um-lt-bin"
+          go build -trimpath -o "$RUNNER_TEMP/um-lt-bin/um-center" ./cmd/um-center
+          go build -trimpath -o "$RUNNER_TEMP/um-lt-bin/um-agent" ./cmd/um-agent
+
+      - name: Run the real-protocol lab against a PostgreSQL Center
+        shell: bash
+        env:
+          UM_LT_LAB_ARTIFACTS: ${{ runner.temp }}/um-lt-artifacts-pg
+        run: |
+          set -euxo pipefail
+          bash um/deploy/lab/linux-traffic-e2e-lab.sh \
+            --workdir "$RUNNER_TEMP/um-lt-lab-work-pg" \
+            --artifacts "$UM_LT_LAB_ARTIFACTS" \
+            --singbox-bin "$(cat "$RUNNER_TEMP/singbox-path.txt")" \
+            --center-bin "$RUNNER_TEMP/um-lt-bin/um-center" \
+            --agent-bin "$RUNNER_TEMP/um-lt-bin/um-agent"
+
+      - name: Print lab summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/um-lt-artifacts-pg/summary.json" ]; then
+            python3 -m json.tool "$RUNNER_TEMP/um-lt-artifacts-pg/summary.json" || true
+          fi
+          ls -la "$RUNNER_TEMP/um-lt-artifacts-pg" || true
+
   real-protocol-traffic-lab:
     name: real-protocol-traffic-lab
     runs-on: ubuntu-24.04
