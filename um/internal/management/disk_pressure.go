@@ -88,9 +88,11 @@ func UnmeasurableDiskPressure() DiskPressure {
 
 // EvaluateDiskPressure maps a used/total pair onto the frozen 70/80/90/95 ladder.
 //
-// The rungs are the contract's; this function only decides which one is active. An
-// unknown denominator yields DiskPressureUnknown and no alarm, so the operator sees
-// "not configured" rather than a false all-clear.
+// The rungs are the contract's; this function only decides which one is active. A
+// missing denominator (volume size not configured) yields DiskPressureUnknown and no
+// alarm, so the operator sees "not configured" rather than a false all-clear. The
+// service must NOT call this with a placeholder used-side when the measurement itself
+// failed — see UnmeasurableDiskPressure.
 func EvaluateDiskPressure(usedBytes, totalBytes int64, thresholds map[string]int) DiskPressure {
 	if totalBytes <= 0 {
 		return DiskPressure{Class: DiskPressureUnknown, UsedBytes: usedBytes}

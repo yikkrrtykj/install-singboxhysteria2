@@ -166,6 +166,18 @@ func TestPostgresSoak(t *testing.T) {
 		}
 	}()
 
+	// BASELINE the cumulative server counters. `pg_stat_database.deadlocks` is
+	// cluster-wide and monotonic: reading it absolutely counts deadlocks caused by ANY
+	// earlier test in the same cluster. That produced false soak failures (and a false
+	// "production deadlock") when a separate test deliberately induced one to prove its
+	// detector works. The gate must judge the DELTA across this run.
+	baseline, err := st.PGHealth(ctx)
+	if err != nil {
+		t.Fatalf("baseline health: %v", err)
+	}
+	baselineDeadlocks := baseline.DeadlocksTotal
+	baselineWaits := baseline.PoolWaitCount
+
 	// Sample health every 10s and track the worst values.
 	type sample = soakSample
 	var (
@@ -195,8 +207,9 @@ func TestPostgresSoak(t *testing.T) {
 				samplesMu.Lock()
 				samples = append(samples, sample{
 					at: time.Since(start), poolInUse: health.PoolInUse,
-					waits: health.PoolWaitCount, deadlocks: health.DeadlocksTotal,
-					deadTup: health.DeadTuples, longestMS: health.LongestQueryMS,
+					waits:     health.PoolWaitCount - baselineWaits,
+					deadlocks: health.DeadlocksTotal - baselineDeadlocks,
+					deadTup:   health.DeadTuples, longestMS: health.LongestQueryMS,
 				})
 				samplesMu.Unlock()
 			}
@@ -253,6 +266,12 @@ func TestPostgresSoak(t *testing.T) {
 	}
 	if finalHealth.PoolOpen > finalHealth.PoolMax {
 		t.Fatalf("pool leaked connections: open=%d max=%d", finalHealth.PoolOpen, finalHealth.PoolMax)
+	}
+	// Delta only: deadlocks that occurred DURING this soak.
+	soakDeadlocks := finalHealth.DeadlocksTotal - baselineDeadlocks
+	if soakDeadlocks > 0 {
+		t.Fatalf("%d deadlock(s) occurred during this soak (baseline %d, final %d)",
+			soakDeadlocks, baselineDeadlocks, finalHealth.DeadlocksTotal)
 	}
 	if maxDeadlocks > 0 {
 		t.Fatalf("%d deadlocks occurred during soak", maxDeadlocks)

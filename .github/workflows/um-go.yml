@@ -218,6 +218,31 @@ jobs:
           psql "$PGADMIN_DSN" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS um_ci_dbdown' || true
           psql "$PGADMIN_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE um_ci_dbdown'
           go test -count=1 -v -run 'TestSystemStatusAlarmsWhenDatabaseIsUnreachable' ./internal/management
+      - name: restore quarantine rehearsal (E3, capstone)
+        env:
+          UM_E_CAPSTONE: '1'
+          UM_TEST_POSTGRES_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/um_ci_capstone?sslmode=disable
+          PGADMIN_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/postgres?sslmode=disable
+          UM_PG_BIN_DIR: /usr/lib/postgresql/17/bin
+        # The strongest E3 evidence was manual-only. Run it: a real Center must refuse to
+        # serve after a rewind that lost a revocation the external ledger still proves,
+        # and it must refuse for reasons=pending_security_replay specifically.
+        run: |
+          set -euo pipefail
+          psql "$PGADMIN_DSN" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS um_ci_capstone' || true
+          psql "$PGADMIN_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE um_ci_capstone'
+          go test -count=1 -v -timeout 10m -run 'TestCapstoneRestoreQuarantine' ./cmd/um-center
+
+      - name: PostgreSQL lab verification helpers
+        env:
+          UM_TEST_POSTGRES_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/um_ci?sslmode=disable
+          UM_PG_BIN_DIR: /usr/lib/postgresql/17/bin
+        # These tests guard the lab's PostgreSQL reader shape AND the CI wiring itself;
+        # they were never wired into any workflow, so the guard could not catch a typo.
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s um/deploy/lab -p 'um_lt_pg_verify_test.py' -v
+
       - name: soak gate (E4, shortened for CI)
         env:
           UM_E_SOAK: '1'

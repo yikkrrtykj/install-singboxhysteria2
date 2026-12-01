@@ -1196,6 +1196,20 @@ func (s *Store) ApplyIngest(
 			return protocol.Result{}, "", err
 		}
 		now := nowUnix()
+		// Contract 13 §6 fixes the lock order: nodes (2) BEFORE node_boot (3). Take the
+		// nodes row FIRST so this transaction acquires locks in the documented order.
+		//
+		// Rationale (stated accurately): this is a CONSISTENCY fix, not a bug fix. No
+		// deadlock was ever observed here in production — an apparent soak deadlock
+		// turned out to be `pg_stat_database.deadlocks` being a cluster-cumulative
+		// counter polluted by another test that deliberately induces one. The reason to
+		// align anyway is that event-scoped purge updates EVERY node of an event in a
+		// single statement (b2_purge.go), so a consistent nodes-before-node_boot order
+		// across all paths reduces the chance of a future cycle.
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE nodes SET last_seen_at=? WHERE node_id=?`, now, nodeID); err != nil {
+			return protocol.Result{}, "", fmt.Errorf("store: update node last seen: %w", err)
+		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO node_boot(node_id,highest_gen,boot_id,last_seq,last_fingerprint,updated_at)
 			 VALUES(?,?,?,?,?,?)
@@ -1216,10 +1230,6 @@ func (s *Store) ApplyIngest(
 		}
 		if err := recordSeq(ctx, tx, nodeID, a.Gen, a.BootID, a.Seq, a.Fingerprint, now); err != nil {
 			return protocol.Result{}, "", err
-		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE nodes SET last_seen_at=? WHERE node_id=?`, now, nodeID); err != nil {
-			return protocol.Result{}, "", fmt.Errorf("store: update node last seen: %w", err)
 		}
 		if result.AuditGap && current.HighestGen > 0 {
 			if _, err := appendLedgerTx(ctx, tx, s, now, "boot_generation_gap", nodeID,

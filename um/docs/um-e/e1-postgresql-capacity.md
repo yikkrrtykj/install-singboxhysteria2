@@ -163,7 +163,7 @@ has been ruled out with measurements.
 | Gate | Status |
 | --- | --- |
 | E1 measurement harness exists and runs | IMPLEMENTED / VERIFIED-IN-ISOLATION |
-| E1 full 30-day dataset measured (not projected) | **NOT-RUN** |
-| E1 rev-7 traffic capacity measured | **NOT-RUN** |
-| E1 capacity within 5 GiB active basis | **FAIL (measured projection 7.37 GiB for snapshots alone)** |
+| E1 full 30-day dataset measured (not projected) | **VERIFIED-IN-ISOLATION** — see `e1-capacity-decision.md`: the whole month was stored and measured (**3,240,000 rows, 3.68 GiB at 120 s**). The 7.37 GiB figure below is the 60 s PROJECTION and remains the reason 60 s fails. |
+| E1 rev-7 traffic capacity measured | **VERIFIED-IN-ISOLATION** — buckets 28,800/day, 657.4 B/row ⇒ **0.53 GiB** over 30 days; report/observation tables are ring-bounded (64/node) and do not grow. Traffic is NOT the bottleneck. See `e1-capacity-decision.md`. |
+| E1 capacity within 5 GiB active basis | **FAIL at the 60 s planning cadence** (measured projection 7.37 GiB for `snapshots` alone); **PASS at 120 s** (measured **3.68 GiB** for the stored month) and at 300 s (1.48 GiB). The Owner decision is which cadence/basis to adopt. |
 | E1 capacity PASS | **NOT CLAIMED** |

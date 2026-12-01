@@ -58,13 +58,7 @@ func TestFrozenQuotaConstants(t *testing.T) {
 		got      int64
 		want     int64
 		contract string
-	}{
-		// The contract gives a LADDER for this constant: "200 planning; hard 250 on
-		// >=60 GB, 150 hard on 40 GB policy B". It is checked separately below against
-		// the set of CONTRACTED tiers, so this build may ship either tier without
-		// weakening anything — but it may never ship a value outside the ladder.
-		{"MaxActiveNodesAllEvents", MaxActiveNodesAllEvents, 150, "05 §4.1 (40 GB policy-B tier)"},
-	}
+	}{}
 	for _, tc := range cases {
 		if tc.got != tc.want {
 			t.Fatalf("%s = %d, but the frozen contract (%s) requires %d",

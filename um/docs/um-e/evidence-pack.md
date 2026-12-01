@@ -113,7 +113,9 @@ single sample. The **24-hour** soak remains NOT-RUN.
 ### E5 / E6 / E7
 
 - **E5 real clients: NOT-RUN.** The agent→PostgreSQL-Center protocol path IS verified
-  (`internal/agentintegration` runs on PostgreSQL); real sing-box/Reality traffic and a
+  (`internal/agentintegration` runs on PostgreSQL) **and** the full real-protocol chain
+(sing-box Reality + Hysteria2 -> monitor export -> agent -> PostgreSQL Center) passes in
+CI as `real-protocol-traffic-lab-postgres`; a
   real Windows GUI client are unavailable in this environment.
 - **E6 self-monitoring: VERIFIED-IN-ISOLATION** — bounded `/api/v1/system/status`,
   platform-admin only, no secret leakage, quarantine state surfaced.
@@ -182,5 +184,6 @@ also passes).
 E0 migration, E2 retention, E3 restore protection, E4 load/fault/soak, E6
 self-monitoring and E7 database security all have passing gate evidence.
 **E1 capacity is a measured FAIL against the frozen 5 GiB basis** and needs an Owner
-decision. Because of that FAIL, and because E5/WAL-PITR/24h-soak are NOT-RUN,
+decision. Because of that FAIL, and because the real Windows GUI client, the 24 h soak
+and off-host custody are not complete,
 **UM-E engineering qualification is not claimed.**
