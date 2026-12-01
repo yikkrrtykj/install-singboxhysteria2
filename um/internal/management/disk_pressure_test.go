@@ -24,20 +24,21 @@ func TestEvaluateDiskPressureRungs(t *testing.T) {
 		used      int64
 		wantClass management.DiskPressureClass
 		wantAlarm string
-		refuse    bool
+		degrade   bool
+		stopSum   bool
+		latest    bool
 	}{
-		{0, management.DiskPressureNormal, "", false},
-		{699, management.DiskPressureNormal, "", false},
-		{700, management.DiskPressureWarning, "disk_warning", false}, // exact rung
-		{799, management.DiskPressureWarning, "disk_warning", false},
-		{800, management.DiskPressureDegrade, "disk_degrade", false}, // exact rung
-		{899, management.DiskPressureDegrade, "disk_degrade", false},
-		{900, management.DiskPressureStopSummaries, "disk_stop_summaries", false},
-		{949, management.DiskPressureStopSummaries, "disk_stop_summaries", false},
-		{950, management.DiskPressureEmergency, "disk_emergency", true}, // exact rung
-		{1000, management.DiskPressureEmergency, "disk_emergency", true},
-		// Over-reporting (e.g. a shrunk volume) must stay in the emergency rung.
-		{1200, management.DiskPressureEmergency, "disk_emergency", true},
+		{0, management.DiskPressureNormal, "", false, false, false},
+		{699, management.DiskPressureNormal, "", false, false, false},
+		{700, management.DiskPressureWarning, "disk_warning", false, false, false},
+		{799, management.DiskPressureWarning, "disk_warning", false, false, false},
+		{800, management.DiskPressureDegrade, "disk_degrade", true, false, false},
+		{899, management.DiskPressureDegrade, "disk_degrade", true, false, false},
+		{900, management.DiskPressureStopSummaries, "disk_stop_summaries", true, true, false},
+		{949, management.DiskPressureStopSummaries, "disk_stop_summaries", true, true, false},
+		{950, management.DiskPressureEmergency, "disk_emergency", true, true, true},
+		{1000, management.DiskPressureEmergency, "disk_emergency", true, true, true},
+		{1200, management.DiskPressureEmergency, "disk_emergency", true, true, true},
 	}
 	for _, tc := range cases {
 		got := management.EvaluateDiskPressure(tc.used, total, thresholds)
@@ -47,8 +48,14 @@ func TestEvaluateDiskPressureRungs(t *testing.T) {
 		if got.Alarm != tc.wantAlarm {
 			t.Fatalf("used=%d: alarm = %q, want %q", tc.used, got.Alarm, tc.wantAlarm)
 		}
-		if got.RefuseIngest != tc.refuse {
-			t.Fatalf("used=%d: refuse_ingest = %t, want %t", tc.used, got.RefuseIngest, tc.refuse)
+		if got.DegradeGranularity != tc.degrade {
+			t.Fatalf("used=%d: degrade_granularity = %t, want %t", tc.used, got.DegradeGranularity, tc.degrade)
+		}
+		if got.StopClientSummaries != tc.stopSum {
+			t.Fatalf("used=%d: stop_client_summaries = %t, want %t", tc.used, got.StopClientSummaries, tc.stopSum)
+		}
+		if got.EmergencyLatestOnly != tc.latest {
+			t.Fatalf("used=%d: emergency_latest_only = %t, want %t", tc.used, got.EmergencyLatestOnly, tc.latest)
 		}
 	}
 }
@@ -64,8 +71,8 @@ func TestUnknownVolumeNeverReadsAsHealthy(t *testing.T) {
 		if got.Alarm != "" {
 			t.Fatalf("total=%d: must not raise an alarm it cannot justify, got %q", total, got.Alarm)
 		}
-		if got.RefuseIngest {
-			t.Fatalf("total=%d: must not refuse ingest without a denominator", total)
+		if got.DegradeGranularity || got.StopClientSummaries || got.EmergencyLatestOnly {
+			t.Fatalf("total=%d: must not degrade anything without a denominator", total)
 		}
 	}
 }
@@ -86,7 +93,7 @@ func TestNegativeUsedIsClamped(t *testing.T) {
 func TestLadderUsesContractThresholdsByDefault(t *testing.T) {
 	// 95 % of 100 must trip the emergency rung via the built-in default.
 	got := management.EvaluateDiskPressure(95, 100, nil)
-	if got.Class != management.DiskPressureEmergency || !got.RefuseIngest {
+	if got.Class != management.DiskPressureEmergency || !got.EmergencyLatestOnly {
 		t.Fatalf("default emergency rung not applied: %+v", got)
 	}
 	// 70 % is the warning rung by default.

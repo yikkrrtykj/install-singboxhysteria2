@@ -51,8 +51,18 @@ type DiskPressure struct {
 	UsedPercent int `json:"used_percent"`
 	// Alarm is the closed alarm code to raise, empty when normal/unknown.
 	Alarm string `json:"alarm,omitempty"`
-	// RefuseIngest reports whether the emergency rung has been reached.
-	RefuseIngest bool `json:"refuse_ingest"`
+	// The flags below are the FROZEN behaviours of the ladder (contract 05 L146-148).
+	// They are reported so the serving paths can act on them; none of them invents a
+	// behaviour the contract does not state.
+	//
+	// DegradeGranularity: at 80 % metric rollups coarsen to 5-minute granularity.
+	DegradeGranularity bool `json:"degrade_granularity"`
+	// StopClientSummaries: at 90 % client summaries stop being produced.
+	StopClientSummaries bool `json:"stop_client_summaries"`
+	// EmergencyLatestOnly: at 95 % only latest-state data is retained (not a refusal
+	// of ingest — the contract's emergency rung is "latest-only", and no backup may
+	// fill the disk below the emergency floor).
+	EmergencyLatestOnly bool `json:"emergency_latest_only"`
 }
 
 // volumeTotalFromEnv reads the configured volume size.
@@ -88,13 +98,18 @@ func EvaluateDiskPressure(usedBytes, totalBytes int64, thresholds map[string]int
 	case percent >= threshold(thresholds, "disk_emergency_percent", 95):
 		pressure.Class = DiskPressureEmergency
 		pressure.Alarm = "disk_emergency"
-		pressure.RefuseIngest = true
+		pressure.DegradeGranularity = true
+		pressure.StopClientSummaries = true
+		pressure.EmergencyLatestOnly = true
 	case percent >= threshold(thresholds, "disk_stop_summaries_percent", 90):
 		pressure.Class = DiskPressureStopSummaries
 		pressure.Alarm = "disk_stop_summaries"
+		pressure.DegradeGranularity = true
+		pressure.StopClientSummaries = true
 	case percent >= threshold(thresholds, "disk_degrade_percent", 80):
 		pressure.Class = DiskPressureDegrade
 		pressure.Alarm = "disk_degrade"
+		pressure.DegradeGranularity = true
 	case percent >= threshold(thresholds, "disk_warning_percent", 70):
 		pressure.Class = DiskPressureWarning
 		pressure.Alarm = "disk_warning"
