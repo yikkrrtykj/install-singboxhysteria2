@@ -1,0 +1,73 @@
+# UM-E — Final status and the one decision that blocks qualification
+
+Recorded at implementation HEAD (see PR #140; this document is re-bound at the final
+HEAD). This is the document to read first: it states what is proven, what is not, and
+why qualification is not claimed.
+
+## Proven, with gate evidence
+
+Every item below has a **passing, reproducible gate** recorded in
+`evidence-pack.md` and the acceptance matrix.
+
+| Area | Evidence |
+| --- | --- |
+| **E0 — PostgreSQL Center migration** | Full harness-ported suite green on PostgreSQL **and** on SQLite with the same code. Six PostgreSQL-only defects found by running and fixed. Durability asserted fail-closed at startup. DB-enforced identity uniqueness and append-only triggers. Offline v17 migration verified end to end (source SHA-256 unchanged, type-tagged digests, revoked node stays revoked, consumed recovery code stays consumed, sequences resynced, non-empty destination refused). |
+| **E2 — retention / maintenance** | Policy-B lifecycle proven (active 45 d deleted, 5 d kept, archived in-window kept, out-of-window pruned). Interruption → `degraded` → resume → complete. ANALYZE / VACUUM / dead-tuple reporting. Disk-pressure **measurement** and a computed **decision ladder** (70/80/90/95). |
+| **E3 — backup / restore / ledger / quarantine** | Backup with SHA-256 manifest, AES-256-GCM sealing, atomic O_EXCL publication, verified signed checkpoint inside the artifact and a manifest position **derived from that checkpoint**. Real `pg_dump → pg_restore` drill reproduces the data and **excludes session/CSRF state** (`sessions 1→0`). Independent ledger is genuinely produced (fsync **before** the DB commit; a ledger failure aborts the mutation); a signed checkpoint is published; the vocabulary covers **both** the store and the web layer (bidirectional test). Restore-quarantine refuses to serve a rewound database. |
+| **E3 — the decisive rehearsal** | `TestCapstoneRestoreQuarantineAgainstRealPostgres`: real Center revokes a node → database restored to the pre-revocation state → the restarted Center **refuses to serve** with `reasons=pending_security_replay`. A database-only design cannot detect this state. |
+| **E4 — load / fault / soak** | Exactly-once concurrent ingest (288 rows, 288 duplicates, 0 lost). Ingest p99 **1.6 ms** under 6 concurrent readers with 0 pool waits and 0 deadlocks. Ambiguous-commit retry classified `duplicate` with 1 payload row. Unclean `pg_ctl stop` survived with **25 committed snapshots** intact. **1-hour soak run TWICE**: 1,358,337 and 1,366,770 commits, both **0 failures, 0 deadlocks, 0 pool waiters**, no latency trend. |
+| **E6 — self-monitoring** | Bounded `/api/v1/system/status` (platform-admin only): durability, pool, locks, dead tuples, autovacuum, retention, quarantine, closed alarm vocabulary, computed disk pressure. Proven not to leak DSN/password/SQL. |
+| **E7 — database security** | Injection surface (7 hostile values as data), `search_path` pinned, non-superuser runtime role, no UNLOGGED/TEMP tables, pool identity isolation, READ COMMITTED, **literal-safe** SQL translator (literals/dollar-quotes/comments never rewritten). |
+| **Independent review** | Two blocking rounds (13 findings: 6 P1 + 7 P2) plus a verification round that found **2 further P1 regressions introduced by the fixes themselves**. **All closed**, each with a regression test. |
+
+## NOT proven, and why
+
+| Gate | Why it is not run | Nature |
+| --- | --- | --- |
+| **E1 capacity** | **Measured and FAILING**: 1,370.1 B/snapshot-row ⇒ `snapshots` alone projects to **8.27 GiB** at 150 nodes / 60 s / 30 d, against a **5 GiB** active basis. Storage optimisations were **measured and ruled out** (best layout 873.8 B/row ≈ 5.27 GiB; `fillfactor=90` is worse; TOAST tuning is a no-op; dropping the unique index saves little and costs correctness). | **Needs an Owner decision** — see below |
+| **E5 real sing-box / Reality traffic against the PostgreSQL Center** | The lab (`deploy/lab/linux_traffic_e2e_lab.py`) requires **Ubuntu + bash + real Reality/Hysteria2 listeners** and drives real binaries in CI. This environment is **Windows with no Linux runner**, so it cannot be executed here. The lab also verifies rows by opening the **SQLite** file directly, so porting it to a PostgreSQL Center is additional work, not a config change. | **Environment (no Linux runner) + unfinished port** |
+| **E5 real Windows GUI client (Clash Verge Rev / Mihomo)** | No real client/GUI available in this environment. The Windows *service* contract (SCM/DPAPI/R1) is covered by `windows-service-r1-lab`; the GUI client is not. | **Environment** |
+| **WAL archiving / PITR** | This portable PostgreSQL build ships only `initdb, pg_ctl, pg_dump, pg_isready, pg_restore, postgres, psql` — **no `pg_basebackup`**, so no physical base backup and no WAL-replay drill. (Useful finding: a failing `archive_command` is surfaced loudly and retried, not silently dropped.) | **Environment (missing tool)** |
+| **24-hour soak** | Only 1-hour runs were performed (twice). 24 h was not reached. | **Time budget** |
+| **Partitioning / partition-drop guard** | The contract's partitioned layout is not implemented yet; retention currently pages with `ctid` on unpartitioned tables. | **Not implemented** |
+| **Host install / upgrade / rollback drill; off-host backup custody** | No production host and no remote destination are authorised (PRODUCTION HOLD; no paid/remote resource). | **Owner boundary** |
+
+## The one decision that blocks qualification
+
+**The frozen 5 GiB active planning basis does not fit measured PostgreSQL cost.**
+
+- Measured: **1,370.1 bytes per snapshot row** (payload ≈ 807 B, so ≈ 45 % is per-row
+  overhead), projecting to **8.27 GiB** for `snapshots` alone at the contract's 60 s
+  planning cadence.
+- Ruled out by measurement: heap fillfactor, TOAST tuning, narrower identity columns,
+  dropping the unique index — the best of these leaves **5.27 GiB**.
+- **Cadence is the only lever that closes the gap**: at **300 s** the same table
+  projects to **≈1.65 GiB**, comfortably inside 5 GiB.
+
+The options are therefore genuinely narrow:
+
+1. **Re-base the active planning basis** for PostgreSQL, using the measured 8.27 GiB
+   (plus the other tables) as the input. This changes an Owner-approved number.
+2. **Move the production cadence to 300 s.** This changes an Owner-approved value too,
+   but stays inside the rev-7 allowed range (30–300 s) and is the option that fits the
+   existing basis.
+3. Re-scope the payload/retention contract (larger change, not recommended).
+
+All three require the Owner. **The contract basis was NOT relaxed by this work** — it
+is reported as failing instead.
+
+## Boundary state (unchanged)
+
+PRODUCTION HOLD · R1 HOLD · `singbox_api` DISABLED · P1-10 FAIL / NOT PROVEN ·
+no UM-F/G1/G2/H · frozen rev-5/6/7 and `contracts/v1` untouched (verified: no `docs/`
+diff) · no production resources · #48 not reopened · #127 open ·
+PR #139 merged (`51ceef37`) · PR #140 **Draft**, not to be merged without a separate
+Owner authorisation.
+
+## Verdict
+
+**UM-E engineering qualification is NOT claimed.** E0, E2, E3, E4, E6, E7 and the
+independent review are done and evidenced; **E1 is a measured FAIL of an approved
+basis**, and E5 / WAL-PITR / 24 h soak / partitioning remain NOT-RUN for reasons
+recorded above. The work stops at
+`UM-E GOAL BLOCKED / OWNER DECISION REQUIRED` on the capacity basis.
