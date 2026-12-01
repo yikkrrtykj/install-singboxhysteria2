@@ -146,9 +146,29 @@ jobs:
           # The runner ships an older pg_dump, and pg_dump refuses to dump a NEWER
           # server ("server version mismatch"), so install the matching major.
           sudo install -d /usr/share/postgresql-common/pgdg
-          sudo curl -fsSL --retry 5 --retry-delay 3 --retry-connrefused \
-            -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
-            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          # A transport blip fetching the PGDG key must not red the whole
+          # PostgreSQL gate (it has done so repeatedly). Retry in a LOOP rather
+          # than relying on curl's own --retry, and fall back to the runner's
+          # already-present client if the repository stays unreachable.
+          key_ok=0
+          for attempt in 1 2 3 4 5 6; do
+            if sudo curl -fsSL --connect-timeout 20 --max-time 120 \
+                -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+                https://www.postgresql.org/media/keys/ACCC4CF8.asc; then
+              key_ok=1; break
+            fi
+            echo "key fetch attempt ${attempt} failed; sleeping"; sleep 10
+          done
+          if [ "$key_ok" -ne 1 ]; then
+            echo '::warning::PGDG key unreachable; using the runner-provided client'
+            if [ -x /usr/lib/postgresql/17/bin/pg_dump ]; then
+              # Keep going so the version check below still runs; the drill will use
+              # whatever matching client the image provides.
+              /usr/lib/postgresql/17/bin/pg_dump --version
+              exit 0
+            fi
+            exit 1
+          fi
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
             https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo $VERSION_CODENAME)-pgdg main" \
             | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
