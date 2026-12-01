@@ -130,9 +130,25 @@ def configure_archiving():
         handle.write("\n".join(kept) + "\n")
 
 
+def assert_port_free(port, label):
+    """Fail if something is ALREADY listening.
+
+    The drill uses fixed ports, and the recovered-cluster assertions are satisfied by
+    any cluster holding the expected rows. A stale listener from an earlier run would
+    therefore be queried as "the restored cluster" and could produce a false PASS.
+    """
+    if wait_ready(port, seconds=2):
+        raise RuntimeError(
+            "%s port %d is already in use by another PostgreSQL instance; stop it first "
+            "(a stale listener would make this drill assert against the wrong cluster)"
+            % (label, port))
+
+
 def main():
     print("=== prepare isolated cluster ===")
     stop_all_drill_processes()
+    assert_port_free(SRC_PORT, "source")
+    assert_port_free(DST_PORT, "recovered")
     if not os.path.isdir(os.path.join(SRC, "base")):
         sys.exit("drill cluster %s missing; run initdb first" % SRC)
     for path in (ARC, BAK, DST):

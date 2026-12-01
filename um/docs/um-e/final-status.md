@@ -34,7 +34,6 @@ Every item below has a **passing, reproducible gate** recorded in
 | **E1 capacity** | **Measured and FAILING**: 1,370.1 B/snapshot-row ⇒ `snapshots` alone projects to **8.27 GiB** at 150 nodes / 60 s / 30 d, against a **5 GiB** active basis. Storage optimisations were **measured and ruled out** (best layout 873.8 B/row ≈ 5.27 GiB; `fillfactor=90` is worse; TOAST tuning is a no-op; dropping the unique index saves little and costs correctness). | **Needs an Owner decision** — see below |
 | **E5 — real-protocol lab against a PostgreSQL Center (CI)** | **VERIFIED in CI.** A new job `real-protocol-traffic-lab-postgres` runs the real chain — sing-box Reality + Hysteria2 listeners, the Python monitor export, the real Go agent, and a real `um-center` — against a `postgres:17.8` service, with **no SQLite fallback**, and verifies the stored traffic rows through `psql`. It **passes**, and because the lab stops at the first failed stage, a green run means **all 15 stages** passed against PostgreSQL: `default-disabled`, `agent-version-gate`, `main-path`, `center-query`, `monitor-restart`, `singbox-reset`, `export-tamper`, `replay-duplicate`, `agent-center-spool`, `config-source`, `allowlist-change`, `connection-shapes`, `concurrent-protocols`, `monitor-after-traffic`, `final-verification`. This closed the actual E5 blocker: the pre-existing "real-protocol" job had been passing `-db <path>` with `UM_CENTER_ALLOW_SQLITE_RUNTIME=1`, i.e. it was exercising the **retired SQLite runtime** the whole time. |
 | **E5 — Windows local probe (recorded, not a gate)** | On Windows, real `sing-box 1.14.5` runs, generates a Reality key pair, validates a Hysteria2 config and **actually starts the inbound** (`udp server started at 127.0.0.1:18443`). This proves the path is tractable locally but does NOT satisfy the gate — see below. (Portable detail: Hysteria2 is UDP, so a TCP port probe reports closed while it runs.) |
-| **E5 real sing-box / Reality traffic against the PostgreSQL Center** | The lab (`deploy/lab/linux_traffic_e2e_lab.py`) requires **Ubuntu + bash + real Reality/Hysteria2 listeners** and drives real binaries in CI. This environment is **Windows with no Linux runner**, so it cannot be executed here. The lab also verifies rows by opening the **SQLite** file directly, so porting it to a PostgreSQL Center is additional work, not a config change. | **Environment (no Linux runner) + unfinished port** |
 | **E5 real Windows GUI client (Clash Verge Rev / Mihomo)** | No real client/GUI available in this environment. The Windows *service* contract (SCM/DPAPI/R1) is covered by `windows-service-r1-lab`; the GUI client is not. | **Environment** |
 | **WAL archiving / PITR** | **RESOLVED — drilled and PASSING.** The earlier "no `pg_basebackup` ⇒ cannot drill" conclusion was **wrong**: `pg_backup_start` / `pg_backup_stop` / `pg_switch_wal` are present, and continuous archiving works with `archive_mode=on`. `um/deploy/lab/pitr_drill.py` performs the full chain on an isolated cluster and **passes**: base backup taken, WAL archived, cluster destroyed uncleanly, backup restored, WAL replayed to a recorded LSN, and the state asserted — **rows inside the backup present, the row written before the target present, and the row written AFTER the target absent**, with the cluster promoted. | **VERIFIED-IN-ISOLATION** |
 | **24-hour soak** | Only 1-hour runs were performed (twice). 24 h was not reached. | **Time budget** |
@@ -84,8 +83,20 @@ Owner authorisation.
 
 ## Verdict
 
-**UM-E engineering qualification is NOT claimed.** E0, E2, E3, E4, E6, E7 and the
-independent review are done and evidenced; **E1 is a measured FAIL of an approved
-basis**, and E5 / WAL-PITR / 24 h soak / partitioning remain NOT-RUN for reasons
-recorded above. The work stops at
-`UM-E GOAL BLOCKED / OWNER DECISION REQUIRED` on the capacity basis.
+**UM-E engineering qualification is NOT claimed.** E0, E2, E3 (including physical
+backup and PITR), E4, E6, E7 and the independent review are done and evidenced, and the
+E5 **Linux** protocol chain is verified against a PostgreSQL Center in CI. What remains
+open is narrower than at any earlier point:
+
+- **E1 is a measured FAIL of an approved basis** — an Owner decision (both resolutions
+  are measured: 120 s ⇒ 3.68 GiB, 300 s ⇒ 1.48 GiB, and both are inside the contract's
+  allowed 30–300 s range);
+- **real Windows GUI client** — not available in this environment;
+- **24 h soak** — in progress (1 h ×2 already pass);
+- **off-host backup custody, host deployment drill, full privacy audit** — need
+  authorised resources;
+- **partitioning** — an optional physical optimisation; the normative
+  global-idempotency-key rule is already satisfied.
+
+The work therefore stops at `UM-E GOAL BLOCKED / OWNER DECISION REQUIRED` on the
+capacity basis.

@@ -124,8 +124,20 @@ single sample. The **24-hour** soak remains NOT-RUN.
 ### E3 — physical base backup + PITR (previously believed impossible)
 
 ```
-python um/deploy/lab/pitr_drill.py
+python um/deploy/lab/pitr_drill.py     # Windows; needs an initialised drill cluster
 ```
+
+**Prerequisites (stated because the bare command is not enough on a clean machine):**
+
+- a PostgreSQL bin directory at `$TEMP/pg17/pgsql/bin` (or `psql`/`pg_ctl`/`postgres`/
+  `initdb`/`pg_isready`/`pg_ctl` on `PATH`);
+- an already-initialised drill cluster at `$TEMP/pgdata-pitr` (create it with
+  `initdb -D %TEMP%\pgdata-pitr -U postgres --auth=trust`);
+- **Windows only**: the drill uses `robocopy`, `cmd /c copy` and `exit /b 1`, and the
+  PowerShell/cmd quoting that goes with them. It is not a POSIX script.
+- It uses fixed ports **55440** (source) and **55441** (recovered). Any stale listener on
+  those ports makes the run meaningless, so the drill stops both data directories first
+  and fails loudly if the source survives the simulated loss.
 
 | Step | Result |
 | --- | --- |

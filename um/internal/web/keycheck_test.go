@@ -66,10 +66,11 @@ func TestUMCMasterKeySentinelAndExplicitUpgrade(t *testing.T) {
 
 func TestUMCMasterKeyRefusesAutomaticBindingForExistingAccounts(t *testing.T) {
 	dir := t.TempDir()
-	st, err := store.OpenSQLite(filepath.Join(dir, "private", "center.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Engine-agnostic like the other two master-key tests: the sentinel behaviour must
+	// hold on the production engine too. (An earlier pass converted tests 1 and 2 but
+	// left this one opening SQLite unconditionally, while the acceptance matrix claimed
+	// `internal/web` was ported.)
+	st := openKeycheckStore(t, filepath.Join(dir, "private", "center.db"))
 	defer st.Close()
 	ctx := context.Background()
 	now := time.Now().Unix()

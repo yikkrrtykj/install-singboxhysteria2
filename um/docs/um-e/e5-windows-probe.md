@@ -72,7 +72,7 @@ It adds **no Python dependency** (it uses `psql`, which is present wherever a
 PostgreSQL Center runs) and is read-only by construction: there is no generic
 `execute()`.
 
-Verified by `um_lt_pg_verify_test.py` against a **real PostgreSQL server**: **10/10 pass**,
+Verified by `um_lt_pg_verify_test.py` against a **real PostgreSQL server**: **13 pass, 1 skipped** (the skip is the observation-shape check with no traffic rows present; it is not a silent pass). Run:
 covering schema version, core-table columns, rev-7 traffic table presence, empty-result
 handling, injection-safe literal quoting, and DSN decomposition (password never reaches
 argv). One assertion was corrected during the work: applying `schema_postgres.sql` by
@@ -130,7 +130,16 @@ one that speaks to the production engine.
 
 ## Status
 
-**E5 remains NOT-RUN *in this environment***, because the PostgreSQL job must actually pass in CI first, and because no real Windows
-GUI client is available here. The blocking condition has narrowed substantially: the
-SQLite coupling is gone and a PostgreSQL job now exists, so the remaining question is
-whether that job runs green — not whether the path is buildable at all.
+**Status, stated precisely.**
+
+- **Linux real-protocol chain against a PostgreSQL Center: VERIFIED in CI.** The job
+  `real-protocol-traffic-lab-postgres` runs green, and because the lab aborts at the
+  first failed stage, green means **all 15 stages** passed against PostgreSQL.
+- **Real Windows GUI client: NOT-RUN.** No Clash Verge Rev / Mihomo GUI is available in
+  this environment. The Windows *service* contract (SCM/DPAPI/R1) is covered by
+  `windows-service-r1-lab`, but the GUI client is not.
+- **Local Windows sing-box probe: recorded, not a gate.** The probe above shows the path
+  is tractable on Windows; it does not qualify a client.
+
+So E5 is no longer blocked on "the lab is SQLite-bound" (that is fixed) nor on "there is
+no Linux runner" (CI has one). It is blocked only on the Windows GUI client.

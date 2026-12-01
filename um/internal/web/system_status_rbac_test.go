@@ -140,6 +140,15 @@ func TestSystemStatusHTTPIsPlatformAdminOnly(t *testing.T) {
 	if status == http.StatusOK {
 		t.Fatalf("an EVENT ADMIN read the platform system status over HTTP (body=%s)", raw)
 	}
+	// Same bar as the viewer: a specific refusal code, not merely "anything but 200"
+	// (a 500 would mean the route crashed rather than being protected), and no
+	// infrastructure fields in the refusal body.
+	if status != http.StatusForbidden && status != http.StatusNotFound {
+		t.Fatalf("event_admin status=%d, want 403 or 404 (no existence leak); body=%s", status, raw)
+	}
+	if containsAny(string(raw), "pool", "durability", "disk_pressure", "thresholds", "quarantine") {
+		t.Fatalf("the event_admin refusal body leaked infrastructure fields: %s", raw)
+	}
 
 	// platform admin: allowed, and the payload carries the computed blocks.
 	status, raw = doRequest(t, tw, platformClient, http.MethodGet, "/api/v1/system/status", platformCSRF, nil)

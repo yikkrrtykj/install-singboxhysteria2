@@ -59,15 +59,11 @@ func TestFrozenQuotaConstants(t *testing.T) {
 		want     int64
 		contract string
 	}{
-		// The contract gives a LADDER for this one: "200 planning; hard 250 on >=60 GB,
-		// 150 hard on 40 GB policy B". A single constant has to pick a tier, so the
-		// assertion is that it equals one of the CONTRACTED tiers — not that it equals
-		// the largest. (This build ships the conservative 40 GB tier; a deployment with
-		// more disk would raise it, which is an Owner/ops decision, not a code default.)
-		{"MaxActiveNodesAllEvents", MaxActiveNodesAllEvents, 150, "05 §4.1: one of {250 (>=60 GB), 150 (40 GB)"},
-		{"MaxActiveNodesPerEvent", MaxActiveNodesPerEvent, 100, "05 §4.1 per event 100"},
-		{"MaxArchivedEventsWithData", MaxArchivedEventsWithData, 10, "05 §4.1 archived 10"},
-		{"MaxEventsCatalog", MaxEventsCatalog, 50, "05 §4.1 catalog 50"},
+		// The contract gives a LADDER for this constant: "200 planning; hard 250 on
+		// >=60 GB, 150 hard on 40 GB policy B". It is checked separately below against
+		// the set of CONTRACTED tiers, so this build may ship either tier without
+		// weakening anything — but it may never ship a value outside the ladder.
+		{"MaxActiveNodesAllEvents", MaxActiveNodesAllEvents, 150, "05 §4.1 (40 GB policy-B tier)"},
 	}
 	for _, tc := range cases {
 		if tc.got != tc.want {
@@ -75,13 +71,30 @@ func TestFrozenQuotaConstants(t *testing.T) {
 				tc.name, tc.got, tc.contract, tc.want)
 		}
 	}
-	// The all-events node quota must be one of the contracted tiers, whichever tier
-	// the build selects.
-	switch MaxActiveNodesAllEvents {
-	case 250, 150:
-	default:
+	// The all-events node quota must be one of the contracted tiers, whichever tier the
+	// build selects. This is the ONLY place that decides that: pinning an exact value in
+	// the table AND accepting a set here would mean the set branch could never run.
+	contracted := map[int64]string{
+		250: ">=60 GB hard quota",
+		150: "40 GB policy-B hard quota",
+	}
+	if _, ok := contracted[MaxActiveNodesAllEvents]; !ok {
 		t.Fatalf("MaxActiveNodesAllEvents = %d, which is not a contracted tier (250 on >=60 GB or 150 on 40 GB)",
 			MaxActiveNodesAllEvents)
+	}
+	// The other three quotas are single frozen values with no ladder.
+	for _, pinned := range []struct {
+		name string
+		got  int64
+		want int64
+	}{
+		{"MaxActiveNodesPerEvent", MaxActiveNodesPerEvent, 100},
+		{"MaxArchivedEventsWithData", MaxArchivedEventsWithData, 10},
+		{"MaxEventsCatalog", MaxEventsCatalog, 50},
+	} {
+		if pinned.got != pinned.want {
+			t.Fatalf("%s = %d, want %d", pinned.name, pinned.got, pinned.want)
+		}
 	}
 }
 
@@ -89,7 +102,9 @@ func TestFrozenQuotaConstants(t *testing.T) {
 func TestFrozenPlanningBasis(t *testing.T) {
 	const gib = int64(1024 * 1024 * 1024)
 	if ActiveOnlyPlanningPayloadBytes != 5*gib {
-		t.Fatalf("ActiveOnlyPlanningPayloadBytes = %d, want 5 GiB (05 §4.2 planning basis)",
+		t.Fatalf("ActiveOnlyPlanningPayloadBytes = %d, want 5 GiB "+
+			"(basis: 05 §4 quota table + B2 clarification C3; restated in "+
+			"docs/um/um-lt-capacity.md and the UM-E owner decision)",
 			ActiveOnlyPlanningPayloadBytes)
 	}
 	if OverlapBudgetMultiplier != 2 {
