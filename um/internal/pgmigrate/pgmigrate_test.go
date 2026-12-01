@@ -22,6 +22,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -179,6 +180,29 @@ func TestMigrationEndToEnd(t *testing.T) {
 	// Receipt exists and is protected. POSIX mode bits are meaningful only on
 	// Unix; on Windows the protection is the closed DACL enforced by fileguard,
 	// so the portable assertion is the fileguard check itself.
+	// Contract 14 §7.3: the tool must DECLARE the cutover rollback class so the operator
+	// can record it as evidence. A successful migration into an empty target is Class 1;
+	// if this field silently disappeared, the cutover would have no recorded class.
+	receiptRaw, readErr := os.ReadFile(receipt)
+	if readErr != nil {
+		t.Fatalf("read receipt: %v", readErr)
+	}
+	var declared struct {
+		RollbackClass       int    `json:"rollback_class"`
+		RollbackClassReason string `json:"rollback_class_reason"`
+	}
+	if jsonErr := json.Unmarshal(receiptRaw, &declared); jsonErr != nil {
+		t.Fatalf("parse receipt: %v", jsonErr)
+	}
+	if declared.RollbackClass != 1 {
+		t.Fatalf("receipt declares rollback_class=%d, want 1 (migration into an empty "+
+			"target, contract 14 §7.3)", declared.RollbackClass)
+	}
+	if declared.RollbackClassReason == "" {
+		t.Fatal("receipt declares a rollback class but no reason, so the operator cannot " +
+			"justify the recorded class")
+	}
+
 	if _, err := os.Stat(receipt); err != nil {
 		t.Fatalf("receipt missing: %v", err)
 	}
@@ -208,6 +232,12 @@ func TestMigrationEndToEnd(t *testing.T) {
 		}
 		if !strings.Contains(verifyErr.Error(), "digest") {
 			t.Fatalf("verification failed for the wrong reason: %v", verifyErr)
+		}
+		// Contract 14 §7.3: a verification mismatch puts the cutover in Class 3, and the
+		// tool must SAY so — the operator records the class, and "treat as not migrated,
+		// re-run from an empty target" is the only permitted action.
+		if !strings.Contains(verifyErr.Error(), "rollback_class=3") {
+			t.Fatalf("a verification mismatch did not declare rollback_class=3: %v", verifyErr)
 		}
 		// Restore so later assertions see the migrated state.
 		if _, err := pg.DBForTest().ExecContext(ctx,

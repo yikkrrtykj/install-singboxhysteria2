@@ -196,7 +196,12 @@ func Run(source, dest, receiptPath, verifyReceipt string, batch int, dryRun, res
 	}
 
 	receipt := receiptDoc{
-		Tool:           "um-pg-migrate",
+		Tool: "um-pg-migrate",
+		// A successful run writes into an EMPTY target (a non-empty destination is
+		// refused earlier), so no PG-runtime write existed before it: Class 1.
+		RollbackClass: 1,
+		RollbackClassReason: "migrated into an empty target; no PostgreSQL-runtime write " +
+			"accepted before this run (contract 14 §7.3 Class 1)",
 		GeneratedAt:    time.Now().UTC().Format(time.RFC3339),
 		SourcePathHash: sourceDigest,
 		SourceSchema:   version,
@@ -264,7 +269,9 @@ func Run(source, dest, receiptPath, verifyReceipt string, batch int, dryRun, res
 		// content digests MUST match too. The singleton state tables are replaced
 		// rather than copied, so their digests are recorded but not compared.
 		if dstDigest != table.ContentDigest && !isReplacedTable(table.Name) {
-			return fmt.Errorf("verify %s: content digest mismatch (source %s, destination %s)",
+			return fmt.Errorf("verify %s: content digest mismatch (source %s, destination %s) "+
+				"[rollback_class=3: treat the target as NOT migrated; re-run from an empty "+
+				"target — never patch rows to make verification green]",
 				table.Name, shortDigest(table.ContentDigest), shortDigest(dstDigest))
 		}
 		receipt.Tables[i].DestRows = dstRows
@@ -274,18 +281,30 @@ func Run(source, dest, receiptPath, verifyReceipt string, batch int, dryRun, res
 	if err := writeReceipt(receiptPath, receipt); err != nil {
 		return err
 	}
-	log.Printf("migration complete in %s; receipt=%s", time.Since(start).Round(time.Second), receiptPath)
+	log.Printf("migration complete in %s; receipt=%s; rollback_class=%d (%s)",
+		time.Since(start).Round(time.Second), receiptPath,
+		receipt.RollbackClass, receipt.RollbackClassReason)
 	return nil
 }
 
 type receiptDoc struct {
-	Tool            string         `json:"tool"`
-	GeneratedAt     string         `json:"generated_at"`
-	SourcePathHash  string         `json:"source_path_sha256"`
-	SourceSchema    int            `json:"source_schema_version"`
-	DestSchema      int            `json:"dest_schema_version"`
-	DurationSeconds int64          `json:"duration_seconds"`
-	Tables          []tableReceipt `json:"tables"`
+	Tool string `json:"tool"`
+	// RollbackClass is the cutover rollback class this run would be in, per contract
+	// `14` §7.3. The contract REQUIRES the tool to print it so the operator can record it
+	// as cutover evidence:
+	//   1 = migration into an empty target, no PG-runtime write accepted yet
+	//   3 = verification failed, so the target must be treated as NOT migrated
+	//   2 = PG runtime has durably written; unreachable from this tool by construction
+	//       (a fresh migration refuses a non-empty target), and it is an Owner-visible
+	//       event handled at cutover, never a reverse migration.
+	RollbackClass       int            `json:"rollback_class"`
+	RollbackClassReason string         `json:"rollback_class_reason"`
+	GeneratedAt         string         `json:"generated_at"`
+	SourcePathHash      string         `json:"source_path_sha256"`
+	SourceSchema        int            `json:"source_schema_version"`
+	DestSchema          int            `json:"dest_schema_version"`
+	DurationSeconds     int64          `json:"duration_seconds"`
+	Tables              []tableReceipt `json:"tables"`
 }
 
 type tableReceipt struct {
@@ -637,7 +656,9 @@ func verifyOnly(ctx context.Context, src *sql.DB, dest, receiptPath string, plan
 				return fmt.Errorf("verify %s digest: %w", table.name, err)
 			}
 			if dstDigest != want.VerifiedDigest {
-				return fmt.Errorf("%s: destination content digest %s does not match the receipt %s",
+				return fmt.Errorf("%s: destination content digest %s does not match the "+
+					"receipt %s [rollback_class=3: treat the target as NOT migrated; re-run "+
+					"from an empty target — never patch rows to make verification green]",
 					table.name, shortDigest(dstDigest), shortDigest(want.VerifiedDigest))
 			}
 		}
