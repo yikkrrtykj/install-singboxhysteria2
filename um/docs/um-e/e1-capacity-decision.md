@@ -21,6 +21,27 @@ The contract allows node cadence anywhere in **30–300 s** (`04` rev-7 L486: "r
 120..600 s for the frozen 30..300 s cadence"). So **120 s and 300 s are contract-legal
 values**, not workarounds.
 
+## THE FULL 30-DAY WINDOW, STORED — no projection at all
+
+`UM_E_CAPACITY_FULL=1 UM_E_CAPACITY_CADENCE=120 UM_E_CAPACITY_NODES=150
+UM_E_CAPACITY_DAYS=30` stores the COMPLETE planning window and measures it:
+
+```
+FULL 30-DAY RESULT (stored, not projected):
+  nodes=150 days=30 cadence=120s
+  snapshots rows = 3,240,000 (all present)
+  snapshots physical size = 3.68 GiB
+  per row = 1220.6 B
+  whole database (all Center tables) = 3.76 GiB
+  ingest duration = 36m22s
+  VERDICT: snapshots fit the 5 GiB active basis at this cadence (MEASURED)
+```
+
+This closes the last E1 gap. The earlier 1-day projection said 3.69 GiB; the actual
+stored month measured **3.68 GiB** — the projection was accurate to ~0.3 %, and the
+number is now observed rather than derived. **120 s is confirmed, by measurement, to
+fit the frozen 5 GiB active basis with the whole database at 3.76 GiB.**
+
 ## rev-7 traffic tables — now MEASURED (previously NOT-RUN)
 
 `UM_E_CAPACITY=1 go test -run TestPostgresTrafficCapacityMeasurement` seeds **150 nodes
