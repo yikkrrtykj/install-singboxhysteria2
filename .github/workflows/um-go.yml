@@ -223,6 +223,12 @@ jobs:
           UM_E_SOAK: '1'
           UM_E_SOAK_SECONDS: '120'
         run: go test -count=1 -v -timeout 10m -run 'TestPostgresSoak' ./internal/store
+      - name: lock ordering under contention (E2, contract 13 §6)
+        # Proves the documented lock order survives real contention with ZERO deadlocks,
+        # and first proves the 40P01 detector itself works (otherwise the gate could pass
+        # without detecting anything).
+        run: go test -count=1 -v -run 'TestLockOrder|TestDeadlockDetector|TestNoTransactionTakesTwoBootLocks|TestPurgeAndEnrollDoNotDeadlock' ./internal/store
+
       - name: load, concurrency and ambiguous-commit gates (E4)
         env:
           UM_E_LOAD: '1'

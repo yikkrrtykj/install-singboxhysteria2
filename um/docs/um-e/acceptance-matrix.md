@@ -29,7 +29,7 @@ on this hardware; `NOT-RUN` = no evidence yet; `FAIL` = measured and failing;
 | Offline v17 → PostgreSQL migration | **VERIFIED-IN-ISOLATION** | `TestMigrationEndToEnd`: source SHA-256 unchanged, digests match, revoked node stays revoked, consumed recovery code stays consumed, epoch non-regression, sequences resynced, non-empty destination refused, receipt re-verified |
 | Migration content digests actually compared | **VERIFIED-IN-ISOLATION** | order-independent multiset digests over the WHOLE table on both sides; a mismatch fails the run. (Review found the old code recorded but never compared them.) |
 | Migration rollback classes exercised | **NOT-RUN** | documented in contract `14` §5; no drill yet |
-| Concurrency / lock-order tests | **NOT-RUN** | contract `13` §6 ordering documented but not exercised under contention |
+| Concurrency / lock-order tests | **VERIFIED-IN-ISOLATION** | `internal/store/lock_order_test.go` drives the documented order from several directions at once (node_boot FOR UPDATE, enroll_tokens, nodes/revoke, node_keys, plus purge-vs-mutation) and requires **zero 40P01 deadlocks**; a separate probe **induces a real deadlock** to prove the detector works, so the gate cannot pass vacuously. |
 
 ## E1 — capacity
 
