@@ -97,8 +97,9 @@ type Manifest struct {
 
 // Options configures one backup.
 type Options struct {
-	// DSN is the PostgreSQL connection string for the CENTER database. It is used
-	// only as `pg_dump`'s --dbname argument and is never logged or serialized.
+	// DSN is the PostgreSQL connection string for the CENTER database. Its components
+	// are decomposed into libpq PG* environment variables for the child process, so
+	// the credential never appears in argv; it is never logged or serialized.
 	DSN string
 	// OutDir receives the artifact set.
 	OutDir string
@@ -601,8 +602,10 @@ func addFileToTar(tw *tar.Writer, path, name string) error {
 	return nil
 }
 
-// Verify re-checks a published artifact: manifest parses, every recorded digest
-// matches, and (when a key is given) the payload decrypts.
+// Verify re-checks a published artifact: the manifest parses, the payload's
+// recomputed SHA-256 matches the manifest, and the manifest's encrypted flag agrees
+// with whether a key was supplied. It does NOT attempt a full decryption — the
+// restore drill exercises that path.
 func Verify(payloadPath, manifestPath string, key []byte) error {
 	raw, err := os.ReadFile(manifestPath)
 	if err != nil {

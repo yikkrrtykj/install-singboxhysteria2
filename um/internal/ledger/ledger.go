@@ -20,8 +20,10 @@
 //	hash chain    each record commits to its predecessor (SHA-256)
 //	durability    write + fsync before returning; the caller commits the DB
 //	              transaction only after Append returns
-//	idempotent    re-appending the same (seq, record_hash) is a no-op, so a
-//	              retry after an ambiguous failure cannot fork the chain
+//	idempotent    a retry of the fact CURRENTLY AT THE HEAD is a no-op, so the
+//	              common ambiguous-failure retry cannot fork the chain. A retry of
+//	              an older fact after further appends is treated as a new fact: the
+//	              ledger cannot distinguish it from a legitimate repeat.
 //	checkpoint    Ed25519-signed head (seq + hash), stored separately, so a
 //	              truncated or rewound ledger is detectable
 //	latestness    a *valid* chain is not necessarily the *newest*: comparisons

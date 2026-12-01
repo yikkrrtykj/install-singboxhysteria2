@@ -174,7 +174,9 @@ because they change what may be claimed:
 | `stripDSN` truncated the whole message at `postgres://`, destroying the diagnostic | **FIXED (round 23)** — single-pass redaction of the userinfo / `password=` only, keeping scheme and host |
 | P3-15 `dsnEnv` ignored unsupported libpq parameters (connect_timeout, options, application_name) | **FIXED (round 26)** — such a DSN is REJECTED outright instead of silently dropped; a test pins it |
 | P3-16 the overwrite guard had a TOCTOU window (two concurrent backups could both pass) | **FIXED (round 26)** — the artifact names are reserved with `O_EXCL`, and a failed attempt removes only the placeholders IT created (the first version deleted a pre-existing good backup, caught by the test) |
-| P3-14, P3-19, P3-20 | **OPEN** — recorded, not fixed |
+| P3-14 the ledger doc claimed full `(seq, record_hash)` idempotency | **FIXED (round 27)** — the doc now states the real semantics (a retry of the fact at the HEAD is a no-op; a retry of an older fact is a new fact) |
+| P3-19 stale comments (`Options.DSN` described as pg_dump's `--dbname`; `Verify` claimed to decrypt) | **FIXED (round 27)** — both now describe what the code does |
+| P3-20 (matrix wording precision) | **ADDRESSED** — every cell above now states scope and evidence explicitly; cells that could not be supported were downgraded rather than left optimistic |
 
 **The implementation is therefore NOT complete, and no qualification is claimed.**
 The E0 migration itself, the retention lifecycle, the load/soak/crash gates and the
