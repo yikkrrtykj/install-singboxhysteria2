@@ -174,16 +174,39 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	if keep <= 0 {
 		keep = 2 // frozen contract: two verified local backups
 	}
+	if err := os.MkdirAll(opts.OutDir, 0o700); err != nil {
+		return Result{}, fmt.Errorf("backup: create out dir: %w", err)
+	}
 	// Refuse to reuse an existing artifact name. Overwriting before verification
 	// could destroy the last good backup, which is precisely what the retention
 	// rule exists to prevent.
-	for _, suffix := range []string{".payload", ".manifest.json"} {
-		if _, err := os.Stat(filepath.Join(opts.OutDir, name+suffix)); err == nil {
-			return Result{}, fmt.Errorf("backup: artifact %q already exists; refusing to overwrite", name)
+	// Reserve both artifact names ATOMICALLY. A plain Stat-then-write has a
+	// time-of-check/time-of-use window in which two concurrent backups could both
+	// pass the check and one would silently overwrite the other.
+	var created []string
+	cleanup := func() {
+		for _, path := range created {
+			_ = os.Remove(path)
 		}
 	}
-	if err := os.MkdirAll(opts.OutDir, 0o700); err != nil {
-		return Result{}, fmt.Errorf("backup: create out dir: %w", err)
+	for _, suffix := range []string{".payload", ".manifest.json"} {
+		reserved := filepath.Join(opts.OutDir, name+suffix)
+		handle, err := os.OpenFile(reserved, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			// Remove ONLY the placeholders THIS call created. Removing the reserved
+			// names unconditionally would delete a pre-existing good backup — the exact
+			// thing this guard exists to protect.
+			cleanup()
+			if os.IsExist(err) {
+				return Result{}, fmt.Errorf("backup: artifact %q already exists; refusing to overwrite", name)
+			}
+			return Result{}, fmt.Errorf("backup: reserve artifact %q: %w", name, err)
+		}
+		created = append(created, reserved)
+		if closeErr := handle.Close(); closeErr != nil {
+			cleanup()
+			return Result{}, fmt.Errorf("backup: reserve artifact %q: %w", name, closeErr)
+		}
 	}
 	workDir := filepath.Join(opts.OutDir, ".work-"+name)
 	if err := os.MkdirAll(workDir, 0o700); err != nil {
@@ -218,6 +241,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		payloadPath = filepath.Join(workDir, "payload.enc")
 	}
 	if err := writeTarGz(dumpPath, opts.LedgerPath, checkpointPath, payloadPath, opts.EncryptionKey); err != nil {
+		cleanup()
 		return Result{}, err
 	}
 
@@ -392,7 +416,29 @@ func dsnEnv(dsn string) ([]string, error) {
 	} else {
 		env = append(env, "PGSSLMODE=prefer")
 	}
+	// Every other libpq parameter must be REJECTED rather than dropped: silently
+	// ignoring connect_timeout / options / application_name / a unix-socket host
+	// would make pg_dump connect differently from the Center while appearing to work.
+	if unsupported := unsupportedDSNParams(parsed.Query()); len(unsupported) > 0 {
+		return nil, fmt.Errorf("backup: dsn uses parameters this tool cannot translate safely: %s",
+			strings.Join(unsupported, ", "))
+	}
 	return env, nil
+}
+
+// translatedDSNParams is the closed set dsnEnv understands.
+var translatedDSNParams = map[string]bool{"sslmode": true}
+
+// unsupportedDSNParams lists any query parameter outside that set.
+func unsupportedDSNParams(query url.Values) []string {
+	var out []string
+	for key := range query {
+		if !translatedDSNParams[strings.ToLower(key)] {
+			out = append(out, key)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // writeTarGz streams the dump (and optional ledger) into one gzip'd tar, then

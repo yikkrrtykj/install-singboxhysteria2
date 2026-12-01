@@ -297,3 +297,31 @@ func TestBackupRequiresAVerifiedCheckpoint(t *testing.T) {
 		t.Fatalf("error does not name the missing checkpoint: %v", err)
 	}
 }
+
+// TestUnsupportedDSNParamsAreRefused proves a DSN parameter this tool cannot
+// translate is REJECTED instead of silently dropped (P3-15). Silently ignoring
+// connect_timeout/options/application_name would make pg_dump connect differently
+// from the Center while appearing to work.
+func TestUnsupportedDSNParamsAreRefused(t *testing.T) {
+	cases := []string{
+		"postgres://u:p@h:5432/db?sslmode=disable&connect_timeout=5",
+		"postgres://u:p@h/db?options=-csearch_path%3Dx",
+		"postgres://u:p@h/db?application_name=probe",
+	}
+	for _, dsn := range cases {
+		if _, err := dsnEnv(dsn); err == nil {
+			t.Fatalf("unsupported DSN params were accepted: %s", dsn)
+		}
+	}
+	// The supported form still works, and no credential leaks into argv-shaped data.
+	env, err := dsnEnv("postgres://u:p@h:5432/db?sslmode=disable")
+	if err != nil {
+		t.Fatalf("supported dsn rejected: %v", err)
+	}
+	joined := strings.Join(env, " ")
+	for _, want := range []string{"PGHOST=h", "PGPORT=5432", "PGUSER=u", "PGPASSWORD=p", "PGDATABASE=db", "PGSSLMODE=disable"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("env missing %s: %s", want, joined)
+		}
+	}
+}
