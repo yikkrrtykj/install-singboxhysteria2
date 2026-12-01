@@ -21,6 +21,24 @@ The contract allows node cadence anywhere in **30–300 s** (`04` rev-7 L486: "r
 120..600 s for the frozen 30..300 s cadence"). So **120 s and 300 s are contract-legal
 values**, not workarounds.
 
+## rev-7 traffic tables — now MEASURED (previously NOT-RUN)
+
+`UM_E_CAPACITY=1 go test -run TestPostgresTrafficCapacityMeasurement` seeds **150 nodes
+x 2 inbounds x 96 buckets/day** (the fixed 900 s bucket) and measures both rev-7 tables:
+
+| Relation | Rows (1 day) | Bytes | Per row | 30-day projection |
+| --- | --- | --- | --- | --- |
+| `traffic_observation_buckets` | 7,200 | 4,284,416 | **595.1 B** | 216,000 rows ≈ **0.12 GiB** |
+| `traffic_observation_reports` | 3,600 | 2,400,256 | **666.7 B** | 108,000 rows ≈ **0.07 GiB** |
+| **total traffic** | | | | **≈ 0.19 GiB** |
+
+**Conclusion: the traffic side is NOT the capacity risk.** At this shape it is ~0.19 GiB
+against the snapshot table's 3.69–8.27 GiB — roughly **2–5 %** of the snapshot cost. The
+earlier "rev-7 traffic capacity NOT-RUN" gap is now measured, and it does not change the
+decision: cadence remains the lever because `snapshots` dominates.
+
+(Measured sample is 1 day with an explicit projection; not a full-month PASS.)
+
 ## Storage engineering was measured and ruled out
 
 | Change | Measured effect |
