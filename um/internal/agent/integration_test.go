@@ -67,9 +67,16 @@ func startAgentCenter(t *testing.T) *agentCenter {
 	t.Helper()
 	dir := t.TempDir()
 	db := filepath.Join(dir, "private", "center.db")
-	st, err := store.OpenSQLite(db)
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
+	// Engine-agnostic: the agent's end-to-end path must hold on the production engine.
+	var st *store.Store
+	if store.TestEngineFromEnv() == store.TestEnginePostgres {
+		st = store.OpenForTestAt(t, "agent:"+db)
+	} else {
+		var openErr error
+		st, openErr = store.OpenSQLite(db)
+		if openErr != nil {
+			t.Fatalf("store.Open: %v", openErr)
+		}
 	}
 	schemas, err := schema.Load(testContracts)
 	if err != nil {
