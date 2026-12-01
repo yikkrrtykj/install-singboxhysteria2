@@ -130,7 +130,47 @@ def traffic_reports(psql: str, dsn: str, limit: int = 200) -> list:
 
 
 def traffic_observations(psql: str, dsn: str, limit: int = 500) -> list:
-    """The rev-7 normalized per-inbound observation rows, newest first."""
-    return fetch_rows(psql, dsn,
-                       "SELECT * FROM traffic_observations "
-                       "ORDER BY id DESC LIMIT %d" % int(limit))
+    """The rev-7 normalized per-inbound observations, with their report context.
+
+    This MUST mirror the SQLite helper exactly: it LEFT JOINs the report row and
+    aliases `source_epoch`, `report_sequence`, `report_availability` and
+    `report_freshness`. The lab's `traffic_series()` aggregates on
+    `(source_epoch, inbound_tag)`, so a bare `SELECT *` silently yields no series and
+    trips the "center store normalized a ... series" assertion.
+    """
+    return fetch_rows(psql, dsn, (
+        "SELECT o.*, r.source_epoch AS source_epoch, "
+        "r.sequence AS report_sequence, "
+        "r.availability AS report_availability, "
+        "r.freshness AS report_freshness "
+        "FROM traffic_observations o "
+        "LEFT JOIN traffic_observation_reports r "
+        "ON r.report_row_id = o.report_row_id "
+        "ORDER BY o.id LIMIT %d") % int(limit))
+
+
+def traffic_series(observations: list) -> dict:
+    """Aggregate observations into (source_epoch, inbound) series.
+
+    Deliberately a port of `um_lt_lab_lib.traffic_series` so the PostgreSQL path
+    aggregates identically to the SQLite path.
+    """
+    series = {}
+    for row in observations:
+        epoch = row.get("source_epoch")
+        tag = row.get("inbound_tag")
+        if not epoch or not tag:
+            continue
+        key = (epoch, tag)
+        entry = series.setdefault(key, {
+            "source_epoch": epoch,
+            "inbound_tag": tag,
+            "kind": row.get("kind"),
+            "uplink": 0,
+            "downlink": 0,
+            "rows": 0,
+        })
+        entry["uplink"] += int(row.get("uplink_observed_lower_bound_bytes") or 0)
+        entry["downlink"] += int(row.get("downlink_observed_lower_bound_bytes") or 0)
+        entry["rows"] += 1
+    return series

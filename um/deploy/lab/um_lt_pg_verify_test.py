@@ -115,6 +115,25 @@ class LiveCatalogTests(unittest.TestCase):
                               "SELECT 1 AS x WHERE false")
         self.assertEqual(rows, [])
 
+    def test_traffic_observation_reader_carries_the_report_join(self):
+        """The lab aggregates series on (source_epoch, inbound_tag).
+
+        `source_epoch` lives on the REPORT row, not the observation row, so the reader
+        must LEFT JOIN exactly like the SQLite helper does. A bare `SELECT *` produced
+        zero series and tripped the lab's "normalized a series" assertion — the reason
+        the PostgreSQL lab job first failed.
+        """
+        rows = pgv.traffic_observations(self.psql, self.dsn, limit=5)
+        required = {"id", "inbound_tag", "kind", "source_epoch",
+                    "report_sequence", "report_availability", "report_freshness"}
+        for row in rows:
+            self.assertTrue(required <= set(row),
+                            "observation row missing %s" % (required - set(row)))
+        # traffic_series must therefore be able to build a keyed series.
+        series = pgv.traffic_series(rows)
+        for key in series:
+            self.assertEqual(len(key), 2, "series key must be (source_epoch, tag)")
+
     def test_literal_quoting_is_injection_safe(self):
         # A quote in the value must not break out of the literal.
         self.assertFalse(pgv.table_exists(self.psql, self.dsn, "x' OR '1'='1"))
