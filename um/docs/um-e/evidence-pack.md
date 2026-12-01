@@ -192,6 +192,28 @@ backup unrecoverable past that point with nothing to say so.
 `archive_mode = on`, PostgreSQL binaries under `$TEMP/pg17/pgsql/bin`, Windows-style
 `cmd /c copy` archive commands. Ports are fixed at 55442.)
 
+### E7 — secrets do not reach the write-ahead log
+
+```
+UM_E_WAL_PRIVACY=1 UM_E_WAL_DIR=<cluster>/pg_wal \
+  UM_TEST_POSTGRES_DSN=... go test ./internal/store -run TestWALNeverContainsSecrets -v
+```
+
+Real Center operations run with sentinels in the environment (DSN password, master key,
+admin token); then **every retained WAL segment** is scanned.
+
+| Check | Result |
+| --- | --- |
+| DSN password / master key / admin token in WAL | **absent** (21 segments scanned) |
+| scanner self-check (deliberately written sentinel) | **found** — so the empty result is meaningful |
+
+Anything written to WAL is also in every physical base backup and every PITR replay, which
+is why this matters beyond the database itself.
+
+*Not in CI*: the CI PostgreSQL runs in a service container, so its `pg_wal` directory is
+not on the job filesystem. The sweep therefore needs a locally-run cluster (or a
+host-mounted data directory) and is reproduced manually with the command above.
+
 ## What is NOT covered here
 
 - **Real Windows GUI client** (Clash Verge Rev / Mihomo): no such client here. The

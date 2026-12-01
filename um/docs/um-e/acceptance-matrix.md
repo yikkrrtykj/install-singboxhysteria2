@@ -126,7 +126,7 @@ at ≈1.65 GiB.
 | Transaction isolation is READ COMMITTED | **VERIFIED-IN-ISOLATION** | `SHOW transaction_isolation` |
 | Operational-output privacy: DSN password | **VERIFIED-IN-ISOLATION** | `cmd/um-center/privacy_audit_test.go` runs the REAL binary with a sentinel password in the DSN; the failing-start output is 270 B of diagnostics with **no credential**. |
 | Operational-output privacy: ledger / admin-auth content | **VERIFIED-IN-ISOLATION** | `TestCenterOutputNeverEchoesLedgerSecret` / `TestCenterOutputNeverEchoesAdminToken` run the real binary against a **reachable** database (the P2-11 vacuity is fixed): each embeds a sentinel in a corrupt ledger record / malformed admin-auth file, asserts the **sentinel never appears** in the output, and asserts the failure is **attributable to that loader** (the output must mention `ledger` / `admin`), proving the loader actually ran. |
-| Full privacy audit (frontend screenshots, WAL contents, off-host artifacts) | **NOT-RUN** | the operational-output surface above is covered; the frontend/artifact/WAL sweep is not |
+| Privacy: **WAL contents** | **VERIFIED-IN-ISOLATION** | `TestWALNeverContainsSecrets` (`UM_E_WAL_PRIVACY=1`, `UM_E_WAL_DIR=<cluster>/pg_wal`) runs real Center operations with sentinels in the environment (DSN password, master key, admin token), scans **every retained WAL segment**, and requires none to appear — anything in WAL is also in every physical backup and every PITR replay. The scanner **self-checks** by writing a sentinel to a table and requiring the scan to find it, so an empty result is meaningful. Observed: 21 segments scanned, no secret; probe found. |
 | Independent review of the **implementation** | **IN PROGRESS** | reviewer run started; verdict not yet returned |
 
 ## Cross-layer seam test (why NEW-1 happened, and how it is now prevented)
@@ -226,7 +226,8 @@ What remains OPEN is only:
 - **real Windows GUI client** — no such client in this environment;
 - **24 h soak** — in progress (1 h x2 already pass);
 - **off-host backup custody** and a **host deployment drill** — no authorised resources;
-- **full privacy audit** (frontend/WAL/off-host artifacts).
+- **frontend-screenshot and off-host-artifact privacy sweep** (the WAL sub-case is
+  now covered).
 
 The E3 restore-protection story is now one of the STRONGEST parts of this work, not a
 hole: an independent, fsynced ledger is written **before** the database commit, a signed
@@ -251,7 +252,7 @@ base backup + PITR is drilled and passing.
   restart, export tamper, and agent spool replay across a Center outage.
 - **NOT-RUN:** partitioning (optional optimisation; the normative global-idempotency-key
   rule is already satisfied), off-host copy, 24 h soak (in progress), real Windows GUI
-  clients, deployment drill on a real host, full privacy audit.
+  clients, deployment drill on a real host, frontend/off-host privacy sweep.
 - **OWNER-DECISION-REQUIRED:** the capacity basis tension, and anything production.
 
 Because E1 is a measured **FAIL** of an Owner-approved basis, and because the Windows
