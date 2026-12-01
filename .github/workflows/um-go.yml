@@ -235,12 +235,20 @@ jobs:
 
       - name: PostgreSQL lab verification helpers
         env:
-          UM_TEST_POSTGRES_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/um_ci?sslmode=disable
+          # The Go tests migrate into PRIVATE per-test schemas, so the public schema of
+          # the shared CI database has no Center tables. These helpers assert against the
+          # public schema (which is what a real Center database looks like), so give them
+          # their own migrated database instead of pointing at the shared one.
+          PGADMIN_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/postgres?sslmode=disable
+          UM_TEST_POSTGRES_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/um_ci_labverify?sslmode=disable
           UM_PG_BIN_DIR: /usr/lib/postgresql/17/bin
         # These tests guard the lab's PostgreSQL reader shape AND the CI wiring itself;
         # they were never wired into any workflow, so the guard could not catch a typo.
         run: |
           set -euo pipefail
+          psql "$PGADMIN_DSN" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS um_ci_labverify' || true
+          psql "$PGADMIN_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE um_ci_labverify'
+          psql "$UM_TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -q -f "$GITHUB_WORKSPACE/um/internal/store/schema_postgres.sql"
           # Run the file directly: `unittest discover` requires an importable package,
           # and um/deploy/lab is a plain script directory (no __init__.py). Anchor the
           # path on GITHUB_WORKSPACE because this job runs with cwd=um/.
