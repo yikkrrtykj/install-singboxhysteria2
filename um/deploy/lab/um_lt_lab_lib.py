@@ -822,18 +822,29 @@ def download_pinned_singbox(workdir: str, timeout: float = 300.0) -> str:
     archive_path = os.path.join(workdir, PINNED_SINGBOX_ARCHIVE)
     if not (os.path.isfile(archive_path)
             and sha256_file(archive_path) == PINNED_SINGBOX_SHA256):
-        request = urllib.request.Request(
-            PINNED_SINGBOX_URL, headers={"User-Agent": "um-lt-e2e-lab/1"})
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                data = response.read()
-        except (urllib.error.URLError, OSError) as exc:
+        # Retry: the release download has failed with transient `HTTP Error 500` from
+        # the GitHub releases endpoint, which reddened the whole protocol lab for an
+        # infrastructure blip. Retries never weaken the integrity check that follows.
+        data = None
+        last_exc = None
+        for attempt in range(1, 6):
+            request = urllib.request.Request(
+                PINNED_SINGBOX_URL, headers={"User-Agent": "um-lt-e2e-lab/1"})
+            try:
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    data = response.read()
+                break
+            except (urllib.error.URLError, OSError) as exc:
+                last_exc = exc
+                if attempt < 5:
+                    time.sleep(5 * attempt)
+        if data is None:
             raise LabError(
-                "cannot download the pinned sing-box release from %s: %s\n"
+                "cannot download the pinned sing-box release from %s after 5 attempts: %s\n"
                 "The lab needs either network access to the official GitHub "
                 "release or a pre-downloaded binary (--singbox-bin / "
                 "SINGBOX_BIN); no other network target is used."
-                % (PINNED_SINGBOX_URL, exc)) from exc
+                % (PINNED_SINGBOX_URL, last_exc)) from last_exc
         if len(data) > 128 * 1024 * 1024:
             raise LabError("downloaded sing-box archive is implausibly large "
                            "(%d bytes)" % len(data))
