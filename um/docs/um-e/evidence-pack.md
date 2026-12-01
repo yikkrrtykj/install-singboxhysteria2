@@ -97,11 +97,18 @@ UM_E_SOAK=1 UM_E_SOAK_SECONDS=180 go test ./internal/store -run TestPostgresSoak
 | `TestPostgresIngestUnderQueryPressure` | PASS |
 | `TestPostgresAmbiguousCommitRecovery` | PASS |
 | `TestPostgresDuplicateAfterDedupeExpiryStaysHealthy` | PASS |
-| `TestPostgresSoak` (3 min, this run) | PASS — `68,508 commits, 0 failed, 10,713 reads, pool 5/12, 0 waits, 0 deadlocks, dead tuples max 107, longest query 0 ms` |
+| `TestPostgresSoak` (3 min) | PASS — `68,508 commits, 0 failed, 10,713 reads, pool 5/12, 0 waits, 0 deadlocks` |
+| `TestPostgresSoak` (**1 h, second independent run**) | PASS — `1,366,770 commits, 0 failed, 214,293 reads, pool 8/12, 0 waits, 0 deadlocks, dead tuples max 149, longest query 16 ms` |
 
-Earlier longer runs are recorded in the acceptance matrix: a **full 1-hour soak**
-(1,358,337 commits, 0 failures, 0 deadlocks, 0 pool waiters) and a 25-minute re-run.
-The **24-hour** soak remains NOT-RUN.
+The **1-hour gate has now been run TWICE**, with consistent results:
+
+| Run | Result |
+| --- | --- |
+| 1-hour #1 | `1,358,337 commits, 0 failed, 0 waits, 0 deadlocks, dead tuples max 177, longest query 14 ms, no latency trend` |
+| 1-hour #2 (this round) | `1,366,770 commits, 0 failed, 214,293 reads, pool 8/12, 0 waits, 0 deadlocks, dead tuples max 149, longest query 16 ms, trend -0.0 ms → 0.1 ms` |
+
+Reproducibility across two independent hour-long runs is the meaningful signal, not a
+single sample. The **24-hour** soak remains NOT-RUN.
 
 ### E5 / E6 / E7
 
