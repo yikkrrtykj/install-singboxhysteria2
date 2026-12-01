@@ -327,6 +327,23 @@ func (s *Store) CreateAuthUser(ctx context.Context, input AuthUserInput) (AuthUs
 			return AuthUser{}, fmt.Errorf("store: create auth scope: %w", err)
 		}
 	}
+	// Creating an account IS a security fact: without this it would be the one auth
+	// mutation that leaves neither an audit row nor an independent-ledger record (the
+	// round-27 verification found exactly that gap).
+	if _, err := appendLedgerTx(ctx, tx, s, input.Now, "umc_user_created", userID,
+		ledgerDetailHash(username+"|"+input.Role)); err != nil {
+		return AuthUser{}, err
+	}
+	if err := AppendAuditTx(ctx, tx, AuditMeta{
+		Actor: auditActorFromContext(ctx, "admin"),
+		// The acting principal's role is not threaded through this API; the ROLE BEING
+		// GRANTED is the meaningful value for an account-creation audit row.
+		Role:   input.Role,
+		Action: "umc_user_created",
+		Target: userID,
+	}, "ok"); err != nil {
+		return AuthUser{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return AuthUser{}, err
 	}

@@ -48,16 +48,26 @@ func (s *Store) SecurityFactReflected(ctx context.Context, action, target string
 		return strings.EqualFold(state, "revoked"), nil
 
 	case "key_revoked":
-		// Target is the NODE id (see appendLedgerTx in b2.go); the key identity is in
-		// the detail hash, so the check is "does this node still have a revoked key".
-		var revoked int
+		// Target is the NODE id (see appendLedgerTx in b2.go); the KEY identity is only
+		// in the detail hash, so this observer cannot identify the specific key. The
+		// honest question is whether the database still holds an ACTIVE key for the
+		// node: if it does, a specific revocation cannot be proven to have been
+		// applied, and releasing on "some key was revoked at some point" would let a
+		// database that resurrected the revoked key serve again.
+		var total, active int
 		err := s.db.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM node_keys WHERE node_id = ? AND revoked_at IS NOT NULL`,
-			target).Scan(&revoked)
+			`SELECT COUNT(*), COUNT(*) FILTER (WHERE revoked_at IS NULL)
+			 FROM node_keys WHERE node_id = ?`, target).Scan(&total, &active)
 		if err != nil {
 			return false, err
 		}
-		return revoked > 0, nil
+		// A node with NO keys proves nothing about a specific key revocation, so it
+		// stays pending (quarantine). Only "keys exist and every one is revoked" is a
+		// positive identification that no revoked key is still live.
+		if total == 0 {
+			return false, nil
+		}
+		return active == 0, nil
 
 	case "event_purged":
 		var purgedAt sql.NullInt64
@@ -83,8 +93,10 @@ func (s *Store) SecurityFactReflected(ctx context.Context, action, target string
 		}
 		return archivedAt.Valid, nil
 
-	case "account_disabled":
-		// Target is the user id.
+	case "account_disabled", "umc_user_disabled":
+		// Target is the user id. `account_disabled` is the external action the mapper
+		// produces for the store's `umc_user_disabled` kind, so both spellings are
+		// accepted here.
 		var enabled sql.NullInt64
 		err := s.db.QueryRowContext(ctx,
 			`SELECT enabled FROM umc_users WHERE user_id = ?`, target).Scan(&enabled)

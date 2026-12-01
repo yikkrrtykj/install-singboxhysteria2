@@ -184,3 +184,42 @@ func testLedgerPath(t *testing.T) string {
 	t.Helper()
 	return t.TempDir() + "/security-ledger.jsonl"
 }
+
+// TestCreateAuthUserIsAuditedAndRecorded closes the gap the round-27 verification
+// found: account creation was the ONE auth mutation that produced neither an audit
+// row nor an independent-ledger fact.
+func TestCreateAuthUserIsAuditedAndRecorded(t *testing.T) {
+	st := OpenForTestOnly(t)
+	ctx := context.Background()
+	now := int64(1_700_000_000)
+	appender := &recordingAppender{}
+	st.SetLedgerAppender(appender)
+
+	if _, err := st.CreateAuthUser(ctx, AuthUserInput{
+		Username:     "audited-admin",
+		PasswordHash: "$argon2id$v=19$m=65536,t=3,p=4$c2FsdA$aGFzaA",
+		Role:         "platform_admin",
+		Now:          now,
+	}); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	facts := appender.snapshot()
+	found := false
+	for _, fact := range facts {
+		if strings.HasPrefix(fact, "umc_user_created|") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("account creation wrote no ledger fact: %v", facts)
+	}
+	var audits int
+	if err := st.DBForTest().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM admin_audit WHERE action = `+placeholder(1), "umc_user_created").
+		Scan(&audits); err != nil {
+		t.Fatalf("count audit rows: %v", err)
+	}
+	if audits == 0 {
+		t.Fatal("account creation wrote no audit row")
+	}
+}
