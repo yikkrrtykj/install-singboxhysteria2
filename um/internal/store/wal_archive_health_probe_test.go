@@ -63,8 +63,11 @@ func TestWALArchiveHealthIsClosedVocabularyAndHonest(t *testing.T) {
 				t.Fatal("the state is `failing` but no alarm code was produced; the " +
 					"management layer would have nothing to raise")
 			}
-			if health.Alarm != "wal_archive_failing" {
-				t.Fatalf("unexpected alarm code %q; the vocabulary must be closed", health.Alarm)
+			// The closed alarm vocabulary is BOTH codes the probe can emit; asserting a
+			// single one would report a correct stall alarm as a broken vocabulary.
+			if health.Alarm != "wal_archive_failing" && health.Alarm != "wal_archive_stalled" {
+				t.Fatalf("unexpected alarm code %q; the closed vocabulary is "+
+					"{wal_archive_failing, wal_archive_stalled}", health.Alarm)
 			}
 			if health.Allowed() {
 				t.Fatal("a failing archive state reported itself as allowed")

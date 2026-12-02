@@ -45,6 +45,22 @@ func TestCenterStartsWithRuntimeRole(t *testing.T) {
 	ctx := context.Background()
 
 	// ---- 1. a MIGRATED database: the runtime role must open it ----------
+	//
+	// "Migrated" means the bookkeeping table RECORDS the applied version. A schema applied by
+	// plain `psql -f schema_postgres.sql` has the tables but no version row, which the store
+	// now correctly refuses (finding: re-running migrations over populated tables). The
+	// fixture therefore records the version explicitly, which is what a migrator does.
+	superDB := openRawOrFail(t, ctx, superDSN)
+	defer superDB.Close()
+	if _, err := superDB.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS pg_schema_migrations (
+		version BIGINT PRIMARY KEY, applied_at BIGINT NOT NULL, description TEXT NOT NULL)`); err != nil {
+		t.Fatalf("create bookkeeping table: %v", err)
+	}
+	if _, err := superDB.ExecContext(ctx,
+		`INSERT INTO pg_schema_migrations(version, applied_at, description) VALUES (1, 1, 'fixture')
+		 ON CONFLICT (version) DO NOTHING`); err != nil {
+		t.Fatalf("record applied version: %v", err)
+	}
 	migrated := store.OpenPostgresForTestDSN(t, superDSN)
 	if err := migrated.Close(); err != nil {
 		t.Fatalf("close: %v", err)
@@ -106,4 +122,18 @@ func openRaw(ctx context.Context, dsn string) (*sql.DB, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+// openRawOrFail opens a plain handle for fixture statements.
+func openRawOrFail(t *testing.T, ctx context.Context, dsn string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		t.Fatalf("ping: %v", err)
+	}
+	return db
 }

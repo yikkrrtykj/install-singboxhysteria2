@@ -273,11 +273,25 @@ func (s *Store) readPostgresSchemaVersion(ctx context.Context) (int, error) {
 		return 0, undefinedTableError{}
 	}
 	var current int
+	var rows int
+	// Distinguish "no version recorded" from "version 0": an EMPTY bookkeeping table on a
+	// database that already has the Center tables means the schema was applied without
+	// recording a version, and re-running migrations would collide with the existing tables.
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT COALESCE(MAX(version), 0) FROM pg_schema_migrations`).Scan(&current); err != nil {
+		`SELECT COALESCE(MAX(version), 0), count(*) FROM pg_schema_migrations`).Scan(&current, &rows); err != nil {
 		return 0, err
 	}
+	if rows == 0 {
+		return 0, unversionedSchemaError{}
+	}
 	return current, nil
+}
+
+// unversionedSchemaError means the bookkeeping table exists but records no version.
+type unversionedSchemaError struct{}
+
+func (unversionedSchemaError) Error() string {
+	return "pg_schema_migrations exists but records no version"
 }
 
 // undefinedTableError marks "the migrations table does not exist yet" without fabricating a
@@ -300,10 +314,47 @@ func isUndefinedTable(err error) bool {
 		strings.Contains(strings.ToLower(message), "does not exist") && strings.Contains(strings.ToLower(message), "pg_schema_migrations")
 }
 
+// centerSchemaPresent reports whether the real Center tables already exist, which
+// distinguishes "a brand-new database" from "a schema applied without a version row".
+func (s *Store) centerSchemaPresent(ctx context.Context) (bool, error) {
+	// `nodes` is the root of the contract schema: every Center database has it.
+	var present *string
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT to_regclass('nodes')::text`).Scan(&present); err != nil {
+		return false, err
+	}
+	return present != nil, nil
+}
+
 func (s *Store) applyPostgresMigrations(ctx context.Context) error {
 	current, err := s.readPostgresSchemaVersion(ctx)
+	// An unversioned bookkeeping table on a database that already holds the Center schema is
+	// NOT a fresh database: refuse rather than re-migrate over populated tables.
+	if _, unversioned := err.(unversionedSchemaError); unversioned {
+		if present, pErr := s.centerSchemaPresent(ctx); pErr == nil && present {
+			return fmt.Errorf("store: this database HAS the Center schema but no " +
+				"`pg_schema_migrations` version record; refusing to re-run migrations over " +
+				"populated tables. Record the applied version as the migrator role " +
+				"(see um/deploy/postgres/roles.sql) and restart")
+		}
+	}
 	if err != nil && isUndefinedTable(err) {
-		// The migrations table does not exist: this database has never been migrated.
+		// The BOOKKEEPING table does not exist. Two very different situations produce that:
+		//
+		//   (a) a brand-new database — migrate it normally;
+		//   (b) a schema applied by `psql -f schema_postgres.sql` (or by a tool that did not
+		//       record a version), so the tables EXIST but no version row does.
+		//
+		// Treating (b) as (a) re-runs every migration against populated tables and dies with
+		// `relation "admin_audit" already exists`. An independent review reproduced exactly
+		// that. So the schema is probed first, and (b) is refused with instructions instead
+		// of being migrated.
+		if present, pErr := s.centerSchemaPresent(ctx); pErr == nil && present {
+			return fmt.Errorf("store: this database HAS the Center schema but no " +
+				"`pg_schema_migrations` version record; refusing to re-run migrations over " +
+				"populated tables. Record the applied version as the migrator role " +
+				"(see um/deploy/postgres/roles.sql) and restart")
+		}
 		// Applying the migration needs DDL, which the runtime role deliberately lacks.
 		if _, cErr := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS pg_schema_migrations (
 			version     BIGINT PRIMARY KEY,

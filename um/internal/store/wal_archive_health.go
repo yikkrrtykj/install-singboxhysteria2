@@ -110,7 +110,21 @@ func (s *Store) WALArchiveHealth(ctx context.Context) (WALArchiveHealth, error) 
 	const stalledSegmentGap = 4
 	var currentWAL string
 	_ = s.db.QueryRowContext(ctx, `SELECT pg_walfile_name(pg_current_wal_lsn())`).Scan(&currentWAL)
-	if currentWAL != "" && health.LastArchivedWAL != "" {
+	// If archiving is ON but NOTHING HAS EVER BEEN ARCHIVED, the archiver has never
+	// succeeded: either no segment has been switched yet, or the very first attempt is hung.
+	// An independent review pointed out that gating the gap check on a non-empty
+	// `last_archived_wal` left this case reporting `healthy` forever — the exact
+	// "alarm green while archive_command hangs from boot" failure. It is reported as
+	// failing, with the segment named, so an operator can look.
+	if health.LastArchivedWAL == "" {
+		health.State = WALArchiveFailing
+		health.Alarm = "wal_archive_stalled"
+		if currentWAL != "" {
+			health.LastFailedWAL = currentWAL
+		}
+		return health, nil
+	}
+	if currentWAL != "" {
 		if gap := walSegmentGap(health.LastArchivedWAL, currentWAL); gap > stalledSegmentGap {
 			health.State = WALArchiveFailing
 			health.Alarm = "wal_archive_stalled"

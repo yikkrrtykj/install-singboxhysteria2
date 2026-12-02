@@ -111,16 +111,39 @@ $$;
 
 -- Contract `13` §4.4(1): the runtime role must hold NO DELETE on the append-only
 -- forensic set, and no TRUNCATE anywhere. A blanket table grant is exactly how those
--- guarantees get lost, so they are revoked explicitly, by name. (route_mapping_* also has
--- a trigger, but a comment saying "append-only" is not enforcement — the grant is.)
-REVOKE UPDATE, DELETE, TRUNCATE ON
-    route_mapping_versions, route_mapping_entries,
-    event_graveyard, purge_tombstones,
-    security_ledger, retention_runs
-FROM umc_runtime;
--- Those relations are forensic: not even INSERT belongs to the serving role for the ones
--- the Center writes through dedicated paths. UPDATE/DELETE are the contract's explicit
--- prohibition; keep the rest as granted so the runtime can do its job.
+-- guarantees get lost, so they are revoked explicitly, by name.
+--
+-- TWO THINGS MAKE THIS ROBUST, and both were learned the hard way:
+--
+--   1. The revoke is GUARDED against the tables not existing yet. This script is documented
+--      to run ONCE on a fresh cluster BEFORE the migrator creates the schema; a bare
+--      `REVOKE ... ON route_mapping_versions` then fails with "relation does not exist",
+--      and with `ON_ERROR_STOP` the script ABORTS BEFORE THE REVOKE RUNS — leaving the
+--      runtime able to DELETE forensic evidence while the script looked successful. The
+--      guard makes the grant correct in either order.
+--   2. The same revoke is applied to DEFAULT PRIVILEGES, so a forensic table added by a
+--      FUTURE migration is not silently re-granted. A one-shot revoke alone only fixes the
+--      tables that exist at the moment it runs.
+DO $$
+DECLARE
+    forensic text[] := ARRAY[
+        'route_mapping_versions', 'route_mapping_entries',
+        'event_graveyard', 'purge_tombstones',
+        'security_ledger', 'retention_runs'
+    ];
+    rel text;
+BEGIN
+    FOREACH rel IN ARRAY forensic LOOP
+        IF to_regclass('public.' || quote_ident(rel)) IS NOT NULL THEN
+            EXECUTE format('REVOKE UPDATE, DELETE, TRUNCATE ON public.%I FROM umc_runtime', rel);
+        END IF;
+        -- Also cover future tables: if this relation is created later by the migrator, the
+        -- default privilege must not hand UPDATE/DELETE to the serving role.
+        EXECUTE format(
+            'ALTER DEFAULT PRIVILEGES FOR ROLE umc_migrator IN SCHEMA public REVOKE UPDATE, DELETE ON TABLES FROM umc_runtime');
+    END LOOP;
+END
+$$;
 
 -- The runtime must not be able to read server files or become another role.
 REVOKE pg_read_all_settings, pg_read_all_stats, pg_read_server_files,

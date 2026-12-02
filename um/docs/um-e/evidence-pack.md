@@ -1,10 +1,29 @@
 # UM-E — Evidence pack (per-gate run log)
 
-Consolidated record of one full gate run at implementation HEAD
-`36948429` (+ this document's commit), on
+Consolidated record of gate runs, on
 **PostgreSQL 17.8** (local isolated cluster, `fsync=on`,
 `synchronous_commit=on`, `full_page_writes=on`) and on SQLite where the engine is
 the oracle.
+
+## How to read the commit references in this document
+
+An earlier revision claimed this whole pack was one run at `36948429`. It was not: that SHA
+is an ancestor 60+ commits behind the current HEAD, and the gates added later cannot have
+been part of it. **Each gate below therefore names the HEAD it was actually observed at**,
+and where a gate has only ever been run at an older HEAD that is stated rather than implied.
+
+Two honest consequences, per contract `14` §9 ("no PASS without evidence bound to the exact
+final HEAD"):
+
+- gates whose most recent observation is bound to a HEAD other than the final one are
+  recorded as such; they are **not** PASS claims, and
+- the gates added in the last several commits (forensic grants E6.1, WAL stall alarm E3.5,
+  physical backup E5.1, SEC-16 E6.4/E6.5, exact timeouts E3.4, purge `finalizing` E2.5) are
+  individually listed with the HEAD they were verified at.
+
+Gates whose evidence predates the current HEAD and have not been re-observed there:
+`E1` capacity, `E2.1`–`E2.4`, `E2.7`–`E2.9`, `E3.2`/`E3.3`, `E4`, `E5.2`–`E5.6`, `E6.6`,
+`E7.5`. Treat those as **stale**, not verified.
 
 Reproduce with the flags listed per gate. Every gate below is **opt-in**, so CI can
 never turn an unrun gate into a green tick.

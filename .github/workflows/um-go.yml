@@ -165,7 +165,7 @@ jobs:
       - name: full suite on PostgreSQL
         run: go test -count=1 -timeout 30m ./...
       - name: PostgreSQL parity and migration gates
-        run: go test -count=1 -v -run 'TestPostgres|TestMigration' ./internal/store ./internal/pgmigrate
+        run: GATE_TIMEOUT=1800s bash "$RUNNER_TEMP/run_gate.sh" 'TestPostgres|TestMigration' ./internal/store
       - name: install a PostgreSQL 17 client matching the service container
         run: |
           set -euo pipefail
@@ -209,6 +209,47 @@ jobs:
       # `postgresql-client-17` package installed above, so "not available in this build"
       # was true of the local Windows portable build but NOT of CI. Here it is actually run:
       # a real `pg_basebackup` of the running cluster, then `pg_verifybackup` against it.
+      # E6.1 — the ROLE MATRIX GATE, on a genuinely EMPTY database, using the documented
+      # deploy order. An independent review found that NO workflow ran `roles.sql` or the
+      # role-matrix test at all, which is precisely why a fresh-deploy over-grant survived
+      # review: the script aborted on a missing relation and the revoke never ran.
+      #
+      # So this step provisions a brand-new database in the documented order
+      # (roles.sql FIRST, then the migrator applies the schema) and then asserts, executably,
+      # that the serving role cannot touch the forensic set.
+      - name: role matrix on a fresh database (E6.1)
+        env:
+          UM_E_ROLE_MATRIX: '1'
+          UM_E_FORENSIC_GRANTS: '1'
+          UM_E_SUPERUSER_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/um_roles?sslmode=disable
+          UM_E_ROLE_PASSWORDS: runtime=ci_rt_pw;migrator=ci_mg_pw;backup=ci_bk_pw;restore=ci_rs_pw;readonly_ops=ci_ro_pw
+        run: |
+          set -euo pipefail
+          export PGPASSWORD=um_ci_password
+          psql -h 127.0.0.1 -U um_ci -d um_ci -v ON_ERROR_STOP=1 <<'SQL'
+          DROP DATABASE IF EXISTS um_roles;
+          CREATE DATABASE um_roles;
+          SQL
+          # DOCUMENTED ORDER: roles first, on an EMPTY database. If roles.sql ever aborts on a
+          # missing relation again, this step fails instead of silently leaving an over-grant.
+          PGPASSWORD=um_ci_password psql -h 127.0.0.1 -U um_ci -d um_roles -v ON_ERROR_STOP=1 -q \
+            -v umc_runtime_password=ci_rt_pw -v umc_migrator_password=ci_mg_pw \
+            -v umc_backup_password=ci_bk_pw -v umc_restore_password=ci_rs_pw \
+            -v app_schema=public -f um/deploy/postgres/roles.sql
+          echo "roles.sql ran clean on an EMPTY database"
+          # Then the migrator applies the schema (this is the order the header documents).
+          psql -h 127.0.0.1 -U um_ci -d um_roles -v ON_ERROR_STOP=1 -q \
+            -f um/internal/store/schema_postgres.sql
+          psql -h 127.0.0.1 -U um_ci -d um_roles -v ON_ERROR_STOP=1 -q -c \
+            "INSERT INTO pg_schema_migrations(version,applied_at,description) VALUES (1,1,'ci') ON CONFLICT DO NOTHING;"
+          # Executable assertions: the six forensic tables and the DEFAULT PRIVILEGES half.
+          UM_TEST_POSTGRES_DSN="postgres://umc_runtime:ci_rt_pw@127.0.0.1:5432/um_roles?sslmode=disable" \
+            bash "$RUNNER_TEMP/run_gate.sh" \
+              'TestForensicTablesDenyRuntimeUpdateAndDelete|TestFutureForensicTableIsNotRegranted' ./internal/store
+          # And the full five-role matrix.
+          UM_TEST_POSTGRES_DSN="postgres://um_ci:um_ci_password@127.0.0.1:5432/um_roles?sslmode=disable" \
+            bash "$RUNNER_TEMP/run_gate.sh" 'TestRoleMatrixIsEnforced' ./internal/store
+
       - name: physical base backup + pg_verifybackup (E5.1)
         run: |
           set -euo pipefail
@@ -346,17 +387,17 @@ jobs:
         env:
           UM_E_SOAK: '1'
           UM_E_SOAK_SECONDS: '120'
-        run: go test -count=1 -v -timeout 10m -run 'TestPostgresSoak' ./internal/store
+        run: GATE_TIMEOUT=900s bash "$RUNNER_TEMP/run_gate.sh" 'TestPostgresSoak' ./internal/store
       - name: lock ordering under contention (E2, contract 13 §6)
         # Proves the documented lock order survives real contention with ZERO deadlocks,
         # and first proves the 40P01 detector itself works (otherwise the gate could pass
         # without detecting anything).
-        run: go test -count=1 -v -run 'TestLockOrder|TestDeadlockDetector|TestNoTransactionTakesTwoBootLocks|TestPurgeAndEnrollDoNotDeadlock' ./internal/store
+        run: bash "$RUNNER_TEMP/run_gate.sh" 'TestLockOrder|TestDeadlockDetector|TestNoTransactionTakesTwoBootLocks|TestPurgeAndEnrollDoNotDeadlock' ./internal/store
 
       - name: load, concurrency and ambiguous-commit gates (E4)
         env:
           UM_E_LOAD: '1'
-        run: go test -count=1 -v -run 'TestPostgresConcurrentIngest|TestPostgresIngestUnderQueryPressure|TestPostgresAmbiguousCommit' ./internal/store
+        run: GATE_TIMEOUT=1200s bash "$RUNNER_TEMP/run_gate.sh" 'TestPostgresConcurrentIngest|TestPostgresIngestUnderQueryPressure|TestPostgresAmbiguousCommit' ./internal/store
 
   race:
     name: linux-race
