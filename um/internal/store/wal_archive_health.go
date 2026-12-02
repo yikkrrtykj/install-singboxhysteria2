@@ -110,22 +110,47 @@ func (s *Store) WALArchiveHealth(ctx context.Context) (WALArchiveHealth, error) 
 	const stalledSegmentGap = 4
 	var currentWAL string
 	_ = s.db.QueryRowContext(ctx, `SELECT pg_walfile_name(pg_current_wal_lsn())`).Scan(&currentWAL)
-	// If archiving is ON but NOTHING HAS EVER BEEN ARCHIVED, the archiver has never
-	// succeeded: either no segment has been switched yet, or the very first attempt is hung.
-	// An independent review pointed out that gating the gap check on a non-empty
-	// `last_archived_wal` left this case reporting `healthy` forever — the exact
-	// "alarm green while archive_command hangs from boot" failure. It is reported as
-	// failing, with the segment named, so an operator can look.
+	// NOTHING HAS EVER BEEN ARCHIVED. Two opposite situations produce that, and a review
+	// correctly pointed out that reporting both as `failing` false-alarms every healthy new
+	// cluster from boot (a fresh cluster has completed no segment yet, so there is nothing to
+	// archive and nothing wrong):
+	//
+	//   (a) NO SEGMENT HAS COMPLETED YET — a brand-new cluster. `failed_count == 0` and the
+	//       current segment is still the first one. This is HEALTHY, not an alarm.
+	//   (b) THE FIRST ATTEMPT HAS FAILED, or segments have completed and none was archived —
+	//       the archiver is not keeping up. This IS the alarm.
+	//
+	// The discriminator: a failure has been recorded, OR the current WAL has moved past the
+	// very first segment. That keeps "hung from boot" alarming while never alarming a
+	// correctly configured cluster that simply has not written a full segment yet.
 	if health.LastArchivedWAL == "" {
-		health.State = WALArchiveFailing
-		health.Alarm = "wal_archive_stalled"
-		if currentWAL != "" {
-			health.LastFailedWAL = currentWAL
+		// A brand-new cluster has written only the first segment of timeline 1 and is at
+		// some offset inside it; nothing can have been archived yet. The sound discriminator
+		// is the SEGMENT INDEX of the current write position (0 = still the first segment),
+		// not the raw LSN, because the LSN starts at 0/01000028 and is non-zero immediately.
+		firstSegment := walInFirstSegment(currentWAL)
+		if health.FailedCount > 0 || !firstSegment {
+			health.State = WALArchiveFailing
+			health.Alarm = "wal_archive_stalled"
+			if currentWAL != "" {
+				health.LastFailedWAL = currentWAL
+			}
+			return health, nil
 		}
+		// Nothing archived yet and nothing to archive yet: genuinely healthy.
+		health.State = WALArchiveHealthy
 		return health, nil
 	}
 	if currentWAL != "" {
-		if gap := walSegmentGap(health.LastArchivedWAL, currentWAL); gap > stalledSegmentGap {
+		// A timeline switch makes the two names incomparable: `last_archived_wal` carries the
+		// old TLI and the current segment the new one. An earlier version skipped the TLI
+		// entirely, so after a switch the gap computed as 0 ("no gap") and a stalled archiver
+		// reported HEALTHY — the silent PITR loss this gate exists to catch. If the TLI
+		// advanced, the old archive position says nothing about the new timeline, so the gap
+		// is unknown and the counter branch below decides.
+		if fromTLI, toTLI, ok := walTimelines(health.LastArchivedWAL, currentWAL); ok && fromTLI != toTLI {
+			// Fall through: do not claim health from an incomparable pair.
+		} else if gap := walSegmentGap(health.LastArchivedWAL, currentWAL); gap > stalledSegmentGap {
 			health.State = WALArchiveFailing
 			health.Alarm = "wal_archive_stalled"
 			return health, nil
@@ -204,4 +229,53 @@ func hexDigit(c rune) (int64, bool) {
 		return int64(c-'a') + 10, true
 	}
 	return 0, false
+}
+
+// walInFirstSegment reports whether `current` is the FIRST segment of its timeline, i.e. no
+// segment can have been completed and handed to the archiver yet.
+//
+// The segment name is TLI(8)+LOG(8)+SEG(8); a fresh timeline starts at LOG=0, SEG=1 (not 0),
+// so "still the first segment" means LOG == 0 and SEG <= 1. Unparseable names return false,
+// which is the direction that does NOT hide a stall.
+func walInFirstSegment(current string) bool {
+	if len(current) != 24 {
+		return false
+	}
+	var logID, segID int64
+	for i, c := range current[8:24] {
+		d, ok := hexDigit(c)
+		if !ok {
+			return false
+		}
+		if i < 8 {
+			logID = logID*16 + d
+		} else {
+			segID = segID*16 + d
+		}
+	}
+	return logID == 0 && segID <= 1
+}
+
+// walTimelines returns the timeline IDs of two segment names when both parse.
+func walTimelines(from, to string) (int64, int64, bool) {
+	parse := func(name string) (int64, bool) {
+		if len(name) != 24 {
+			return 0, false
+		}
+		var id int64
+		for _, c := range name[0:8] {
+			d, ok := hexDigit(c)
+			if !ok {
+				return 0, false
+			}
+			id = id*16 + d
+		}
+		return id, true
+	}
+	a, okA := parse(from)
+	b, okB := parse(to)
+	if !okA || !okB {
+		return 0, 0, false
+	}
+	return a, b, true
 }

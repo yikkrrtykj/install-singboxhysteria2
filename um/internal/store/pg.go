@@ -55,6 +55,16 @@ import (
 // docs/um/um-127/14-postgresql-migration-and-acceptance-matrix.md.
 const PostgresSchemaVersion = 1
 
+// expectedCenterTableCount is the number of base tables the shipped PostgreSQL schema creates.
+// It is asserted by the migration tests; naming it here lets the "unversioned schema" refusal
+// report how far the database is from a complete schema instead of telling the operator to
+// bless whatever happens to be there.
+//
+// Verify with:
+//
+//	grep -c '^CREATE TABLE' um/internal/store/schema_postgres.sql
+const expectedCenterTableCount = 41
+
 //go:embed schema_postgres.sql
 var postgresSchemaFS embed.FS
 
@@ -332,10 +342,23 @@ func (s *Store) applyPostgresMigrations(ctx context.Context) error {
 	// NOT a fresh database: refuse rather than re-migrate over populated tables.
 	if _, unversioned := err.(unversionedSchemaError); unversioned {
 		if present, pErr := s.centerSchemaPresent(ctx); pErr == nil && present {
-			return fmt.Errorf("store: this database HAS the Center schema but no " +
-				"`pg_schema_migrations` version record; refusing to re-run migrations over " +
-				"populated tables. Record the applied version as the migrator role " +
-				"(see um/deploy/postgres/roles.sql) and restart")
+			// The remediation must be VERIFIABLE. An earlier message told the operator to
+			// "record the applied version and restart", which would bless a PARTIALLY
+			// applied schema: a `psql -f schema_postgres.sql` that died halfway still has
+			// `nodes`, and recording version 1 then makes the store accept a 4-of-41 table
+			// database. The message therefore states the required check.
+			var tableCount int64
+			_ = s.db.QueryRowContext(ctx, `
+				SELECT count(*) FROM pg_class c
+				JOIN pg_namespace n ON n.oid = c.relnamespace
+				WHERE n.nspname = 'public' AND c.relkind = 'r'`).Scan(&tableCount)
+			return fmt.Errorf("store: this database HAS the Center schema but no "+
+				"`pg_schema_migrations` version record (%d table(s) present, %d expected); "+
+				"refusing to re-run migrations over populated tables AND refusing to guess "+
+				"that it is complete. Verify the schema is FULLY applied (compare the table "+
+				"count against the shipped schema), and only then record the applied version "+
+				"as the migrator role; otherwise restore from a backup",
+				tableCount, expectedCenterTableCount)
 		}
 	}
 	if err != nil && isUndefinedTable(err) {

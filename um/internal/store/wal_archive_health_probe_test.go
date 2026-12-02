@@ -121,3 +121,55 @@ func TestWALSegmentGapIsExact(t *testing.T) {
 		}
 	}
 }
+
+// TestWALInFirstSegmentDistinguishesFreshFromStalled pins the F5 discriminator.
+//
+// A fresh cluster reports archived_count=0 / last_archived_wal=NULL / failed_count=0 and sits
+// at the FIRST segment of timeline 1. An archiver that has hung since boot reports similar
+// counters, but segments have completed and none was archived. Reporting both as `failing`
+// false-alarms every healthy new cluster from boot, which trains operators to ignore the
+// alarm. These cases hold the boundary fixed.
+func TestWALInFirstSegmentDistinguishesFreshFromStalled(t *testing.T) {
+	cases := []struct {
+		name string
+		wal  string
+		want bool
+	}{
+		{"fresh cluster, first segment", "000000010000000000000001", true},
+		{"first segment of a new log id", "000000010000000000000000", true},
+		{"second segment: a segment completed", "000000010000000000000002", false},
+		{"next log id", "000000010000000100000000", false},
+		// A later timeline ALSO starts at its own first segment; the TLI is irrelevant here
+		{"first segment of timeline 2", "000000020000000000000001", true},
+		{"unparseable", "short", false},
+	}
+	for _, tc := range cases {
+		if got := walInFirstSegment(tc.wal); got != tc.want {
+			t.Fatalf("%s: walInFirstSegment(%q) = %v, want %v", tc.name, tc.wal, got, tc.want)
+		}
+	}
+}
+
+// TestWALTimelinesDetectsATimelineSwitch pins the F6 guard.
+//
+// Segment names are TLI(8)+LOG(8)+SEG(8). A timeline switch leaves `last_archived_wal` on the
+// OLD timeline and the current segment on the NEW one; the two are incomparable. Ignoring the
+// TLI made the gap compute as 0 ("no gap") and a stalled archiver reported HEALTHY — the
+// silent PITR loss this gate exists to catch.
+func TestWALTimelinesDetectsATimelineSwitch(t *testing.T) {
+	from, to, ok := walTimelines("0000000100000000000000FF", "000000020000000000000001")
+	if !ok {
+		t.Fatal("timelines did not parse")
+	}
+	if from == to {
+		t.Fatalf("a timeline switch was not detected: %d == %d", from, to)
+	}
+	if from != 1 || to != 2 {
+		t.Fatalf("timelines parsed as %d/%d, want 1/2", from, to)
+	}
+	// Same timeline parses equal, so the gap comparison is used.
+	a, b, ok := walTimelines("000000010000000000000004", "00000001000000000000000B")
+	if !ok || a != b {
+		t.Fatalf("same-timeline pair compared unequal: %d/%d ok=%v", a, b, ok)
+	}
+}
