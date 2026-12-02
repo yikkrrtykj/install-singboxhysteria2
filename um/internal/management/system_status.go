@@ -60,10 +60,24 @@ type SystemStatus struct {
 	// DiskPressure is the COMPUTED ladder decision (P2-10). It is emitted only when
 	// the volume size is configured; otherwise Class is "unknown".
 	DiskPressure DiskPressure `json:"disk_pressure"`
+	// WALArchive reports whether continuous archiving is keeping up. It is the ONLY
+	// signal that PITR capability is degrading — without it a stalled archiver leaves
+	// every other dashboard green until the day a restore is needed (contract gate E3.5).
+	WALArchive *WALArchiveView `json:"wal_archive,omitempty"`
 	// Alarms is a closed vocabulary of active alarm codes.
 	Alarms []string `json:"alarms"`
 	// Thresholds documents the contract thresholds the alarms compare against.
 	Thresholds map[string]int `json:"thresholds"`
+}
+
+// WALArchiveView is the bounded projection of the server's archive state.
+type WALArchiveView struct {
+	State            string `json:"state"`
+	ArchivedCount    int64  `json:"archived_count"`
+	FailedCount      int64  `json:"failed_count"`
+	LastArchivedWAL  string `json:"last_archived_wal,omitempty"`
+	LastFailedWAL    string `json:"last_failed_wal,omitempty"`
+	LastFailedTimeMS int64  `json:"last_failed_time_ms,omitempty"`
 }
 
 // RetentionStatusView is the bounded retention projection.
@@ -167,6 +181,26 @@ func (s *Service) SystemStatus(ctx context.Context, p Principal) (SystemStatus, 
 			status.Database.DatabaseSizeBytes, volumeTotalFromEnv(), SystemThresholds)
 		if status.DiskPressure.Alarm != "" {
 			status.Alarms = append(status.Alarms, status.DiskPressure.Alarm)
+		}
+	}
+
+	// WAL archive health. A stalled archiver is a PITR capability loss, so it gets its own
+	// alarm rather than being folded into the database block. A probe FAILURE is reported as
+	// `unknown` and never as healthy.
+	if archiver, err := s.st.WALArchiveHealth(ctx); err != nil {
+		status.WALArchive = &WALArchiveView{State: string("unknown")}
+		status.Alarms = append(status.Alarms, "wal_archive_probe_failed")
+	} else {
+		status.WALArchive = &WALArchiveView{
+			State:            string(archiver.State),
+			ArchivedCount:    archiver.ArchivedCount,
+			FailedCount:      archiver.FailedCount,
+			LastArchivedWAL:  archiver.LastArchivedWAL,
+			LastFailedWAL:    archiver.LastFailedWAL,
+			LastFailedTimeMS: archiver.LastFailedTimeMS,
+		}
+		if archiver.Alarm != "" {
+			status.Alarms = append(status.Alarms, archiver.Alarm)
 		}
 	}
 
