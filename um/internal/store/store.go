@@ -243,7 +243,42 @@ type Tx struct {
 // rolled back; on success it is committed only after fn returns nil. This is the
 // B2 entry point for combining nonce/report/seq/boot decisions with payload
 // writes atomically.
+// contractTransactionAttempts bounds the retry of a transaction that failed with a
+// retryable serialization/deadlock error (contract `14` E2.6: "bounded retry").
+const contractTransactionAttempts = 3
+
 func (s *Store) WithTx(ctx context.Context, fn func(*Tx) error) error {
+	var lastErr error
+	for attempt := 1; attempt <= contractTransactionAttempts; attempt++ {
+		err := s.withTxOnce(ctx, fn)
+		if err == nil {
+			return nil
+		}
+		if !isRetryableTransactionError(err) {
+			return err
+		}
+		lastErr = err
+		if attempt == contractTransactionAttempts {
+			break
+		}
+		// Bounded backoff: a retried deadlock needs the other transaction to finish.
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("store: transaction retry abandoned: %w", ctx.Err())
+		case <-time.After(time.Duration(attempt) * 10 * time.Millisecond):
+		}
+	}
+	return fmt.Errorf("store: transaction failed after %d attempts (bounded retry, "+
+		"contract 14 E2.6): %w", contractTransactionAttempts, lastErr)
+}
+
+// withTxOnce runs exactly one attempt.
+//
+// IMPORTANT (contract gate E2.6): the retry re-executes `fn` from the beginning, so every
+// validation inside it — including the boot high-water check — runs again on the new
+// transaction. A retry can never "skip ahead" of a high-water decision made by the
+// aborted attempt, because that attempt's work was rolled back.
+func (s *Store) withTxOnce(ctx context.Context, fn func(*Tx) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: begin transaction: %w", err)
@@ -262,6 +297,24 @@ func (s *Store) WithTx(ctx context.Context, fn func(*Tx) error) error {
 	}
 	committed = true
 	return nil
+}
+
+// isRetryableTransactionError reports whether the transaction may be replayed.
+//
+// Only PostgreSQL's transient concurrency errors qualify:
+//
+//	40001 serialization_failure and 40P01 deadlock_detected.
+//
+// Nothing else is retried — a constraint violation or a domain rejection must surface.
+func isRetryableTransactionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := err.Error()
+	return strings.Contains(message, "40001") ||
+		strings.Contains(message, "40P01") ||
+		strings.Contains(strings.ToLower(message), "deadlock detected") ||
+		strings.Contains(strings.ToLower(message), "could not serialize access")
 }
 
 // CheckOrInsertNonce classifies a nonce inside the caller's transaction.
