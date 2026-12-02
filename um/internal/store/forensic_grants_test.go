@@ -46,13 +46,23 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
-// forensicAbsolute are the relations where the serving role may neither rewrite nor delete.
+// forensicAbsolute are the relations the serving role may neither rewrite NOR delete.
+//
+// An earlier revision listed `retention_runs`, `purge_tombstones` and `node_config_history`
+// here as well, which was WRONG: the shipped code legitimately deletes from all three
+// (`b2_lifecycle.go` prunes the first two, `b2_purge.go` deletes the third during an event
+// purge). The trigger made those paths fail forever — retention drove itself permanently
+// degraded and a purge stranded `purge_ops` in `finalizing`. Those relations have their own
+// per-table guards below instead.
 var forensicAbsolute = []string{
 	"security_ledger",
-	"purge_tombstones",
 	"event_graveyard",
+}
+
+// forensicUpdateOnly are rewritten by nothing in the shipped code, but ARE deleted by it.
+var forensicUpdateOnly = []string{
 	"retention_runs",
-	"node_config_history",
+	"purge_tombstones",
 }
 
 func openRuntimeAndAdmin(t *testing.T) (runtime, admin *sql.DB) {
@@ -383,5 +393,117 @@ func TestRouteMappingKeepsItsPurgeDeleteButRefusesUpdate(t *testing.T) {
 				"(which runs as this role, contract `13` §4.2) cannot complete", table)
 		}
 		t.Logf("  %s: UPDATE refused, purge DELETE allowed", table)
+	}
+}
+
+// TestRetentionAndPurgePathsStillWork is the counterweight to the immutability tests.
+//
+// Restricting too little lets a stolen serving credential erase forensic history; restricting
+// too MUCH breaks the product. An earlier revision did the latter: it made `retention_runs`,
+// `purge_tombstones` and `node_config_history` absolutely immutable, so the shipped retention
+// sweep failed at every run (leaving the Center permanently `degraded`, never pruning) and an
+// authorized event purge died mid-way, stranding `purge_ops` in `finalizing` with the event
+// still `active`. Both are reproduced here as REQUIRED-SUCCESS cases.
+func TestRetentionAndPurgePathsStillWork(t *testing.T) {
+	if os.Getenv("UM_E_FORENSIC_GRANTS") != "1" {
+		t.Skip("UM_E_FORENSIC_GRANTS not set")
+	}
+	runtime, admin := openRuntimeAndAdmin(t)
+	ctx := context.Background()
+
+	// 1. Retention prunes retention_runs and purge_tombstones (b2_lifecycle.go).
+	for _, table := range forensicUpdateOnly {
+		var present *string
+		if err := admin.QueryRowContext(ctx,
+			`SELECT to_regclass('public.' || quote_ident($1))::text`, table).Scan(&present); err != nil {
+			t.Fatalf("look up %s: %v", table, err)
+		}
+		if present == nil {
+			continue
+		}
+		allowed, err := execAsRuntime(t, runtime, `DELETE FROM `+quoteColumn(table)+` WHERE 1 = 0`)
+		if err != nil {
+			t.Fatalf("DELETE %s -> %v", table, err)
+		}
+		if !allowed {
+			t.Fatalf("the serving role cannot DELETE from %s, so the shipped retention sweep "+
+				"fails at every run and the Center marks itself permanently degraded", table)
+		}
+		// ...but it must not be rewritable.
+		updateStmt := `UPDATE ` + quoteColumn(table) + ` SET ran_at = ran_at`
+		if table == "purge_tombstones" {
+			updateStmt = `UPDATE ` + quoteColumn(table) + ` SET actor = actor`
+		}
+		allowed, err = execAsRuntime(t, runtime, updateStmt)
+		if err != nil {
+			t.Fatalf("UPDATE %s -> %v", table, err)
+		}
+		if allowed {
+			t.Fatalf("the serving role rewrote %s", table)
+		}
+		t.Logf("  %s: retention DELETE allowed, UPDATE refused", table)
+	}
+
+	// 2. The event purge deletes node_config_history (b2_purge.go) — but only inside an
+	//    authorized purge. Without one it must be refused.
+	var present *string
+	if err := admin.QueryRowContext(ctx,
+		`SELECT to_regclass('public.node_config_history')::text`).Scan(&present); err != nil {
+		t.Fatalf("look up node_config_history: %v", err)
+	}
+	if present != nil {
+		// The guard is per-EVENT and row-level, so it needs a real row to fire on. Seed an
+		// event, a node and a config row as the admin, then attempt an unauthorized delete.
+		if _, err := admin.ExecContext(ctx, `
+			INSERT INTO nodes(node_id, event_id, node_class, state, created_at, last_seen_at)
+			VALUES ('probe-node','probe-evt','linux_vps','active',1,1) ON CONFLICT DO NOTHING`); err != nil {
+			t.Logf("  could not seed node for node_config_history probe: %v", err)
+		}
+		if _, err := admin.ExecContext(ctx, `
+			INSERT INTO node_config_history(node_id, event_id, config_version, effective_from,
+			       sources_json, expected_inbound_tags_json, cadence_seconds, device_salt)
+			VALUES ('probe-node', 'probe-evt', 1, 1, '{}', '[]', 60, 'probe-salt')
+			ON CONFLICT DO NOTHING`); err != nil {
+			t.Logf("  could not seed node_config_history: %v", err)
+		}
+		allowed, err := execAsRuntime(t, runtime, `DELETE FROM node_config_history`)
+		if err != nil {
+			t.Fatalf("DELETE node_config_history -> %v", err)
+		}
+		if allowed {
+			t.Fatal("node_config_history accepted a DELETE with no purge in flight; it must " +
+				"only be deletable inside an authorized purge")
+		}
+		allowed, err = execAsRuntime(t, runtime, `UPDATE node_config_history SET node_id = node_id WHERE 1 = 0`)
+		if err != nil {
+			t.Fatalf("UPDATE node_config_history -> %v", err)
+		}
+		if allowed {
+			t.Fatal("node_config_history accepted an UPDATE; it is append-only")
+		}
+		t.Log("  node_config_history: UPDATE refused; DELETE requires an authorized purge")
+	}
+
+	// 3. admin_audit: the class-retention rule may delete OLD rows, never recent ones.
+	if err := admin.QueryRowContext(ctx,
+		`SELECT to_regclass('public.admin_audit')::text`).Scan(&present); err != nil {
+		t.Fatalf("look up admin_audit: %v", err)
+	}
+	if present != nil {
+		if _, err := admin.ExecContext(ctx,
+			`INSERT INTO admin_audit(at, actor, role, action, target, result)
+			 VALUES ((floor(extract(epoch FROM now()) * 1000))::bigint,
+			         'probe','probe','probe','probe','ok')`); err != nil {
+			t.Fatalf("seed a RECENT admin_audit row: %v", err)
+		}
+		allowed, err := execAsRuntime(t, runtime, `DELETE FROM admin_audit`)
+		if err != nil {
+			t.Fatalf("DELETE admin_audit -> %v", err)
+		}
+		if allowed {
+			t.Fatal("the serving role deleted a RECENT admin_audit row; only the class " +
+				"retention rule (rows older than the cutoff) may be deleted")
+		}
+		t.Log("  admin_audit: recent rows protected from DELETE")
 	}
 }

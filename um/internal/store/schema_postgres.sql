@@ -680,6 +680,141 @@ CREATE OR REPLACE TRIGGER route_mapping_entries_immutable
     FOR EACH ROW EXECUTE FUNCTION route_mapping_immutable();
 
 
+
+-- ---------------------------------------------------------------------------
+-- Forensic immutability (contract `13` §3 / §4.4(1))
+-- ---------------------------------------------------------------------------
+-- Installed HERE, in the schema, rather than in `um/deploy/postgres/roles.sql`,
+-- because a trigger in the roles script only attaches to relations that already
+-- exist: the documented bootstrap order runs that script on an EMPTY database,
+-- so a trigger block there attaches nothing, and the forensic set stays fully
+-- mutable by the serving role until the script is run a second time. Putting the
+-- DDL in the schema makes ONE documented deploy sufficient, and it is owned by
+-- the migrator, which is who creates the relations anyway.
+--
+-- Enforcement is a trigger (not a withheld grant) for two reasons:
+--   * the route-mapping purge runs as `umc_runtime` (contract §4.2), so a DELETE
+--     grant cannot express "delete only during an authorized purge";
+--   * grants are applied at bootstrap when the tables do not exist yet.
+--
+-- Every exception below mirrors an EXISTING, shipped code path. Getting this
+-- list wrong in either direction is a real failure: too strict and retention or
+-- purge fails forever (which is what an earlier revision did), too loose and a
+-- stolen serving credential can erase forensic history.
+CREATE OR REPLACE FUNCTION umc_reject_forensic_mutation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION '% is immutable (contract 13 section 3)', TG_TABLE_NAME
+        USING ERRCODE = 'restrict_violation';
+END;
+$$;
+
+-- event_graveyard and security_ledger are ABSOLUTE: nothing deletes or rewrites them.
+-- (`event_graveyard` is permanent per contract §3.)
+CREATE TRIGGER event_graveyard_forensic_immutable
+    BEFORE UPDATE OR DELETE ON event_graveyard
+    FOR EACH STATEMENT EXECUTE FUNCTION umc_reject_forensic_mutation();
+
+CREATE TRIGGER security_ledger_forensic_immutable
+    BEFORE UPDATE OR DELETE ON security_ledger
+    FOR EACH STATEMENT EXECUTE FUNCTION umc_reject_forensic_mutation();
+
+-- retention_runs: rewritten by nothing, but PRUNED by the retention sweep
+-- (`b2_lifecycle.go`: keep the newest `RetentionRunsKeep`). UPDATE is refused;
+-- DELETE is allowed because the shipped code performs it.
+CREATE OR REPLACE FUNCTION umc_reject_forensic_update() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION '% rows cannot be rewritten (contract 13 section 3)', TG_TABLE_NAME
+        USING ERRCODE = 'restrict_violation';
+END;
+$$;
+
+CREATE TRIGGER retention_runs_no_update
+    BEFORE UPDATE ON retention_runs
+    FOR EACH STATEMENT EXECUTE FUNCTION umc_reject_forensic_update();
+
+-- purge_tombstones: pruned by retention (`retain_until < now`), never rewritten.
+CREATE TRIGGER purge_tombstones_no_update
+    BEFORE UPDATE ON purge_tombstones
+    FOR EACH STATEMENT EXECUTE FUNCTION umc_reject_forensic_update();
+
+-- admin_audit: inserts only; the ONE allowed delete is the class-retention rule
+-- (`at < now - SecurityRetentionSeconds`). UPDATE is refused outright; DELETE is
+-- allowed only for rows already past that cutoff, so a serving credential cannot
+-- wipe recent audit history.
+CREATE OR REPLACE FUNCTION umc_admin_audit_delete_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    -- Compute in NUMERIC: `180*24*60*60*1000` is 15552000000, which still fits, but doing the
+    -- arithmetic on bigint values that came from `extract(epoch)*1000` is where an overflow
+    -- can creep in. NUMERIC cannot overflow here, and the column is bigint so the comparison
+    -- casts once, explicitly.
+    -- `180*24*60*60*1000` is 15552000000, which does NOT fit in int4: PostgreSQL infers
+    -- integer arithmetic for an all-integer literal product and overflows before the cast to
+    -- numeric can happen. The first operand is cast explicitly so the product is computed in
+    -- bigint. (This was a real "integer out of range" failure every time the guard ran.)
+    cutoff numeric := (extract(epoch FROM now()) * 1000)
+                     - (180::bigint * 24 * 60 * 60 * 1000);
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        IF EXISTS (SELECT 1 FROM admin_audit WHERE at::numeric >= cutoff) THEN
+            RAISE EXCEPTION 'admin_audit rows newer than the retention cutoff are immutable'
+                USING ERRCODE = 'restrict_violation';
+        END IF;
+        RETURN NULL;
+    END IF;
+    RAISE EXCEPTION 'admin_audit rows cannot be rewritten (contract 13 section 3)'
+        USING ERRCODE = 'restrict_violation';
+END;
+$$;
+
+CREATE TRIGGER admin_audit_forensic_immutable
+    BEFORE UPDATE OR DELETE ON admin_audit
+    FOR EACH STATEMENT EXECUTE FUNCTION umc_admin_audit_delete_guard();
+
+-- node_config_history: append-only, and the event PURGE deletes it
+-- (`b2_purge.go`). UPDATE is refused; DELETE is allowed only while a purge for
+-- this relation's event is in `mapping` or `finalizing` — the same predicate the
+-- route-mapping triggers use (contract §4.2).
+-- A ROW-level trigger here, unlike the others, because the exception is per EVENT: only the
+-- rows of an event that is actually being purged may be deleted. A statement-level guard
+-- cannot see which rows the WHERE clause will match. (UPDATE is refused separately, at
+-- statement level, below.)
+CREATE OR REPLACE FUNCTION umc_node_config_history_delete_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM purge_ops p
+        WHERE p.event_id = OLD.event_id AND p.state IN ('mapping', 'finalizing')
+    ) THEN
+        RAISE EXCEPTION 'node_config_history is append-only outside an authorized purge'
+            USING ERRCODE = 'restrict_violation';
+    END IF;
+    RETURN OLD;
+END;
+$$;
+
+CREATE TRIGGER node_config_history_no_delete
+    BEFORE DELETE ON node_config_history
+    FOR EACH ROW EXECUTE FUNCTION umc_node_config_history_delete_guard();
+
+CREATE TRIGGER node_config_history_no_update
+    BEFORE UPDATE ON node_config_history
+    FOR EACH STATEMENT EXECUTE FUNCTION umc_reject_forensic_update();
+
+-- route_mapping_*: UPDATE is never authorized (a mapping change is a NEW version), while
+-- DELETE stays available for the authorized purge (contract §4.2). The row trigger created
+-- above for the mapping pair already enforces both; this statement-level UPDATE guard means
+-- the privilege cannot be exercised in bulk even if the row trigger were ever dropped.
+CREATE TRIGGER route_mapping_versions_no_update
+    BEFORE UPDATE ON route_mapping_versions
+    FOR EACH STATEMENT EXECUTE FUNCTION umc_reject_forensic_update();
+
+CREATE TRIGGER route_mapping_entries_no_update
+    BEFORE UPDATE ON route_mapping_entries
+    FOR EACH STATEMENT EXECUTE FUNCTION umc_reject_forensic_update();
+
 INSERT INTO retention_state(id, degraded, failure_count, last_run_at, last_error)
 VALUES (1, 0, 0, NULL, NULL) ON CONFLICT (id) DO NOTHING;
 

@@ -148,12 +148,24 @@ func (s *Store) WALArchiveHealth(ctx context.Context) (WALArchiveHealth, error) 
 		// reported HEALTHY — the silent PITR loss this gate exists to catch. If the TLI
 		// advanced, the old archive position says nothing about the new timeline, so the gap
 		// is unknown and the counter branch below decides.
-		if fromTLI, toTLI, ok := walTimelines(health.LastArchivedWAL, currentWAL); ok && fromTLI != toTLI {
-			// Fall through: do not claim health from an incomparable pair.
-		} else if gap := walSegmentGap(health.LastArchivedWAL, currentWAL); gap > stalledSegmentGap {
+		fromTLI, toTLI, ok := walTimelines(health.LastArchivedWAL, currentWAL)
+		switch {
+		case !ok || fromTLI != toTLI:
+			// FAIL CLOSED. After a timeline switch the old archive position says nothing about
+			// the new timeline, so health cannot be established from the pair. An earlier
+			// revision merely fell through to the counter branch, which reports `healthy` when
+			// `failed_count == 0` — and a post-failover cluster whose archiver is hung has
+			// exactly that shape. That is the silent PITR loss E3.5 exists to catch, on the one
+			// cluster shape (post-failover/post-PITR) where archiving matters most.
 			health.State = WALArchiveFailing
-			health.Alarm = "wal_archive_stalled"
+			health.Alarm = "wal_archive_unverifiable"
 			return health, nil
+		default:
+			if gap := walSegmentGap(health.LastArchivedWAL, currentWAL); gap > stalledSegmentGap {
+				health.State = WALArchiveFailing
+				health.Alarm = "wal_archive_stalled"
+				return health, nil
+			}
 		}
 	}
 

@@ -130,114 +130,25 @@ $$;
 -- For the audit/forensic set there is no trigger, so the missing grant IS the enforcement —
 -- and it must be expressed per privilege, because `admin_audit` legitimately needs DELETE
 -- for its class-retention rule (`b2_lifecycle.go`) while never needing UPDATE.
--- WHY THE ENFORCEMENT IS A TRIGGER, NOT A GRANT
--- ---------------------------------------------
--- A REVOKE only works if the table EXISTS when the script runs. This script is documented to
--- run ONCE on a fresh cluster BEFORE the migrator creates the schema, so a `to_regclass`-guarded
--- revoke silently does nothing there — verified: in the documented order every table still
--- showed `upd=true del=true`, because none existed yet. A DEFAULT-PRIVILEGE revoke cannot be
--- narrowed per table (`ON TABLES` = every future table), and using it here under-granted the
--- whole database (`upd=0 del=0` on all 41 tables), which broke serving and retention.
+-- Forensic immutability is NOT installed here.
 --
--- Contract `13` §3 names the acceptable enforcement explicitly: "an immutable claim requires
--- either a trigger, a missing grant, or both". Because the grant cannot be made reliably at
--- bootstrap time, the forensic set is enforced with a TRIGGER installed here. A trigger is
--- order-independent: it applies to the relation whenever it is created, without needing to
--- know the table list in advance, and it cannot be "accidentally granted away".
+-- A trigger in this script can only attach to relations that already exist, and the
+-- documented bootstrap order runs this script on an EMPTY database — so a trigger block here
+-- attaches nothing and the forensic set stays fully mutable by the serving role until the
+-- script is run a second time. An independent review reproduced exactly that: after one
+-- documented run, all six forensic tables still reported `upd=true del=true` and
+-- `UPDATE admin_audit` succeeded as the runtime role.
 --
--- PER PRIVILEGE, because the tables differ:
---   * absolute immutability (no UPDATE, no DELETE) for the audit/forensic set;
---   * admin_audit: no UPDATE, but DELETE is ALLOWED — its class-retention rule deletes it
---     (`b2_lifecycle.go`) and the contract says so ("no DELETE except the class retention
---     rule for `admin_audit`");
---   * route_mapping_*: immutability comes from the schema's own §4 trigger, which already
---     knows the purge exception (§4.2) and therefore cannot be replaced by a blanket rule.
--- STATEMENT-level, not row-level: a row trigger does not fire at all when the statement
--- matches no rows, so `DELETE FROM security_ledger` against an EMPTY table succeeds silently.
--- That is not theoretical — it made a hand-verification look wrong in the permissive
--- direction, and it means a row-level-only guard would let the serving role issue an
--- unfiltered `DELETE` on a table it may not touch as soon as the table happened to be empty.
--- A statement trigger has no such blind spot.
-CREATE OR REPLACE FUNCTION umc_reject_forensic_mutation() RETURNS trigger
-LANGUAGE plpgsql AS $$
-BEGIN
-    RAISE EXCEPTION '% is immutable (contract 13 section 3)', TG_TABLE_NAME
-        USING ERRCODE = 'restrict_violation';
-END;
-$$;
-
--- `admin_audit` keeps a class-retention DELETE, so its statement trigger must allow DELETE
--- and refuse only UPDATE.
-CREATE OR REPLACE FUNCTION umc_reject_audit_rewrite() RETURNS trigger
-LANGUAGE plpgsql AS $$
-BEGIN
-    RAISE EXCEPTION 'admin_audit rows cannot be rewritten (contract 13 section 3)'
-        USING ERRCODE = 'restrict_violation';
-END;
-$$;
-
--- Attach the trigger to whichever of the forensic relations already exist. `CREATE TRIGGER`
--- would fail on a missing relation, so each is guarded; the SAME DO block is re-run after the
--- schema is applied (documented below) to cover tables created later.
-DO $$
-DECLARE
-    forensic text[] := ARRAY[
-        'security_ledger', 'purge_tombstones', 'event_graveyard',
-        'retention_runs', 'admin_audit', 'node_config_history'
-    ];
-    -- The route-mapping pair carries the schema's own ROW trigger for UPDATE (and for DELETE
-    -- outside an authorized purge). Contract `13` §4.2 is explicit that the purge runs as
-    -- `umc_runtime` and that "a grant alone cannot express 'delete only during an authorized
-    -- purge'", so DELETE must stay granted here — the trigger is the enforcement. UPDATE,
-    -- however, is never authorized for anyone: a mapping change is a NEW version. A
-    -- STATEMENT-level UPDATE guard therefore complements the row trigger, so the privilege
-    -- cannot be exercised in bulk even if the row trigger were ever dropped.
-    mapping text[] := ARRAY[
-        'route_mapping_versions', 'route_mapping_entries'
-    ];
-    -- `node_config_history` is effective-dated append-only (contract `13` §3: "no UPDATE path
-    -- in code; correction = new `config_version`") and needs NO delete exemption, so it is
-    -- covered by the absolute trigger. It is listed here explicitly because it cannot be
-    -- seeded for a row-level test (FK to `nodes`), so the grant alone was the only thing
-    -- standing between the serving role and rewriting config history.
-    rel text;
-BEGIN
-    FOREACH rel IN ARRAY forensic LOOP
-        IF to_regclass('public.' || quote_ident(rel)) IS NOT NULL THEN
-            EXECUTE format('DROP TRIGGER IF EXISTS %I ON public.%I',
-                rel || '_forensic_immutable', rel);
-            IF rel = 'admin_audit' THEN
-                -- UPDATE only; the retention DELETE must keep working.
-                EXECUTE format(
-                    'CREATE TRIGGER %I BEFORE UPDATE ON public.%I ' ||
-                    'FOR EACH STATEMENT EXECUTE FUNCTION umc_reject_audit_rewrite()',
-                    rel || '_forensic_immutable', rel);
-            ELSE
-                EXECUTE format(
-                    'CREATE TRIGGER %I BEFORE UPDATE OR DELETE ON public.%I ' ||
-                    'FOR EACH STATEMENT EXECUTE FUNCTION umc_reject_forensic_mutation()',
-                    rel || '_forensic_immutable', rel);
-            END IF;
-        END IF;
-    END LOOP;
-
-    FOREACH rel IN ARRAY mapping LOOP
-        IF to_regclass('public.' || quote_ident(rel)) IS NOT NULL THEN
-            EXECUTE format('DROP TRIGGER IF EXISTS %I ON public.%I',
-                rel || '_no_update', rel);
-            EXECUTE format(
-                'CREATE TRIGGER %I BEFORE UPDATE ON public.%I ' ||
-                'FOR EACH STATEMENT EXECUTE FUNCTION umc_reject_audit_rewrite()',
-                rel || '_no_update', rel);
-        END IF;
-    END LOOP;
-END
-$$;
-
--- NOTE FOR DEPLOYMENT (documented order): run this script once on the empty cluster to create
--- the login roles, and run it AGAIN after the migrator has applied the schema so the trigger
--- block above attaches to the newly created relations. Both runs are safe; the second is
--- required for the forensic triggers. `um/deploy/postgres/README.md` records this.
+-- The enforcement therefore lives in `um/internal/store/schema_postgres.sql`, which the
+-- migrator applies when it creates the relations: ONE documented deploy is then sufficient.
+-- See that file for the trigger set and the per-table exceptions (retention prunes
+-- `retention_runs`/`purge_tombstones`, the event purge deletes `node_config_history`, and the
+-- class-retention rule deletes old `admin_audit` rows — every exception mirrors shipped code).
+--
+-- What this script is responsible for is the LOGIN ROLES and the coarse privileges:
+--   * blanket DML for the serving role (it must be able to serve),
+--   * no TRUNCATE for the serving role anywhere,
+--   * no access at all for backup/restore/read-only-ops beyond their narrow grants.
 
 -- TRUNCATE is a separate privilege and the contract denies it to the serving role anywhere.
 -- This one IS safe to express as a default privilege: no legitimately-created table needs the
