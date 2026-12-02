@@ -199,7 +199,10 @@ jobs:
             https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo $VERSION_CODENAME)-pgdg main" \
             | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
           sudo apt-get update -qq -o Acquire::Retries=5
-          sudo apt-get install -y -qq -o Acquire::Retries=5 postgresql-client-17
+          # `pg_verifybackup` shells out to `pg_waldump`, which ships in the SERVER
+          # package (postgresql-17) rather than in postgresql-client-17. Without it the
+          # physical-backup gate fails with "pg_waldump is needed by pg_verifybackup".
+          sudo apt-get install -y -qq -o Acquire::Retries=5 postgresql-client-17 postgresql-17
           /usr/lib/postgresql/17/bin/pg_dump --version
       # E5.1's PHYSICAL backup clause, which this repo previously never attempted: an
       # independent review pointed out that `pg_verifybackup` ships in the
