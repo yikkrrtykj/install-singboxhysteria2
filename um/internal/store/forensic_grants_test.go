@@ -60,9 +60,12 @@ var forensicAbsolute = []string{
 }
 
 // forensicUpdateOnly are rewritten by nothing in the shipped code, but ARE deleted by it.
+//
+// `purge_tombstones` is deliberately NOT here: the purge re-asserts its own tombstone with
+// `INSERT … ON CONFLICT DO UPDATE`, so it must stay updatable. Adding it made every
+// concurrent purge fail.
 var forensicUpdateOnly = []string{
 	"retention_runs",
-	"purge_tombstones",
 }
 
 func openRuntimeAndAdmin(t *testing.T) (runtime, admin *sql.DB) {

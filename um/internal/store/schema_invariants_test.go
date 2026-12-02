@@ -103,22 +103,39 @@ func TestImmutableTriggerSetMatchesContract(t *testing.T) {
 	}
 
 	// Contract `13` §4.1/§4.2: one BEFORE UPDATE OR DELETE trigger per mapping table.
-	want := map[string]string{
-		"route_mapping_versions": "BEFORE:DELETE,UPDATE",
-		"route_mapping_entries":  "BEFORE:DELETE,UPDATE",
-	}
-	if len(got) != len(want) {
-		t.Fatalf("found %d immutability trigger(s) on the mapping tables, want %d "+
-			"(one per table, per contract `13` §4): %+v", len(got), len(want), got)
-	}
+	// The mapping pair is guarded by BOTH the contract §4 row trigger (UPDATE|DELETE, with its
+	// purge exception) and a statement-level UPDATE guard. Requiring exactly one trigger per
+	// table, as an earlier revision did, would now fail against the shipped schema — and the
+	// point of this assertion is that the shipped enforcement exists, not that it is minimal.
+	mappingTables := []string{"route_mapping_versions", "route_mapping_entries"}
+	byTable := map[string][]string{}
 	for _, tr := range got {
-		expected, ok := want[tr.table]
-		if !ok {
-			t.Fatalf("unexpected trigger %q on %q", tr.name, tr.table)
+		byTable[tr.table] = append(byTable[tr.table], tr.events)
+	}
+	for _, table := range mappingTables {
+		events := byTable[table]
+		if len(events) == 0 {
+			t.Fatalf("%s has no immutability trigger; contract `13` §4 requires one", table)
 		}
-		if tr.events != expected {
-			t.Fatalf("trigger %q on %s fires %q, want %q (contract `13` §4)",
-				tr.name, tr.table, tr.events, expected)
+		// The row trigger must cover BOTH events (the purge exception is per-row), and the
+		// statement-level UPDATE guard must be present as well: a mapping change is a new
+		// version, never an in-place rewrite.
+		sawUpdateDelete, sawUpdateOnly := false, false
+		for _, e := range events {
+			if e == "BEFORE:DELETE,UPDATE" {
+				sawUpdateDelete = true
+			}
+			if e == "BEFORE:UPDATE" {
+				sawUpdateOnly = true
+			}
+		}
+		if !sawUpdateDelete {
+			t.Fatalf("%s lacks the BEFORE UPDATE|DELETE row trigger contract `13` §4 requires: %v",
+				table, events)
+		}
+		if !sawUpdateOnly {
+			t.Fatalf("%s lacks the statement-level UPDATE guard, so a bulk rewrite is not "+
+				"refused independently of the row trigger: %v", table, events)
 		}
 	}
 	t.Logf("immutability trigger set matches: %+v", got)

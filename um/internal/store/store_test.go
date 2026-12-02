@@ -850,7 +850,11 @@ func TestLedgerChainAndTamper(t *testing.T) {
 	}
 
 	// Tampering with a committed row must break verification.
-	if _, err := s.db.ExecContext(ctx,
+	// The shipped schema refuses UPDATE on security_ledger, so the tamper has to disable the
+	// guard for this statement: proving that verification DETECTS tampering requires actually
+	// tampering. Routing it through the fixture helper keeps the guard in force everywhere
+	// else.
+	if err := s.ExecTestFixtureUpdate(ctx,
 		`UPDATE security_ledger SET detail_sha256 = 'tampered' WHERE seq = 2`); err != nil {
 		t.Fatalf("tamper ledger: %v", err)
 	}

@@ -1311,7 +1311,7 @@ func TestB2ConfigHistoryBoundsAndFailClosed(t *testing.T) {
 		t.Fatalf("pre-history ConfigAtTx = %v, want ErrNotFound", err)
 	}
 	// No valid history at collected_at: fail closed, never borrow a later enable.
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM node_config_history WHERE node_id=?`, id.NodeID); err != nil {
+	if err := s.ExecTestFixtureDelete(ctx, `DELETE FROM node_config_history WHERE node_id=?`, id.NodeID); err != nil {
 		t.Fatalf("delete history: %v", err)
 	}
 	if err := s.WithTx(ctx, func(tx *Tx) error {

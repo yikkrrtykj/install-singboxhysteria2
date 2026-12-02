@@ -734,10 +734,12 @@ CREATE TRIGGER retention_runs_no_update
     BEFORE UPDATE ON retention_runs
     FOR EACH STATEMENT EXECUTE FUNCTION umc_reject_forensic_update();
 
--- purge_tombstones: pruned by retention (`retain_until < now`), never rewritten.
-CREATE TRIGGER purge_tombstones_no_update
-    BEFORE UPDATE ON purge_tombstones
-    FOR EACH STATEMENT EXECUTE FUNCTION umc_reject_forensic_update();
+-- purge_tombstones: pruned by retention (`retain_until < now`) AND rewritten by the purge
+-- itself, which re-asserts the tombstone with `INSERT … ON CONFLICT (event_id) DO UPDATE`
+-- (`b2_purge.go`). So it has no UPDATE guard: the only immutable property the shipped code
+-- actually relies on is that nothing deletes it except retention. An earlier revision added
+-- an UPDATE trigger here and broke every concurrent purge.
+-- (No trigger: DELETE allowed for retention, UPDATE used by the purge.)
 
 -- admin_audit: inserts only; the ONE allowed delete is the class-retention rule
 -- (`at < now - SecurityRetentionSeconds`). UPDATE is refused outright; DELETE is

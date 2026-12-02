@@ -18,6 +18,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -253,4 +254,92 @@ func OpenPostgresForTestDSN(tb testing.TB, dsn string) *Store {
 	}
 	tb.Cleanup(func() { _ = st.Close() })
 	return st
+}
+
+// ExecTestFixtureDelete removes rows from a relation that the shipped schema protects with a
+// forensic trigger, for TEST FIXTURES ONLY.
+//
+// The triggers in `schema_postgres.sql` are production enforcement: they refuse a DELETE that
+// the shipped code would never issue. Test fixtures do issue such deletes (they rewrite or
+// clear history to construct a scenario), so they must say so explicitly rather than weaken
+// the guard. With PostgreSQL the statement runs with the trigger disabled for this session
+// only; SQLite needs nothing.
+func (s *Store) ExecTestFixtureUpdate(ctx context.Context, statement string, args ...any) error {
+	return s.ExecTestFixtureMutate(ctx, statement, args...)
+}
+
+// ExecTestFixtureDelete removes rows from a trigger-protected relation, for fixtures only.
+func (s *Store) ExecTestFixtureDelete(ctx context.Context, statement string, args ...any) error {
+	return s.ExecTestFixtureMutate(ctx, statement, args...)
+}
+
+// ExecTestFixtureMutate runs a statement with every trigger on the target relation disabled.
+func (s *Store) ExecTestFixtureMutate(ctx context.Context, statement string, args ...any) error {
+	if s.dialect != dialectPostgres {
+		_, err := s.db.ExecContext(ctx, statement, args...)
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Disable the relation's triggers for this transaction. `session_replication_role` needs
+	// superuser, which the migrated test schema deliberately is not; DISABLE TRIGGER needs
+	// table ownership, which this schema does have. Exact names are read from the catalog so
+	// the helper follows whatever the schema installs.
+	var table string
+	upper := strings.ToUpper(statement)
+	if idx := strings.Index(upper, " FROM "); idx >= 0 {
+		rest := strings.TrimSpace(statement[idx+6:])
+		if sp := strings.IndexAny(rest, " \t\n"); sp >= 0 {
+			rest = rest[:sp]
+		}
+		table = rest
+	} else if idx := strings.Index(upper, "UPDATE "); idx == 0 {
+		rest := strings.TrimSpace(statement[7:])
+		if sp := strings.IndexAny(rest, " \t\n"); sp >= 0 {
+			rest = rest[:sp]
+		}
+		table = rest
+	}
+	if table == "" {
+		return fmt.Errorf("store: cannot determine the table of %q for the fixture delete", statement)
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT t.tgname FROM pg_trigger t
+		JOIN pg_class c ON c.oid = t.tgrelid
+		WHERE c.relname = $1 AND NOT t.tgisinternal`, table)
+	if err != nil {
+		return fmt.Errorf("store: list triggers of %s: %w", table, err)
+	}
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return err
+		}
+		names = append(names, name)
+	}
+	rows.Close()
+	for _, name := range names {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE `+quoteTable(table)+` DISABLE TRIGGER `+quoteTable(name)); err != nil {
+			return fmt.Errorf("store: disable trigger %s on %s: %w", name, table, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, statement, args...); err != nil {
+		return err
+	}
+	// Re-enable before commit so the fixture cannot leave the schema unprotected.
+	for _, name := range names {
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE `+quoteTable(table)+` ENABLE TRIGGER `+quoteTable(name)); err != nil {
+			return fmt.Errorf("store: re-enable trigger %s on %s: %w", name, table, err)
+		}
+	}
+	return tx.Commit()
+}
+
+func quoteTable(name string) string {
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
