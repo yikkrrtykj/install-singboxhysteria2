@@ -35,7 +35,7 @@ import (
 )
 
 type rolePasswords struct {
-	runtime, migrator, backup, restore string
+	runtime, migrator, backup, restore, readonlyOps string
 }
 
 func parseRolePasswords(t *testing.T) rolePasswords {
@@ -57,6 +57,8 @@ func parseRolePasswords(t *testing.T) rolePasswords {
 			out.backup = value
 		case "restore":
 			out.restore = value
+		case "readonly_ops":
+			out.readonlyOps = value
 		}
 	}
 	if out.runtime == "" || out.migrator == "" || out.backup == "" || out.restore == "" {
@@ -140,6 +142,12 @@ func TestRoleMatrixIsEnforced(t *testing.T) {
 	} {
 		rendered = strings.ReplaceAll(rendered, placeholder, value)
 	}
+	// The script uses psql's quoted-IDENTIFIER form for the schema (`:"app_schema"`), plus
+	// the quoted-literal form for the passwords. Both must be rendered here. NOTE: this
+	// rewriting exists ONLY because a plain SQL connection cannot speak psql's variable
+	// syntax; the shipped script is separately proven to run under real `psql` (see
+	// um/deploy/postgres/roles.sql and the round-68 verification).
+	rendered = strings.ReplaceAll(rendered, `:"app_schema"`, `"public"`)
 	rendered = strings.ReplaceAll(rendered, ":'app_schema'", "'public'")
 	rendered = strings.ReplaceAll(rendered, `\set ON_ERROR_STOP on`, "")
 
@@ -247,6 +255,28 @@ func TestRoleMatrixIsEnforced(t *testing.T) {
 		t.Fatal("umc_restore could write production data")
 	}
 	t.Log("umc_restore: no access to the production schema")
+
+	// ---- 6. umc_readonly_ops: statistics only, never contract data -------
+	// The review noted this role was provisioned but never tested.
+	if passwords.readonlyOps != "" {
+		ops := openAs(t, roleDSN(baseDSN, "umc_readonly_ops", passwords.readonlyOps))
+		defer ops.Close()
+		if canExec(t, ops, `SELECT count(*) FROM role_matrix_probe`) {
+			t.Fatal("umc_readonly_ops could read contract table data; it must only reach " +
+				"allowlisted health views (contract `11` §10.1)")
+		}
+		if canExec(t, ops, `INSERT INTO role_matrix_probe(note) VALUES ('ops-should-fail')`) {
+			t.Fatal("umc_readonly_ops could write")
+		}
+		// It MUST still be able to read statistics: that is its entire purpose.
+		if !canExec(t, ops, `SELECT count(*) FROM pg_stat_activity`) {
+			t.Fatal("umc_readonly_ops cannot read pg_stat_activity, so operator " +
+				"diagnostics would be impossible")
+		}
+		t.Log("umc_readonly_ops: no contract data, stats readable")
+	} else {
+		t.Log("umc_readonly_ops credentials not supplied; role untested this run")
+	}
 }
 
 // TestDSNForRoleGate returns the base DSN the role connections are derived from.

@@ -188,13 +188,39 @@ func TestPurgeExceptionAllowsMappingDelete(t *testing.T) {
 	}
 	t.Log("  allowed inside a `mapping` purge")
 
+	// ---- 2b. `finalizing` is ALSO an allowed state (contract 13 §4.2) -----
+	// An earlier version of this test only exercised `mapping`, so a trigger that accepted
+	// only `mapping` would have passed while breaking the documented `finalizing` phase.
+	// The store refuses new mapping versions while ANY purge for the event is in flight
+	// (including `mapping`), so the row is seeded directly: the subject here is the
+	// TRIGGER's `finalizing` branch, not the store's validation.
+	if _, err := st.DBForTest().ExecContext(ctx, `
+		INSERT INTO route_mapping_versions(event_id, windows_node_id, version, effective_from, created_by, created_at)
+		VALUES ($1, $2, 3, $3, 'test', $4)`, eventID, windowsNode, now+200, now); err != nil {
+		t.Fatalf("seed mapping version v3: %v", err)
+	}
+	if _, err := st.DBForTest().ExecContext(ctx, `
+		INSERT INTO route_mapping_entries(event_id, windows_node_id, version, route_token, target_node_id)
+		VALUES ($1, $2, 3, $3, $4)`, eventID, windowsNode, RouteTokenAReality, linuxNode); err != nil {
+		t.Fatalf("seed mapping entry v3: %v", err)
+	}
+	if _, err := st.DBForTest().ExecContext(ctx,
+		`UPDATE purge_ops SET state = 'finalizing' WHERE op_id = $1`, opID); err != nil {
+		t.Fatalf("advance purge to finalizing: %v", err)
+	}
+	if err := deleteOne(); err != nil {
+		t.Fatalf("DELETE was refused inside a `finalizing` purge; contract `13` §4.2 allows "+
+			"deletion while the purge is in `mapping` OR `finalizing`: %v", err)
+	}
+	t.Log("  allowed inside a `finalizing` purge")
+
 	// ---- 3. once the purge leaves that state, the DELETE is refused again --
 	if _, err := st.DBForTest().ExecContext(ctx,
 		`UPDATE purge_ops SET state = 'completed' WHERE op_id = $1`, opID); err != nil {
 		t.Fatalf("complete purge: %v", err)
 	}
 	// Put a fresh mapping row back so there is something to try to delete.
-	if err := st.CreateMappingVersion(ctx, eventID, windowsNode, 2, now+100, "test",
+	if err := st.CreateMappingVersion(ctx, eventID, windowsNode, 4, now+300, "test",
 		map[string]string{RouteTokenAReality: linuxNode}); err != nil {
 		t.Fatalf("set route mapping v2: %v", err)
 	}
