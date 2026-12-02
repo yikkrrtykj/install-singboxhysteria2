@@ -245,6 +245,15 @@ type Tx struct {
 // writes atomically.
 // contractTransactionAttempts bounds the retry of a transaction that failed with a
 // retryable serialization/deadlock error (contract `14` E2.6: "bounded retry").
+//
+// SCOPE, stated precisely so it cannot be over-read: this is used by `WithTx`. The
+// production INGEST paths (`ApplyIngest`, `ApplyTransport`) open their own transactions and
+// have NO retry, because they append facts to the INDEPENDENT LEDGER and that append is
+// fsynced outside the database transaction — a retried transaction would append the same
+// fact twice. Contract `13` §7.3 requires a ledger re-read before retrying a security
+// mutation, which is not implemented. Contract gate E2.6 is therefore NOT MET; see the
+// acceptance matrix. Wiring this helper into ingest without that re-read would be a
+// correctness regression, not a fix.
 const contractTransactionAttempts = 3
 
 func (s *Store) WithTx(ctx context.Context, fn func(*Tx) error) error {

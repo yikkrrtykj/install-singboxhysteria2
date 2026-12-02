@@ -18,7 +18,6 @@ package store
 
 import (
 	"context"
-	"strings"
 	"testing"
 )
 
@@ -94,43 +93,28 @@ func TestWALArchiveHealthIsClosedVocabularyAndHonest(t *testing.T) {
 	}
 }
 
-// TestWALArchiveFailingIsDetectable pins the decision rule directly, so the alarm logic is
-// exercised even on a cluster where archiving is off.
-func TestWALArchiveFailingIsDetectable(t *testing.T) {
-	// The rule is: with archiving on, (last_failed_wal present) AND
-	// (last_archived_wal missing OR not newer) => failing.
+// TestWALSegmentGapIsExact tests the PRODUCTION gap helper (an earlier version tested a
+// copy of the rule that lived in this file, which proved nothing about the shipped code).
+func TestWALSegmentGapIsExact(t *testing.T) {
 	cases := []struct {
-		name             string
-		archived, failed string
-		wantFailing      bool
+		from, to string
+		want     int64
 	}{
-		{"no failures", "000000010000000000000005", "", false},
-		{"failed, never archived", "", "000000010000000000000004", true},
-		{"failed and caught up", "000000010000000000000006", "000000010000000000000004", false},
-		{"failed and still behind", "000000010000000000000003", "000000010000000000000004", true},
-		{"failed exactly that segment", "000000010000000000000004", "000000010000000000000004", false},
+		{"000000010000000000000004", "000000010000000000000005", 1},
+		{"000000010000000000000004", "000000010000000000000004", 0},
+		// Crossing the 256-segment boundary within a log id.
+		{"0000000100000000000000FE", "000000010000000000000100", 2},
+		// Crossing the log id is a 2^32-segment jump, not a small one: the segment name is
+		// TLI(8)+LOG(8)+SEG(8), so LOG increments after 4G segments. The helper must report
+		// the true distance rather than wrapping.
+		{"0000000100000000000000FF", "000000010000000100000000", 4294967041},
+		// Backwards / malformed: never a positive gap.
+		{"000000010000000000000005", "000000010000000000000004", 0},
+		{"short", "000000010000000000000004", 0},
 	}
 	for _, tc := range cases {
-		got := walArchiveIsFailing(tc.archived, tc.failed)
-		if got != tc.wantFailing {
-			t.Fatalf("%s: failing=%v, want %v (archived=%q failed=%q)",
-				tc.name, got, tc.wantFailing, tc.archived, tc.failed)
+		if got := walSegmentGap(tc.from, tc.to); got != tc.want {
+			t.Fatalf("walSegmentGap(%q, %q) = %d, want %d", tc.from, tc.to, got, tc.want)
 		}
 	}
 }
-
-// walArchiveIsFailing is the decision rule, extracted so it can be tested without a
-// cluster whose archiving is deliberately broken.
-func walArchiveIsFailing(lastArchivedWAL, lastFailedWAL string) bool {
-	if lastFailedWAL == "" {
-		return false
-	}
-	if lastArchivedWAL == "" {
-		return true
-	}
-	// WAL segment names are fixed-width uppercase hex and increase monotonically, so a
-	// lexicographic comparison is a valid recency comparison.
-	return !(lastArchivedWAL > lastFailedWAL || lastArchivedWAL == lastFailedWAL)
-}
-
-var _ = strings.TrimSpace

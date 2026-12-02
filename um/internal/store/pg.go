@@ -248,17 +248,52 @@ func isOn(value string) bool {
 // every embedded schema version newer than the recorded one. Each version runs
 // in its own transaction; a failure rolls back and leaves the database at the
 // previous version (no partially applied schema).
-func (s *Store) applyPostgresMigrations(ctx context.Context) error {
-	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS pg_schema_migrations (
-		version     BIGINT PRIMARY KEY,
-		applied_at  BIGINT NOT NULL,
-		description TEXT NOT NULL
-	)`); err != nil {
-		return fmt.Errorf("store: create pg_schema_migrations: %w", err)
-	}
+// applyPostgresMigrations brings the schema to PostgresSchemaVersion.
+//
+// IMPORTANT (contract `11` §10.1 / gate E6.1): the SERVING role (`umc_runtime`) must not
+// hold DDL privilege, while `umc_migrator` owns the schema. That means the Center, started
+// as the runtime role, must NOT issue DDL on an already-migrated database — otherwise it
+// cannot start at all as the documented service account.
+//
+// So the version is READ FIRST. DDL is attempted ONLY when the schema is absent, and if the
+// role lacks the privilege the error tells the operator exactly what to do.
+// readPostgresSchemaVersion reads the applied version, or returns an undefined-table
+// error when the migrations table does not exist yet.
+func (s *Store) readPostgresSchemaVersion(ctx context.Context) (int, error) {
 	var current int
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM pg_schema_migrations`).Scan(&current)
-	if err != nil {
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(version), 0) FROM pg_schema_migrations`).Scan(&current)
+	return current, err
+}
+
+// isUndefinedTable reports PostgreSQL SQLSTATE 42P01 (undefined_table), which is how a
+// missing migrations table surfaces before any DDL has run.
+func isUndefinedTable(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := err.Error()
+	return strings.Contains(message, "42P01") ||
+		strings.Contains(strings.ToLower(message), "does not exist") && strings.Contains(strings.ToLower(message), "pg_schema_migrations")
+}
+
+func (s *Store) applyPostgresMigrations(ctx context.Context) error {
+	current, err := s.readPostgresSchemaVersion(ctx)
+	if err != nil && isUndefinedTable(err) {
+		// The migrations table does not exist: this database has never been migrated.
+		// Applying the migration needs DDL, which the runtime role deliberately lacks.
+		if _, cErr := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS pg_schema_migrations (
+			version     BIGINT PRIMARY KEY,
+			applied_at  BIGINT NOT NULL,
+			description TEXT NOT NULL
+		)`); cErr != nil {
+			return fmt.Errorf("store: this database has no Center schema and the connection "+
+				"role cannot apply migrations (%v); apply migrations as the migrator role "+
+				"(see um/deploy/postgres/roles.sql) and then start the Center as the runtime "+
+				"role: %w", cErr, cErr)
+		}
+		current = 0
+	} else if err != nil {
 		return fmt.Errorf("store: read postgres schema version: %w", err)
 	}
 	if current > PostgresSchemaVersion {

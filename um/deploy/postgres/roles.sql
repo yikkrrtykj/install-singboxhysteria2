@@ -67,13 +67,12 @@ GRANT pg_read_all_stats TO umc_readonly_ops;
 
 -- ---------------------------------------------------------------- schema
 -- The migrator owns the application schema; the runtime merely uses it.
-DO $$
-DECLARE
-    target_schema text := :'app_schema';
-BEGIN
-    EXECUTE format('ALTER SCHEMA %I OWNER TO umc_migrator', target_schema);
-END
-$$;
+--
+-- NOTE: psql does NOT interpolate `:'var'` inside a dollar-quoted DO block, so the schema
+-- name must be used directly with the quoted-identifier form `:"app_schema"`. An earlier
+-- version wrapped this in a DO block and aborted with "syntax error at or near :" — before
+-- ANY grant ran, silently leaving login roles with no privileges.
+ALTER SCHEMA :"app_schema" OWNER TO umc_migrator;
 
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO umc_runtime;
@@ -109,6 +108,19 @@ BEGIN
     EXECUTE format('GRANT TEMP ON DATABASE %I TO umc_migrator', current_database());
 END
 $$;
+
+-- Contract `13` §4.4(1): the runtime role must hold NO DELETE on the append-only
+-- forensic set, and no TRUNCATE anywhere. A blanket table grant is exactly how those
+-- guarantees get lost, so they are revoked explicitly, by name. (route_mapping_* also has
+-- a trigger, but a comment saying "append-only" is not enforcement — the grant is.)
+REVOKE UPDATE, DELETE, TRUNCATE ON
+    route_mapping_versions, route_mapping_entries,
+    event_graveyard, purge_tombstones,
+    security_ledger, retention_runs
+FROM umc_runtime;
+-- Those relations are forensic: not even INSERT belongs to the serving role for the ones
+-- the Center writes through dedicated paths. UPDATE/DELETE are the contract's explicit
+-- prohibition; keep the rest as granted so the runtime can do its job.
 
 -- The runtime must not be able to read server files or become another role.
 REVOKE pg_read_all_settings, pg_read_all_stats, pg_read_server_files,

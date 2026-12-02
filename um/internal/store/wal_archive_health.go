@@ -68,7 +68,9 @@ func (s *Store) WALArchiveHealth(ctx context.Context) (WALArchiveHealth, error) 
 		health.State = WALArchiveUnknown
 		return health, err
 	}
-	if !strings.EqualFold(strings.TrimSpace(archiveMode), "on") {
+	// `always` is enabled as well; only `off` is a deliberate non-production choice.
+	mode := strings.ToLower(strings.TrimSpace(archiveMode))
+	if mode != "on" && mode != "always" {
 		health.State = WALArchiveDisabled
 		return health, nil
 	}
@@ -100,6 +102,22 @@ func (s *Store) WALArchiveHealth(ctx context.Context) (WALArchiveHealth, error) 
 	// The stall condition: there IS a failed segment, and the same segment has not since
 	// been archived successfully. `last_archived_wal` advancing past `last_failed_wal`
 	// means the archiver caught up; anything else means it is still behind.
+	// A HUNG archive_command (blocked NFS mount, a stalled network copy) produces NO failed
+	// attempt: failed_count stays 0 and last_archived_wal simply stops advancing. Relying on
+	// the failure counter alone would report `healthy` while PITR is dead. So also compare
+	// the CURRENT WAL segment with the last ARCHIVED one: being many segments ahead means
+	// the archiver is behind, whether or not it is retrying.
+	const stalledSegmentGap = 4
+	var currentWAL string
+	_ = s.db.QueryRowContext(ctx, `SELECT pg_walfile_name(pg_current_wal_lsn())`).Scan(&currentWAL)
+	if currentWAL != "" && health.LastArchivedWAL != "" {
+		if gap := walSegmentGap(health.LastArchivedWAL, currentWAL); gap > stalledSegmentGap {
+			health.State = WALArchiveFailing
+			health.Alarm = "wal_archive_stalled"
+			return health, nil
+		}
+	}
+
 	switch {
 	case health.FailedCount == 0:
 		health.State = WALArchiveHealthy
@@ -126,4 +144,50 @@ func (s *Store) WALArchiveHealth(ctx context.Context) (WALArchiveHealth, error) 
 		}
 	}
 	return health, nil
+}
+
+// walSegmentGap returns how many WAL segments `to` is ahead of `from`.
+//
+// Segment names are a 24-hex-digit "timeline(8) + log(8) + seg(8)" string with a fixed
+// segment size; converting the last two fields to an integer makes the difference exact.
+func walSegmentGap(from, to string) int64 {
+	parse := func(name string) (int64, bool) {
+		if len(name) != 24 {
+			return 0, false
+		}
+		var logID, segID int64
+		for _, c := range name[8:16] {
+			d, ok := hexDigit(c)
+			if !ok {
+				return 0, false
+			}
+			logID = logID*16 + d
+		}
+		for _, c := range name[16:24] {
+			d, ok := hexDigit(c)
+			if !ok {
+				return 0, false
+			}
+			segID = segID*16 + d
+		}
+		return logID<<32 | segID, true
+	}
+	fromID, okFrom := parse(from)
+	toID, okTo := parse(to)
+	if !okFrom || !okTo || toID < fromID {
+		return 0
+	}
+	return toID - fromID
+}
+
+func hexDigit(c rune) (int64, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return int64(c - '0'), true
+	case c >= 'A' && c <= 'F':
+		return int64(c-'A') + 10, true
+	case c >= 'a' && c <= 'f':
+		return int64(c-'a') + 10, true
+	}
+	return 0, false
 }
