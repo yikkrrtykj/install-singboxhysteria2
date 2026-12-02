@@ -420,6 +420,18 @@ func deleteBatched(ctx context.Context, db *sql.DB, d dialect, hook func(string)
 				return total, err
 			}
 		}
+		// Tell the forensic trigger WHAT this delete is allowed to remove. `admin_audit`
+		// carries a row-level guard that refuses any delete without a declared cutoff, so the
+		// only code path that can prune it is this one — with the cutoff it actually uses.
+		// `SET LOCAL` is transaction-scoped, so it cannot leak to another statement.
+		if d == dialectPostgres && table == "admin_audit" {
+			if _, err := tx.ExecContext(ctx,
+				`SELECT set_config('umc.retention_cutoff_seconds', $1::text, true)`,
+				fmt.Sprintf("%d", adminAuditCutoffSeconds(args))); err != nil {
+				_ = tx.Rollback()
+				return total, err
+			}
+		}
 		query := batchDeleteSQL(d, table, where, RetentionBatchRows)
 		res, err := tx.ExecContext(ctx, query, args...)
 		if err != nil {
@@ -804,4 +816,25 @@ func nullInt(p *int64) sql.NullInt64 {
 		return sql.NullInt64{}
 	}
 	return sql.NullInt64{Int64: *p, Valid: true}
+}
+
+// adminAuditCutoffSeconds extracts the retention cutoff from the delete's own arguments.
+//
+// The admin_audit sweep passes exactly one argument: `now - SecurityRetentionSeconds`
+// (see the `deleteBatched(..., "at < ?", now-SecurityRetentionSeconds)` call). Deriving the
+// cutoff from the same value keeps the trigger and the query in agreement by construction
+// rather than by two independent clocks.
+func adminAuditCutoffSeconds(args []any) int64 {
+	if len(args) == 0 {
+		return 0
+	}
+	switch v := args[0].(type) {
+	case int64:
+		return v
+	case int:
+		return int64(v)
+	case int32:
+		return int64(v)
+	}
+	return 0
 }

@@ -757,9 +757,24 @@ CREATE TRIGGER retention_runs_no_update
 CREATE OR REPLACE FUNCTION umc_admin_audit_delete_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
-    -- `at` is epoch SECONDS; the retention window is 180 days.
-    cutoff bigint := (extract(epoch FROM now()))::bigint - (180::bigint * 24 * 60 * 60);
+    declared text := current_setting('umc.retention_cutoff_seconds', true);
+    cutoff bigint;
 BEGIN
+    -- The cutoff is DECLARED BY THE CALLER inside its own transaction
+    -- (`SET LOCAL umc.retention_cutoff_seconds = ...`), because the retention sweep takes
+    -- `now` as a parameter (tests and backfill run on a simulated clock) and a trigger cannot
+    -- see it. Using the wall clock here was wrong in both directions: with a simulated future
+    -- `now` it blocked legitimate retention, and an earlier millisecond variant compared
+    -- against a 1000x-too-large bound so every real row looked old and the guard never fired.
+    --
+    -- With NO declaration the guard refuses every DELETE. That is the fail-closed default:
+    -- the serving role cannot erase audit history, and the only code that can prune it is the
+    -- retention sweep, which declares a cutoff derived from `SecurityRetentionSeconds`.
+    IF declared IS NULL OR btrim(declared) = '' THEN
+        RAISE EXCEPTION 'admin_audit rows are immutable without a declared retention cutoff'
+            USING ERRCODE = 'restrict_violation';
+    END IF;
+    cutoff := declared::bigint;
     IF OLD.at >= cutoff THEN
         RAISE EXCEPTION 'admin_audit rows newer than the retention cutoff are immutable'
             USING ERRCODE = 'restrict_violation';
