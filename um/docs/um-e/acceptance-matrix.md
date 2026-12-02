@@ -57,7 +57,7 @@ at ≈1.65 GiB.
 | Disk-pressure MEASUREMENT | **VERIFIED-IN-ISOLATION** | database size, WAL size and per-table sizes are measured on PostgreSQL. |
 | Disk-pressure DECISION LADDER | **VERIFIED-IN-ISOLATION (used side is the DATABASE only)** | computed from used/total against the frozen 70/80/90/95 rungs; the used side is `pg_database_size`, **not whole-volume usage** (OS + backups + WAL excluded), and `RefuseIngest` is computed but not yet enforced by a serving path with a closed class vocabulary and per-rung alarm, surfaced as `disk_pressure` on `/api/v1/system/status`. Requires `UM_CENTER_VOLUME_TOTAL_BYTES`; unset ⇒ `unknown` (no alarm), deliberately not `normal`. |
 | WAL-archive-failure injection | **VERIFIED-IN-ISOLATION** | `um/deploy/lab/wal_archive_failure_drill.py` breaks `archive_command` on an isolated cluster and requires: the failure is REPORTED (`failed_count` rises and `last_failed_wal` names the segment), the segment is **RETAINED in `pg_wal`** (not silently dropped), and after the command is repaired the archiver **self-recovers** and archives that exact segment. This is the property PITR depends on. (The disk-full half still needs an isolated volume.) |
-| Partition creation / drop guard | **NOT-RUN** | tables are not partitioned yet (see contract `11` §12/§13) |
+| **Partitioning (NORMATIVE — NOT IMPLEMENTED)** | **NOT IMPLEMENTED — deviation from the approved architecture** | Contract `11` §12.1 does **not** treat partitioning as optional: it requires range partitioning by `collected_at` (monthly, retention-aligned) for `snapshots`, `report_metrics`, `report_event_reports`, `report_events`, `traffic_observation_reports` and `traffic_observations`. The shipped schema has **no partitioned table at all** (`grep 'PARTITION BY'` is empty). An earlier revision of this matrix called partitioning an "optional physical optimisation"; **that was wrong** — only §12.2's rule (partitioning may never be the sole enforcer of global identity) is about correctness, while §12.1 specifies which tables ARE partitioned. Concrete blockers, all of which are real work and not a flag flip: (a) a partitioned table's PK must include the partition key, so `snapshots.id` must become `(id, collected_at)`; (b) the two FKs to `snapshots(id)` (`node_latest.snapshot_id`, `traffic_observation_reports.snapshot_id`) then become **unenforceable** and §12.2 consequence 2 requires downgrading them to "single transaction + a periodic integrity query", which must itself be written and tested; (c) retention must switch from `DELETE` to `DROP`/`DETACH PARTITION` with the §12.3 drop guard; (d) the offline migration tool and ~200 tests assume the current shape. |
 
 ## E3 — backup / restore / ledger / quarantine
 
@@ -250,9 +250,9 @@ base backup + PITR is drilled and passing.
 - **VERIFIED (CI, PostgreSQL):** the real-protocol lab against a PostgreSQL Center —
   all 15 stages, including real Reality/Hysteria2 traffic, replay dedupe, monitor
   restart, export tamper, and agent spool replay across a Center outage.
-- **NOT-RUN:** partitioning (optional optimisation; the normative global-idempotency-key
-  rule is already satisfied), off-host copy, 24 h soak (in progress), real Windows GUI
-  clients, deployment drill on a real host, frontend/off-host privacy sweep.
+- **NOT IMPLEMENTED:** partitioning (NORMATIVE, contract `11` §12.1 — see the row above).
+- **NOT-RUN:** off-host copy, 24 h soak (in progress), real Windows GUI clients, deployment
+  drill on a real host, frontend/off-host privacy sweep.
 - **OWNER-DECISION-REQUIRED:** the capacity basis tension, and anything production.
 
 Because E1 is a measured **FAIL** of an Owner-approved basis, and because the Windows
