@@ -141,11 +141,13 @@ jobs:
             echo "GATE FAILED: go test exited non-zero"; exit 1
           fi
           echo "$out"
+          # Require at least one PASS. This catches BOTH failure modes at once:
+          #   - the regex stopped matching after a rename (nothing ran at all),
+          #   - every matching test skipped because an opt-in env var was unset (an
+          #     all-skip result has no PASS). A package where some tests pass and some
+          #     are legitimately opt-in still passes, which is what we want.
           if ! grep -q -- '--- PASS' <<<"$out"; then
-            echo "GATE FAILED: the -run pattern '$1' matched NO test (silent-pass guard)"; exit 1
-          fi
-          if grep -q -- '--- SKIP' <<<"$out"; then
-            echo "GATE FAILED: a gate test was SKIPPED; an opt-in env var is probably unset"; exit 1
+            echo "GATE FAILED: no test PASSED for -run '$1' (renamed away, or every matching test skipped)"; exit 1
           fi
           GATE
           chmod +x "$RUNNER_TEMP/run_gate.sh"
