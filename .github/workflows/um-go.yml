@@ -217,12 +217,28 @@ jobs:
       # So this step provisions a brand-new database in the documented order
       # (roles.sql FIRST, then the migrator applies the schema) and then asserts, executably,
       # that the serving role cannot touch the forensic set.
+      # E6.1 — THE ROLE MATRIX ON A FRESHLY PROVISIONED DATABASE, IN THE DOCUMENTED ORDER.
+      #
+      # An earlier revision of this step applied the schema as the SUPERUSER `um_ci` while its
+      # own comment claimed the migrator did it. That made the gate vacuous: the runtime role
+      # ended with ZERO table privileges ('sel=0 ins=0 upd=0 del=0'), so every "cannot
+      # UPDATE/DELETE" assertion passed for the wrong reason. A gate that is green on an
+      # unusable database is worse than no gate.
+      #
+      # It therefore now:
+      #   1. creates an empty database,
+      #   2. runs roles.sql on it (documented first step),
+      #   3. applies the schema AS `umc_migrator` (SET ROLE, the documented second step),
+      #   4. re-runs roles.sql so the forensic triggers attach to the new relations,
+      #   5. asserts the SERVING role can still mutate what it needs (positive case), and
+      #   6. asserts the forensic set refuses misuse as that same role.
       - name: role matrix on a fresh database (E6.1)
         env:
-          UM_E_ROLE_MATRIX: '1'
           UM_E_FORENSIC_GRANTS: '1'
           UM_E_SUPERUSER_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/um_roles?sslmode=disable
+          UM_RUNTIME_DSN: postgres://umc_runtime:ci_rt_pw@127.0.0.1:5432/um_roles?sslmode=disable
           UM_E_ROLE_PASSWORDS: runtime=ci_rt_pw;migrator=ci_mg_pw;backup=ci_bk_pw;restore=ci_rs_pw;readonly_ops=ci_ro_pw
+          UM_E_ROLE_MATRIX: '1'
         run: |
           set -euo pipefail
           export PGPASSWORD=um_ci_password
@@ -230,23 +246,39 @@ jobs:
           DROP DATABASE IF EXISTS um_roles;
           CREATE DATABASE um_roles;
           SQL
-          # DOCUMENTED ORDER: roles first, on an EMPTY database. If roles.sql ever aborts on a
-          # missing relation again, this step fails instead of silently leaving an over-grant.
-          PGPASSWORD=um_ci_password psql -h 127.0.0.1 -U um_ci -d um_roles -v ON_ERROR_STOP=1 -q \
+          ROLES="$GITHUB_WORKSPACE/um/deploy/postgres/roles.sql"
+          SCHEMA="$GITHUB_WORKSPACE/um/internal/store/schema_postgres.sql"
+          # 2. roles.sql FIRST, on an EMPTY database (the documented step 1).
+          psql -h 127.0.0.1 -U um_ci -d um_roles -v ON_ERROR_STOP=1 -q \
             -v umc_runtime_password=ci_rt_pw -v umc_migrator_password=ci_mg_pw \
             -v umc_backup_password=ci_bk_pw -v umc_restore_password=ci_rs_pw \
-            -v umc_readonly_ops_password=ci_ro_pw -v app_schema=public -f "$GITHUB_WORKSPACE/um/deploy/postgres/roles.sql"
+            -v umc_readonly_ops_password=ci_ro_pw -v app_schema=public -f "$ROLES"
           echo "roles.sql ran clean on an EMPTY database"
-          # Then the migrator applies the schema (this is the order the header documents).
+          # 3. the MIGRATOR applies the schema — not the superuser. This is the step the
+          #    previous version got wrong, and it is what makes the default privileges real.
           psql -h 127.0.0.1 -U um_ci -d um_roles -v ON_ERROR_STOP=1 -q \
-            -f "$GITHUB_WORKSPACE/um/internal/store/schema_postgres.sql"
-          psql -h 127.0.0.1 -U um_ci -d um_roles -v ON_ERROR_STOP=1 -q -c \
-            "INSERT INTO pg_schema_migrations(version,applied_at,description) VALUES (1,1,'ci') ON CONFLICT DO NOTHING;"
-          # Executable assertions: the six forensic tables and the DEFAULT PRIVILEGES half.
-          UM_TEST_POSTGRES_DSN="postgres://umc_runtime:ci_rt_pw@127.0.0.1:5432/um_roles?sslmode=disable" \
-            bash "$RUNNER_TEMP/run_gate.sh" \
-              'TestForensicTablesDenyRuntimeUpdateAndDelete|TestFutureForensicTableIsNotRegranted' ./internal/store
-          # And the full five-role matrix.
+            -c "SET ROLE umc_migrator" -f "$SCHEMA"
+          psql -h 127.0.0.1 -U um_ci -d um_roles -v ON_ERROR_STOP=1 -q \
+            -c "INSERT INTO pg_schema_migrations(version,applied_at,description) VALUES (1,1,'ci') ON CONFLICT DO NOTHING;"
+          # 4. re-run roles.sql so the forensic triggers attach to the now-existing tables.
+          psql -h 127.0.0.1 -U um_ci -d um_roles -v ON_ERROR_STOP=1 -q \
+            -v umc_runtime_password=ci_rt_pw -v umc_migrator_password=ci_mg_pw \
+            -v umc_backup_password=ci_bk_pw -v umc_restore_password=ci_rs_pw \
+            -v umc_readonly_ops_password=ci_ro_pw -v app_schema=public -f "$ROLES"
+          # Non-vacuity guard: the serving role MUST have real DML, otherwise every deny
+          # assertion below is satisfied by a role that can do nothing at all.
+          CENSUS=$(psql -h 127.0.0.1 -U um_ci -d um_roles -tAc "
+            SELECT count(*) FILTER (WHERE has_table_privilege('umc_runtime', c.oid,'UPDATE'))::text
+                ||'/'||count(*)::text
+            FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='public' AND c.relkind='r'")
+          echo "runtime UPDATE grants: $CENSUS tables"
+          test "${CENSUS%%/*}" -ge 30 || { echo "GATE FAILED: the serving role can UPDATE only $CENSUS tables; the deployment would not serve"; exit 1; }
+          # 5+6. behavioural assertions as the real serving role.
+          bash "$RUNNER_TEMP/run_gate.sh" \
+            'TestServingRoleCanStillMutateOrdinaryTables|TestForensicAbsoluteRelationsRefuseUpdateAndDelete|TestAdminAuditKeepsItsRetentionDeleteButRefusesUpdate' \
+            ./internal/store
+          # And the five-role matrix, as the bootstrap superuser (it provisions from roles.sql).
           UM_TEST_POSTGRES_DSN="postgres://um_ci:um_ci_password@127.0.0.1:5432/um_roles?sslmode=disable" \
             bash "$RUNNER_TEMP/run_gate.sh" 'TestRoleMatrixIsEnforced' ./internal/store
 

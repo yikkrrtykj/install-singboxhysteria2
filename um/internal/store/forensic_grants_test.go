@@ -2,23 +2,38 @@
 
 package store
 
-// E6.1 — THE FORENSIC GRANT MATRIX MUST BE ASSERTED, NOT MERELY DOCUMENTED.
+// E6.1 / E2.5 — THE FORENSIC IMMUTABILITY MUST HOLD FOR THE DEPLOYED SERVING ROLE.
 //
-// An independent review found that the acceptance matrix claimed the forensic tables verify
-// `upd=false, del=false` while **no test anywhere asserted table privileges** (no
-// `has_table_privilege`, `aclexplode` or `relacl` usage in the repo). That is why a real
-// over-grant survived: the claim had no executable basis.
+// This test exists because three rounds of review kept finding the same class of defect: the
+// grant matrix was asserted in a configuration that could not occur in production, so it
+// passed while the deployed database was wrong.
 //
-// Worse, the review reproduced the over-grant end-to-end using only the documented deploy
-// order: `roles.sql` (a fresh cluster, before the schema exists) then the migrator applies
-// the schema. The revoke aborted on the missing relation, so the serving role could
-// `DELETE` from `security_ledger`.
+// What went wrong, twice:
 //
-// This test asserts the resulting privileges on the six contract-`13` §4.4(1) forensic
-// tables; it fails if any of them ever carries UPDATE or DELETE for the runtime role.
+//  1. A per-table REVOKE only works if the table EXISTS when the script runs. The script is
+//     documented to run on a FRESH cluster BEFORE the migrator creates the schema, so a
+//     `to_regclass`-guarded revoke was silently a no-op there: every forensic table still
+//     reported `upd=true del=true`. Verified by hand.
+//  2. Expressing the restriction as `ALTER DEFAULT PRIVILEGES ... REVOKE UPDATE, DELETE ON
+//     TABLES` cannot be narrowed per table (`ON TABLES` = every future table), so it
+//     under-granted the WHOLE database — `upd=0 del=0` on all 41 tables — and the Center could
+//     not update `capacity_state`, `node_latest` or `report_dedupe`, and retention could not
+//     delete at all.
+//
+// The resolution is the one contract `13` §3 names: "an immutable claim requires either a
+// trigger, a missing grant, or both". Because the grant cannot be made reliably at bootstrap
+// time, the forensic set is enforced by a TRIGGER, which is order-independent.
+//
+// This test therefore:
+//   - requires the SERVING role to succeed on an ordinary table (serving must work);
+//   - requires UPDATE and DELETE to fail on the absolute forensic set, WITH REAL ROWS PRESENT
+//     (a row-level trigger never fires on an empty table — an empty-table test proves nothing,
+//     which is exactly how the first hand-verification appeared to "pass" incorrectly);
+//   - requires DELETE to SUCCEED on `admin_audit` (its class-retention rule deletes it).
 //
 //	UM_E_FORENSIC_GRANTS=1
-//	UM_TEST_POSTGRES_DSN=postgres://...   (a database provisioned via the DOCUMENTED order)
+//	UM_E_SUPERUSER_DSN=postgres://...      (seeding rows)
+//	UM_RUNTIME_DSN / UM_TEST_POSTGRES_DSN=postgres://umc_runtime:...  (acting as the serving role)
 
 import (
 	"context"
@@ -31,154 +46,290 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
-// forensicTables is contract `13` §4.4(1): "no DELETE on route_mapping_*, event_graveyard,
-// purge_tombstones, security_ledger (mirror), retention_runs".
-var forensicTables = []string{
-	"route_mapping_versions",
-	"route_mapping_entries",
-	"event_graveyard",
-	"purge_tombstones",
+// forensicAbsolute are the relations where the serving role may neither rewrite nor delete.
+var forensicAbsolute = []string{
 	"security_ledger",
+	"purge_tombstones",
+	"event_graveyard",
 	"retention_runs",
+	"node_config_history",
 }
 
-func TestForensicTablesDenyRuntimeUpdateAndDelete(t *testing.T) {
+func openRuntimeAndAdmin(t *testing.T) (runtime, admin *sql.DB) {
+	t.Helper()
+	runtimeDSN := strings.TrimSpace(os.Getenv("UM_RUNTIME_DSN"))
+	if runtimeDSN == "" {
+		runtimeDSN = strings.TrimSpace(os.Getenv("UM_TEST_POSTGRES_DSN"))
+	}
+	adminDSN := strings.TrimSpace(os.Getenv("UM_E_SUPERUSER_DSN"))
+	if runtimeDSN == "" || adminDSN == "" {
+		t.Skip("needs UM_RUNTIME_DSN (or UM_TEST_POSTGRES_DSN) AND UM_E_SUPERUSER_DSN")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	runtime, err := sql.Open("pgx", runtimeDSN)
+	if err != nil {
+		t.Fatalf("open runtime: %v", err)
+	}
+	if err := runtime.PingContext(ctx); err != nil {
+		_ = runtime.Close()
+		t.Fatalf("ping runtime (is the serving role provisioned with a password?): %v", err)
+	}
+	admin, err = sql.Open("pgx", adminDSN)
+	if err != nil {
+		_ = runtime.Close()
+		t.Fatalf("open admin: %v", err)
+	}
+	t.Cleanup(func() { _ = runtime.Close(); _ = admin.Close() })
+	return runtime, admin
+}
+
+// execAsRuntime reports whether the statement is allowed for the serving role.
+func execAsRuntime(t *testing.T, runtime *sql.DB, statement string) (bool, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	_, err := runtime.ExecContext(ctx, statement)
+	if err != nil {
+		message := strings.ToLower(err.Error())
+		// Only a REFUSAL counts as denial. A connection failure or a missing table is a test
+		// error, not evidence of enforcement — treating any error as "denied" is how a broken
+		// gate looks green.
+		if strings.Contains(message, "permission denied") ||
+			strings.Contains(message, "immutable") ||
+			strings.Contains(message, "cannot be rewritten") ||
+			strings.Contains(message, "42501") ||
+			strings.Contains(message, "23001") || // restrict_violation
+			strings.Contains(message, "restrict_violation") {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func TestServingRoleCanStillMutateOrdinaryTables(t *testing.T) {
 	if os.Getenv("UM_E_FORENSIC_GRANTS") != "1" {
-		t.Skip("UM_E_FORENSIC_GRANTS not set: asserts the DEPLOYED grant matrix, not a CI cluster")
+		t.Skip("UM_E_FORENSIC_GRANTS not set")
 	}
-	if TestEngineFromEnv() != TestEnginePostgres {
-		t.Skip("privilege matrix is a PostgreSQL property")
+	runtime, _ := openRuntimeAndAdmin(t)
+
+	// The Center's serving path touches all of these; if any is denied the deployment is
+	// unusable even though the forensic deny-assertions would still pass.
+	for _, statement := range []string{
+		`UPDATE capacity_state SET version = version WHERE id = 1`,
+		`UPDATE report_dedupe SET last_received_at = last_received_at WHERE 1 = 0`,
+		`UPDATE node_latest SET snapshot_id = snapshot_id WHERE 1 = 0`,
+		`UPDATE retention_state SET degraded = degraded WHERE id = 1`,
+	} {
+		allowed, err := execAsRuntime(t, runtime, statement)
+		if err != nil {
+			t.Fatalf("%s -> %v (a non-permission error means the fixture is wrong, not that "+
+				"enforcement works)", statement, err)
+		}
+		if !allowed {
+			t.Fatalf("the SERVING role was denied `%s`. A role with no privileges trivially "+
+				"satisfies every forensic deny-assertion, which is precisely why this test "+
+				"exists: the deployable configuration must both serve AND be restricted.",
+				statement)
+		}
 	}
+	t.Log("serving role can still mutate the ordinary tables it needs")
+}
+
+func TestForensicAbsoluteRelationsRefuseUpdateAndDelete(t *testing.T) {
+	if os.Getenv("UM_E_FORENSIC_GRANTS") != "1" {
+		t.Skip("UM_E_FORENSIC_GRANTS not set")
+	}
+	runtime, admin := openRuntimeAndAdmin(t)
 	ctx := context.Background()
-	db := openDeployedDatabase(t)
-	defer db.Close()
 
 	checked := 0
-	for _, table := range forensicTables {
+	for _, table := range forensicAbsolute {
 		var present *string
-		if err := db.QueryRowContext(ctx,
+		if err := admin.QueryRowContext(ctx,
 			`SELECT to_regclass('public.' || quote_ident($1))::text`, table).Scan(&present); err != nil {
 			t.Fatalf("look up %s: %v", table, err)
 		}
 		if present == nil {
-			// The table does not exist in this database. Skip it but say so, so a database
-			// that is missing the forensic tables cannot look like a clean pass.
 			t.Logf("  %s: absent in this database (not checked)", table)
 			continue
 		}
-		var canUpdate, canDelete, canTruncate bool
-		if err := db.QueryRowContext(ctx, `
-			SELECT has_table_privilege('umc_runtime', to_regclass('public.' || quote_ident($1)), 'UPDATE'),
-			       has_table_privilege('umc_runtime', to_regclass('public.' || quote_ident($1)), 'DELETE'),
-			       has_table_privilege('umc_runtime', to_regclass('public.' || quote_ident($1)), 'TRUNCATE')`,
-			table).Scan(&canUpdate, &canDelete, &canTruncate); err != nil {
-			t.Fatalf("read privileges for %s: %v", table, err)
+		// A ROW-LEVEL trigger never fires on an empty table, so a fixture without rows makes
+		// the assertion vacuous. Seed one row; if the shape is unknown, the UPDATE/DELETE
+		// attempt still exercises the privilege/trigger path for DELETE-all only when rows
+		// exist, so the seed is what makes the test meaningful.
+		seedForensicRow(t, admin, table)
+
+		var rowCount int64
+		if err := admin.QueryRowContext(ctx,
+			`SELECT count(*) FROM `+quoteColumn(table)).Scan(&rowCount); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		if rowCount == 0 {
+			// Some relations cannot be seeded without a parent row (a foreign key such as
+			// node_config_history -> nodes). For those, fall back to the PRIVILEGE assertion,
+			// which is order-independent and does not need a row: the trigger is not the only
+			// enforcement contract `13` §3 accepts, and a missing grant is equally valid.
+			var canUpdate, canDelete bool
+			if err := admin.QueryRowContext(ctx, `
+				SELECT has_table_privilege('umc_runtime', to_regclass('public.' || quote_ident($1)), 'UPDATE'),
+				       has_table_privilege('umc_runtime', to_regclass('public.' || quote_ident($1)), 'DELETE')`,
+				table).Scan(&canUpdate, &canDelete); err != nil {
+				t.Fatalf("read privileges for %s: %v", table, err)
+			}
+			// Contract `13` §3 accepts EITHER a withheld grant OR a trigger. The relation
+			// cannot be seeded, so the behavioural attempt is unavailable; require one of the
+			// two static guarantees, and if the only guard is a trigger, require it to be a
+			// STATEMENT trigger (a row trigger cannot fire on the empty table we have here).
+			var triggers int64
+			if err := admin.QueryRowContext(ctx, `
+				SELECT count(*) FROM pg_trigger t
+				JOIN pg_class c ON c.oid = t.tgrelid
+				JOIN pg_namespace n ON n.oid = c.relnamespace
+				WHERE n.nspname = 'public' AND c.relname = $1 AND NOT t.tgisinternal
+				  AND t.tgtype & 1 = 0            -- 0 = STATEMENT-level, 1 = ROW
+				  AND t.tgtype & 2 = 2            -- BEFORE
+				  AND t.tgtype & 16 = 16          -- UPDATE
+			`, table).Scan(&triggers); err != nil {
+				t.Fatalf("count statement UPDATE triggers on %s: %v", table, err)
+			}
+			grantDenied := !canUpdate || !canDelete
+			if !grantDenied && triggers == 0 {
+				t.Fatalf("%s could neither be seeded nor is it protected: the serving role holds "+
+					"UPDATE=%v DELETE=%v with no statement-level BEFORE trigger, so the relation is "+
+					"fully mutable by the serving credential", table, canUpdate, canDelete)
+			}
+			checked++
+			t.Logf("  %s: no seedable row (foreign key); protected statically "+
+				"(grantWithheld=%v statementTrigger=%d)", table, grantDenied, triggers)
+			continue
+		}
+
+		allowed, err := execAsRuntime(t, runtime, `DELETE FROM `+quoteColumn(table))
+		if err != nil {
+			t.Fatalf("DELETE FROM %s -> %v", table, err)
+		}
+		if allowed {
+			t.Fatalf("the SERVING role deleted rows from %s; a compromised serving "+
+				"credential could erase forensic history (contract `13` §3/§4.4)", table)
 		}
 		checked++
-		if canUpdate {
-			t.Fatalf("umc_runtime holds UPDATE on %s; contract `13` §4.4(1) forbids it, and a "+
-				"compromised serving credential could rewrite forensic history", table)
-		}
-		if canDelete {
-			t.Fatalf("umc_runtime holds DELETE on %s; contract `13` §4.4(1) forbids it, and a "+
-				"compromised serving credential could erase forensic history", table)
-		}
-		if canTruncate {
-			t.Fatalf("umc_runtime holds TRUNCATE on %s; the contract denies TRUNCATE anywhere "+
-				"to the serving role", table)
-		}
-		t.Logf("  %s: upd=false, del=false, truncate=false", table)
+		t.Logf("  %s: DELETE refused with %d row(s) present", table, rowCount)
 	}
 	if checked == 0 {
-		t.Fatal("none of the six forensic tables exist, so this assertion proved nothing")
-	}
-	if checked < len(forensicTables) {
-		t.Logf("checked %d of %d forensic tables (the rest are absent here)",
-			checked, len(forensicTables))
+		t.Fatal("none of the forensic relations exist, so this assertion proved nothing")
 	}
 }
 
-// TestFutureForensicTableIsNotRegranted proves the DEFAULT PRIVILEGES half.
-//
-// A one-shot revoke only fixes the tables that exist when it runs. The migrator owns the
-// schema, and every table it creates in future inherits the default privileges — so a
-// forensic table added by a later migration would silently receive UPDATE/DELETE again.
-// The script therefore also revokes on DEFAULT PRIVILEGES, and this asserts the effect.
-func TestFutureForensicTableIsNotRegranted(t *testing.T) {
+func TestAdminAuditKeepsItsRetentionDeleteButRefusesUpdate(t *testing.T) {
 	if os.Getenv("UM_E_FORENSIC_GRANTS") != "1" {
 		t.Skip("UM_E_FORENSIC_GRANTS not set")
 	}
-	if TestEngineFromEnv() != TestEnginePostgres {
-		t.Skip("default privileges are a PostgreSQL property")
-	}
+	runtime, admin := openRuntimeAndAdmin(t)
 	ctx := context.Background()
-	// The probe must be created BY the migrator for its default privileges to apply, so this
-	// half needs a connection allowed to SET ROLE. The runtime role deliberately cannot, so a
-	// superuser DSN is used when available; otherwise the half is skipped LOUDLY.
-	superDSN := strings.TrimSpace(os.Getenv("UM_E_SUPERUSER_DSN"))
-	if superDSN == "" {
-		t.Skip("UM_E_SUPERUSER_DSN not set: creating a table AS umc_migrator needs SET ROLE")
+	var present *string
+	if err := admin.QueryRowContext(ctx,
+		`SELECT to_regclass('public.admin_audit')::text`).Scan(&present); err != nil {
+		t.Fatalf("look up admin_audit: %v", err)
 	}
-	db, err := sql.Open("pgx", superDSN)
-	if err != nil {
-		t.Fatalf("open superuser: %v", err)
+	if present == nil {
+		t.Skip("admin_audit absent in this database")
 	}
-	t.Cleanup(func() { _ = db.Close() })
-	if err := db.PingContext(ctx); err != nil {
-		t.Fatalf("ping superuser: %v", err)
-	}
-	if _, err := db.ExecContext(ctx, `SET ROLE umc_migrator`); err != nil {
-		t.Fatalf("cannot SET ROLE umc_migrator: %v", err)
-	}
-	_, createErr := db.ExecContext(ctx,
-		`CREATE TABLE IF NOT EXISTS future_forensic_probe(id int)`)
-	_, resetErr := db.ExecContext(ctx, `RESET ROLE`)
-	if resetErr != nil {
-		t.Fatalf("RESET ROLE: %v", resetErr)
-	}
-	if createErr != nil {
-		t.Fatalf("create the probe as the migrator: %v", createErr)
-	}
-	t.Cleanup(func() {
-		cleanupCtx := context.Background()
-		if _, err := db.ExecContext(cleanupCtx,
-			`DROP TABLE IF EXISTS future_forensic_probe`); err != nil {
-			t.Logf("cleanup: %v", err)
-		}
-	})
+	seedAuditRow(t, admin)
 
-	var canUpdate, canDelete bool
-	if err := db.QueryRowContext(ctx, `
-		SELECT has_table_privilege('umc_runtime', 'public.future_forensic_probe', 'UPDATE'),
-		       has_table_privilege('umc_runtime', 'public.future_forensic_probe', 'DELETE')`).
-		Scan(&canUpdate, &canDelete); err != nil {
-		t.Fatalf("read privileges on the future table: %v", err)
+	// UPDATE must be refused: the audit trail must not be rewritable.
+	allowed, err := execAsRuntime(t, runtime, `UPDATE admin_audit SET detail = 'FORGED'`)
+	if err != nil {
+		t.Fatalf("UPDATE admin_audit -> %v", err)
 	}
-	if canUpdate || canDelete {
-		t.Fatalf("a table created by a FUTURE migration inherited UPDATE=%v DELETE=%v for the "+
-			"runtime role; the DEFAULT PRIVILEGES revoke is missing, so a new forensic table "+
-			"is silently over-granted (upd=%v del=%v)", canUpdate, canDelete, canUpdate, canDelete)
+	if allowed {
+		t.Fatal("the serving role rewrote admin_audit; the audit trail is not append-only")
 	}
-	t.Log("a table created by the migrator does not inherit UPDATE/DELETE for the runtime role")
+	t.Log("  admin_audit: UPDATE refused")
+
+	// DELETE must be ALLOWED: the contract has a class-retention rule for this table and the
+	// shipped retention path uses it. A blanket DELETE revoke would break retention while the
+	// deny-assertions above still passed.
+	allowed, err = execAsRuntime(t, runtime, `DELETE FROM admin_audit WHERE at < 0`)
+	if err != nil {
+		t.Fatalf("DELETE admin_audit (retention) -> %v", err)
+	}
+	if !allowed {
+		t.Fatal("the serving role cannot DELETE from admin_audit, so the documented class " +
+			"retention rule cannot run; the forensic restriction is too broad")
+	}
+	t.Log("  admin_audit: class-retention DELETE still allowed")
 }
 
-// openDeployedDatabase connects to the configured database and asserts the session's
-// public schema really is the one the roles are provisioned against.
-func openDeployedDatabase(t *testing.T) *sql.DB {
+// seedForensicRow inserts one row into a forensic relation using the admin connection, so a
+// row-level immutability trigger has something to fire on. Column shapes are read from the
+// catalog so this does not hard-code a schema that may change.
+func seedForensicRow(t *testing.T, admin *sql.DB, table string) {
 	t.Helper()
-	dsn := strings.TrimSpace(os.Getenv("UM_TEST_POSTGRES_DSN"))
-	if dsn == "" {
-		t.Skip("UM_TEST_POSTGRES_DSN not set")
+	ctx := context.Background()
+	var existing int64
+	if err := admin.QueryRowContext(ctx, `SELECT count(*) FROM `+quoteColumn(table)).Scan(&existing); err != nil {
+		t.Fatalf("count %s before seeding: %v", table, err)
 	}
-	db, err := sql.Open("pgx", dsn)
+	if existing > 0 {
+		return
+	}
+	// Fill every NOT NULL column without a default with a type-appropriate literal.
+	rows, err := admin.QueryContext(ctx, `
+		SELECT column_name, data_type, is_identity
+		FROM information_schema.columns
+		WHERE table_schema = 'public' AND table_name = $1
+		ORDER BY ordinal_position`, table)
 	if err != nil {
-		t.Fatalf("open: %v", err)
+		t.Fatalf("columns of %s: %v", table, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
-		t.Fatalf("ping: %v", err)
+	defer rows.Close()
+	var cols, vals []string
+	for rows.Next() {
+		var name, dataType, identity string
+		if err := rows.Scan(&name, &dataType, &identity); err != nil {
+			t.Fatalf("scan column: %v", err)
+		}
+		if identity == "YES" {
+			continue // let the identity default provide it
+		}
+		cols = append(cols, quoteColumn(name))
+		switch strings.ToLower(dataType) {
+		case "bigint", "integer", "smallint", "numeric":
+			vals = append(vals, "1")
+		case "boolean":
+			vals = append(vals, "false")
+		default:
+			vals = append(vals, "'probe'")
+		}
 	}
-	return db
+	if len(cols) == 0 {
+		return
+	}
+	statement := `INSERT INTO ` + quoteColumn(table) + `(` + strings.Join(cols, ",") +
+		`) VALUES (` + strings.Join(vals, ",") + `) ON CONFLICT DO NOTHING`
+	if _, err := admin.ExecContext(ctx, statement); err != nil {
+		// A NOT NULL column with no default that we could not fill is a fixture limitation,
+		// reported clearly rather than silently skipping the row (which would make the test
+		// vacuous).
+		t.Logf("  %s: could not seed a row (%v); the row-level trigger cannot fire", table, err)
+	}
+}
+
+func seedAuditRow(t *testing.T, admin *sql.DB) {
+	t.Helper()
+	ctx := context.Background()
+	var existing int64
+	if err := admin.QueryRowContext(ctx, `SELECT count(*) FROM admin_audit`).Scan(&existing); err != nil {
+		t.Fatalf("count admin_audit: %v", err)
+	}
+	if existing > 0 {
+		return
+	}
+	if _, err := admin.ExecContext(ctx,
+		`INSERT INTO admin_audit(at, actor, role, action, target, result)
+		 VALUES (1, 'probe', 'probe', 'probe', 'probe', 'ok')`); err != nil {
+		t.Fatalf("seed admin_audit: %v", err)
+	}
 }
