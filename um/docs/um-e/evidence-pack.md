@@ -214,6 +214,28 @@ is why this matters beyond the database itself.
 not on the job filesystem. The sweep therefore needs a locally-run cluster (or a
 host-mounted data directory) and is reproduced manually with the command above.
 
+### The partitioning DESIGN (contract `11` §12) — proven, not enabled
+
+```
+UM_TEST_POSTGRES_DSN=... UM_PG_BIN_DIR=... python um/deploy/lab/partitioning_design_drill.py
+```
+
+The shipped schema has **no partitioned table**, which is a normative deviation from
+`11` §12.1. Before changing the shipped schema, the design was proven on a scratch schema:
+
+| Design element | Result |
+| --- | --- |
+| partitioned parent with PK `(id, collected_at)` | works (PG requires the partition key in the PK) |
+| monthly partitions attached | 3 |
+| §12.3 drop guard refuses a partition with live rows | yes |
+| `DROP` partition removes exactly that month's rows | yes |
+| integrity query replacing the dropped FK | detects a dangling reference |
+| §12.2 global identity on `report_dedupe` | duplicate rejected |
+
+**`PARTITIONING DESIGN DRILL: PASS`.** This de-risks the change; it does NOT enable it.
+Enabling requires migrating the PK, dropping the two `snapshots(id)` FKs, rewriting
+retention to `DROP`/`DETACH`, and updating the migration tool and the test suite.
+
 ## What is NOT covered here
 
 - **Real Windows GUI client** (Clash Verge Rev / Mihomo): no such client here. The
