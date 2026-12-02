@@ -18,8 +18,12 @@
 //     rewound by the restore);
 //  3. keeps quarantine when the ledger is missing, unverifiable, or NEWER than
 //     the database (a valid-but-stale database is still stale);
-//  4. replays the newer security facts onto the database, and only then releases
-//     quarantine;
+//  4. replays the newer security facts onto the database (see replay.go), and only then
+//     releases quarantine. Replay is DELIBERATELY ASYMMETRIC: restrictive facts
+//     (revocations, disabled accounts) are re-applied automatically because they only
+//     remove access and are idempotent, while DESTRUCTIVE facts (event_purged,
+//     event_archived) are NEVER auto-applied — they would delete a restored database if
+//     the ledger were misread, so they keep quarantine in force for an Owner decision;
 //  5. refuses to release quarantine without an explicit operator/Owner
 //     confirmation record.
 //
