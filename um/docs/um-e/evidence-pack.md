@@ -7,7 +7,7 @@ the oracle.
 
 ## Exact-HEAD binding (contract 14 §9)
 
-**This document is bound to implementation HEAD `4e54710e`.** Every result recorded below was
+**This document is bound to implementation HEAD `23d4376e`.** Every result recorded below was
 observed at that SHA, or is explicitly marked as stale (see the next section). A reviewer can
 reproduce any row by checking out 52576206 and re-running the command named with it.
 
