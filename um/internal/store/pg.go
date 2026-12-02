@@ -260,17 +260,40 @@ func isOn(value string) bool {
 // readPostgresSchemaVersion reads the applied version, or returns an undefined-table
 // error when the migrations table does not exist yet.
 func (s *Store) readPostgresSchemaVersion(ctx context.Context) (int, error) {
+	// Check EXISTENCE with to_regclass first. Querying a missing table raises a real
+	// server-side ERROR, which would write an error into the PostgreSQL log on every
+	// startup of an unmigrated database — exactly the noise an operator should not see.
+	// to_regclass returns NULL instead of raising, so the normal path is quiet.
+	var present *string
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT to_regclass('pg_schema_migrations')::text`).Scan(&present); err != nil {
+		return 0, err
+	}
+	if present == nil {
+		return 0, undefinedTableError{}
+	}
 	var current int
-	err := s.db.QueryRowContext(ctx,
-		`SELECT COALESCE(MAX(version), 0) FROM pg_schema_migrations`).Scan(&current)
-	return current, err
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(version), 0) FROM pg_schema_migrations`).Scan(&current); err != nil {
+		return 0, err
+	}
+	return current, nil
 }
+
+// undefinedTableError marks "the migrations table does not exist yet" without fabricating a
+// fake SQLSTATE string.
+type undefinedTableError struct{}
+
+func (undefinedTableError) Error() string { return "pg_schema_migrations does not exist" }
 
 // isUndefinedTable reports PostgreSQL SQLSTATE 42P01 (undefined_table), which is how a
 // missing migrations table surfaces before any DDL has run.
 func isUndefinedTable(err error) bool {
 	if err == nil {
 		return false
+	}
+	if _, ok := err.(undefinedTableError); ok {
+		return true
 	}
 	message := err.Error()
 	return strings.Contains(message, "42P01") ||
