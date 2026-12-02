@@ -215,17 +215,24 @@ jobs:
           "$BIN/pg_basebackup" --version
           "$BIN/pg_verifybackup" --version
           # The service container ships a pg_hba.conf with no `replication` entry, so a
-          # base backup is refused ("no pg_hba.conf entry for replication connection").
-          # Grant it INSIDE the container (the runner is not the server), then reload.
-          CONTAINER="$(docker ps --filter "ancestor=postgres:17.8" --format '{{.ID}}' | head -n 1)"
-          if [ -n "$CONTAINER" ]; then
-            docker exec "$CONTAINER" bash -c '
-              HBA=/var/lib/postgresql/data/pg_hba.conf
-              grep -q "^host *replication" "$HBA" || echo "host replication all 0.0.0.0/0 scram-sha-256" >> "$HBA"
-              grep -q "^host *replication.*::1/128" "$HBA" || echo "host replication all ::1/128 scram-sha-256" >> "$HBA"
-              su postgres -c "pg_ctl reload -D /var/lib/postgresql/data" || true
-            '
+          # base backup is refused ("no pg_hba.conf entry for replication connection from
+          # host 172.18.0.1"). Grant it INSIDE the container, then reload over SQL (which the
+          # runner can already do as the bootstrap superuser).
+          CONTAINER="$(docker ps --format '{{.ID}} {{.Image}}' | awk '/postgres/{print $1; exit}')"
+          if [ -z "$CONTAINER" ]; then
+            echo "GATE FAILED: no postgres service container found; cannot grant replication"; exit 1
           fi
+          echo "postgres service container: $CONTAINER"
+          docker exec -u root "$CONTAINER" bash -c '
+            PGDATA="$(ls -d /var/lib/postgresql/*/docker 2>/dev/null | head -n1)"
+            if [ -z "$PGDATA" ]; then PGDATA=/var/lib/postgresql/data; fi
+            echo "PGDATA=$PGDATA"
+            echo "host replication all 0.0.0.0/0 scram-sha-256" >> "$PGDATA/pg_hba.conf"
+            echo "host replication all ::1/128 scram-sha-256" >> "$PGDATA/pg_hba.conf"
+            tail -n 3 "$PGDATA/pg_hba.conf"
+          '
+          PGPASSWORD=um_ci_password psql -h 127.0.0.1 -U um_ci -d um_ci -tAc "SELECT pg_reload_conf()"
+          sleep 2
           OUT="$RUNNER_TEMP/basebackup"
           rm -rf "$OUT"
           # A real non-superuser-requirement path: use the bootstrap superuser because this
