@@ -39,6 +39,7 @@ import (
 	"context"
 	"database/sql"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -61,11 +62,13 @@ var forensicAbsolute = []string{
 
 // forensicUpdateOnly are rewritten by nothing in the shipped code, but ARE deleted by it.
 //
-// `purge_tombstones` is deliberately NOT here: the purge re-asserts its own tombstone with
-// `INSERT … ON CONFLICT DO UPDATE`, so it must stay updatable. Adding it made every
-// concurrent purge fail.
+// `purge_tombstones` IS here now: a row-level guard refuses arbitrary rewriting while still
+// permitting the purge's own `INSERT … ON CONFLICT DO UPDATE` when a purge for that event is
+// finalizing. Before that guard the serving role could forge `actor`/`purged_at`/`counts_json`,
+// which contradicts contract `13` §3.
 var forensicUpdateOnly = []string{
 	"retention_runs",
+	"purge_tombstones",
 }
 
 func openRuntimeAndAdmin(t *testing.T) (runtime, admin *sql.DB) {
@@ -432,9 +435,12 @@ func TestRetentionAndPurgePathsStillWork(t *testing.T) {
 			t.Fatalf("the serving role cannot DELETE from %s, so the shipped retention sweep "+
 				"fails at every run and the Center marks itself permanently degraded", table)
 		}
-		// ...but it must not be rewritable.
+		// ...but it must not be rewritable. The purge_tombstones guard is ROW-level (it has to
+		// consult the event's purge state), so a row with no in-flight purge must exist for the
+		// refusal to be observable.
 		updateStmt := `UPDATE ` + quoteColumn(table) + ` SET ran_at = ran_at`
 		if table == "purge_tombstones" {
+			seedRowFor(t, admin, table)
 			updateStmt = `UPDATE ` + quoteColumn(table) + ` SET actor = actor`
 		}
 		allowed, err = execAsRuntime(t, runtime, updateStmt)
@@ -469,7 +475,29 @@ func TestRetentionAndPurgePathsStillWork(t *testing.T) {
 			ON CONFLICT DO NOTHING`); err != nil {
 			t.Logf("  could not seed node_config_history: %v", err)
 		}
+		seedNodeConfigHistory(t, admin)
+		var nchRows int64
+		if err := admin.QueryRowContext(ctx,
+			`SELECT count(*) FROM node_config_history`).Scan(&nchRows); err != nil {
+			t.Fatalf("count node_config_history: %v", err)
+		}
 		allowed, err := execAsRuntime(t, runtime, `DELETE FROM node_config_history`)
+		if err == nil && allowed && nchRows == 0 {
+			// Nothing to delete: a row-level guard cannot fire, so require the static guard.
+			var guards int64
+			if qErr := admin.QueryRowContext(ctx, `
+				SELECT count(*) FROM pg_trigger t
+				JOIN pg_class c ON c.oid = t.tgrelid
+				WHERE c.relname = 'node_config_history' AND NOT t.tgisinternal
+				  AND t.tgtype & 1 = 1 AND t.tgtype & 8 = 8`).Scan(&guards); qErr != nil {
+				t.Fatalf("count row-level DELETE triggers: %v", qErr)
+			}
+			if guards == 0 {
+				t.Fatal("node_config_history has no row-level DELETE guard and no seedable row, " +
+					"so an unpurged event's config history is deletable by the serving role")
+			}
+			t.Log("  node_config_history: row-level DELETE guard present (table empty here)")
+		}
 		if err != nil {
 			t.Fatalf("DELETE node_config_history -> %v", err)
 		}
@@ -495,7 +523,7 @@ func TestRetentionAndPurgePathsStillWork(t *testing.T) {
 	if present != nil {
 		if _, err := admin.ExecContext(ctx,
 			`INSERT INTO admin_audit(at, actor, role, action, target, result)
-			 VALUES ((floor(extract(epoch FROM now()) * 1000))::bigint,
+			 VALUES ((floor(extract(epoch FROM now())))::bigint,
 			         'probe','probe','probe','probe','ok')`); err != nil {
 			t.Fatalf("seed a RECENT admin_audit row: %v", err)
 		}
@@ -508,5 +536,104 @@ func TestRetentionAndPurgePathsStillWork(t *testing.T) {
 				"retention rule (rows older than the cutoff) may be deleted")
 		}
 		t.Log("  admin_audit: recent rows protected from DELETE")
+	}
+}
+
+// TestAdminAuditRecentRowsAreProtected uses the SHIPPED insertion unit.
+//
+// A prior revision seeded `admin_audit.at` in MILLISECONDS while the product writes SECONDS
+// (`nowUnix()`), so the guard's millisecond cutoff never fired against real rows and the test
+// passed for the wrong reason. This test writes through the real store API and then requires a
+// DELETE to be refused.
+func TestAdminAuditRecentRowsAreProtected(t *testing.T) {
+	if os.Getenv("UM_E_FORENSIC_GRANTS") != "1" {
+		t.Skip("UM_E_FORENSIC_GRANTS not set")
+	}
+	runtime, admin := openRuntimeAndAdmin(t)
+	ctx := context.Background()
+
+	// The decisive property is the UNIT: the product writes `admin_audit.at` with
+	// `nowUnix()` (epoch SECONDS). A fixture that hand-writes milliseconds would make the
+	// guard look correct while real rows are unprotected, which is exactly the defect this
+	// test exists to catch. So the value comes from the same function the product uses.
+	if _, err := admin.ExecContext(ctx,
+		`INSERT INTO admin_audit(at,actor,role,action,target,result) VALUES ($1,'probe','platform_admin','probe.action','probe-target','ok')`,
+		nowUnix()); err != nil {
+		t.Fatalf("record an audit row in the product's unit: %v", err)
+	}
+	var count int64
+	if err := admin.QueryRowContext(ctx, `SELECT count(*) FROM admin_audit`).Scan(&count); err != nil {
+		t.Fatalf("count admin_audit: %v", err)
+	}
+	if count == 0 {
+		t.Fatal("no audit row recorded, so the assertion would be vacuous")
+	}
+	allowed, err := execAsRuntime(t, runtime, `DELETE FROM admin_audit`)
+	if err != nil {
+		t.Fatalf("DELETE admin_audit -> %v", err)
+	}
+	if allowed {
+		t.Fatal("the serving role deleted a RECENT admin_audit row written through the " +
+			"product path; only the class-retention rule (rows past the 180-day cutoff) may " +
+			"delete, and a stolen credential must not be able to erase the audit trail")
+	}
+	t.Logf("  admin_audit: %d recent row(s), DELETE refused", count)
+}
+
+// seedRowFor inserts one row into a forensic relation so a ROW-level guard has something to
+// fire on. Column shapes are read from the catalog.
+func seedRowFor(t *testing.T, admin *sql.DB, table string) {
+	t.Helper()
+	ctx := context.Background()
+	var existing int64
+	if err := admin.QueryRowContext(ctx, `SELECT count(*) FROM `+quoteColumn(table)).Scan(&existing); err != nil {
+		t.Fatalf("count %s: %v", table, err)
+	}
+	if existing > 0 {
+		return
+	}
+	switch table {
+	case "retention_runs":
+		_, err := admin.ExecContext(ctx,
+			`INSERT INTO retention_runs(ran_at,result_json) VALUES ($1,'{}')`, nowUnix())
+		if err != nil {
+			t.Logf("  %s: could not seed (%v)", table, err)
+		}
+	case "purge_tombstones":
+		_, err := admin.ExecContext(ctx,
+			`INSERT INTO purge_tombstones(event_id,actor,purged_at,counts_json,retain_until)
+			 SELECT $1,'seed',1,'{}',2
+			 WHERE NOT EXISTS (SELECT 1 FROM purge_ops WHERE event_id = $1)
+			 ON CONFLICT DO NOTHING`, "seed-nopurge-"+nowStr())
+		if err != nil {
+			t.Logf("  %s: could not seed (%v)", table, err)
+		}
+	}
+}
+
+// nowStr returns a short unique suffix so seeded fixtures do not collide across runs.
+func nowStr() string {
+	return strconv.FormatInt(time.Now().UnixNano(), 36)
+}
+
+// seedNodeConfigHistory creates the parent rows a config-history record needs.
+func seedNodeConfigHistory(t *testing.T, admin *sql.DB) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := admin.ExecContext(ctx, `
+		INSERT INTO event_catalog(event_id, state, created_at, updated_at)
+		VALUES ('seed-nch-evt','active',1,1) ON CONFLICT DO NOTHING`); err != nil {
+		t.Logf("  seed event: %v", err)
+	}
+	if _, err := admin.ExecContext(ctx, `
+		INSERT INTO nodes(node_id, event_id, node_class, state, created_at, last_seen_at)
+		VALUES ('seed-nch-node','seed-nch-evt','linux_vps','active',1,1) ON CONFLICT DO NOTHING`); err != nil {
+		t.Logf("  seed node: %v", err)
+	}
+	if _, err := admin.ExecContext(ctx, `
+		INSERT INTO node_config_history(node_id, event_id, config_version, effective_from,
+		       sources_json, expected_inbound_tags_json, cadence_seconds, device_salt)
+		VALUES ('seed-nch-node','seed-nch-evt',1,1,'{}','[]',60,'salt') ON CONFLICT DO NOTHING`); err != nil {
+		t.Logf("  seed node_config_history: %v", err)
 	}
 }

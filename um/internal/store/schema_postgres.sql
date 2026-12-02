@@ -742,47 +742,68 @@ CREATE TRIGGER retention_runs_no_update
 -- (No trigger: DELETE allowed for retention, UPDATE used by the purge.)
 
 -- admin_audit: inserts only; the ONE allowed delete is the class-retention rule
--- (`at < now - SecurityRetentionSeconds`). UPDATE is refused outright; DELETE is
--- allowed only for rows already past that cutoff, so a serving credential cannot
--- wipe recent audit history.
+-- (`at < now - SecurityRetentionSeconds`).
+--
+-- UNITS MATTER AND AN EARLIER REVISION GOT THEM WRONG. `admin_audit.at` is written by the
+-- shipped code in SECONDS (`nowUnix()` = `time.Now().Unix()`, `b4_audit.go`), and the shipped
+-- retention predicate treats it as seconds (`b2_lifecycle.go`: `at < now - SecurityRetentionSeconds`).
+-- An earlier guard computed the cutoff in MILLISECONDS, so every real row compared as "older
+-- than the cutoff" and the guard never fired — the serving role could delete the whole audit
+-- trail. It also only refused when SOME row was recent, which let a filtered DELETE through.
+--
+-- So this is a ROW-level guard comparing the row's own `at` in SECONDS:
+--   * UPDATE is refused outright (statement-level, below);
+--   * DELETE is refused unless the row is already past the retention cutoff.
 CREATE OR REPLACE FUNCTION umc_admin_audit_delete_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
-    -- Compute in NUMERIC: `180*24*60*60*1000` is 15552000000, which still fits, but doing the
-    -- arithmetic on bigint values that came from `extract(epoch)*1000` is where an overflow
-    -- can creep in. NUMERIC cannot overflow here, and the column is bigint so the comparison
-    -- casts once, explicitly.
-    -- `180*24*60*60*1000` is 15552000000, which does NOT fit in int4: PostgreSQL infers
-    -- integer arithmetic for an all-integer literal product and overflows before the cast to
-    -- numeric can happen. The first operand is cast explicitly so the product is computed in
-    -- bigint. (This was a real "integer out of range" failure every time the guard ran.)
-    cutoff numeric := (extract(epoch FROM now()) * 1000)
-                     - (180::bigint * 24 * 60 * 60 * 1000);
+    -- `at` is epoch SECONDS; the retention window is 180 days.
+    cutoff bigint := (extract(epoch FROM now()))::bigint - (180::bigint * 24 * 60 * 60);
 BEGIN
-    IF TG_OP = 'DELETE' THEN
-        IF EXISTS (SELECT 1 FROM admin_audit WHERE at::numeric >= cutoff) THEN
-            RAISE EXCEPTION 'admin_audit rows newer than the retention cutoff are immutable'
-                USING ERRCODE = 'restrict_violation';
-        END IF;
-        RETURN NULL;
+    IF OLD.at >= cutoff THEN
+        RAISE EXCEPTION 'admin_audit rows newer than the retention cutoff are immutable'
+            USING ERRCODE = 'restrict_violation';
     END IF;
-    RAISE EXCEPTION 'admin_audit rows cannot be rewritten (contract 13 section 3)'
-        USING ERRCODE = 'restrict_violation';
+    RETURN OLD;
 END;
 $$;
 
-CREATE TRIGGER admin_audit_forensic_immutable
-    BEFORE UPDATE OR DELETE ON admin_audit
-    FOR EACH STATEMENT EXECUTE FUNCTION umc_admin_audit_delete_guard();
+CREATE TRIGGER admin_audit_no_delete
+    BEFORE DELETE ON admin_audit
+    FOR EACH ROW EXECUTE FUNCTION umc_admin_audit_delete_guard();
 
--- node_config_history: append-only, and the event PURGE deletes it
--- (`b2_purge.go`). UPDATE is refused; DELETE is allowed only while a purge for
--- this relation's event is in `mapping` or `finalizing` — the same predicate the
--- route-mapping triggers use (contract §4.2).
--- A ROW-level trigger here, unlike the others, because the exception is per EVENT: only the
--- rows of an event that is actually being purged may be deleted. A statement-level guard
--- cannot see which rows the WHERE clause will match. (UPDATE is refused separately, at
--- statement level, below.)
+CREATE TRIGGER admin_audit_no_update
+    BEFORE UPDATE ON admin_audit
+    FOR EACH STATEMENT EXECUTE FUNCTION umc_reject_forensic_update();
+
+-- purge_tombstones: pruned by retention AND rewritten by the purge itself, which re-asserts
+-- the tombstone with `INSERT … ON CONFLICT (event_id) DO UPDATE` (`b2_purge.go`). Contract
+-- `13` §3 still calls it an append-only forensic record, so arbitrary rewriting must be
+-- refused: a row-level guard allows the rewrite only while a purge for THE SAME event is in
+-- its finalizing phase, and refuses every other UPDATE.
+CREATE OR REPLACE FUNCTION umc_purge_tombstone_update_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM purge_ops p
+        WHERE p.event_id = OLD.event_id AND p.state = 'finalizing'
+    ) THEN
+        RAISE EXCEPTION 'purge_tombstones rows are immutable outside a completing purge'
+            USING ERRCODE = 'restrict_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER purge_tombstones_no_update
+    BEFORE UPDATE ON purge_tombstones
+    FOR EACH ROW EXECUTE FUNCTION umc_purge_tombstone_update_guard();
+
+-- The DELETE guard is ROW-level because the exception is per EVENT: only the rows of an event
+-- that is actually being purged may be deleted, and a statement-level guard cannot see which
+-- rows the WHERE clause will match. This trigger existed in an earlier revision and was lost
+-- when the admin_audit/purge_tombstones guards were rewritten — with it missing, the serving
+-- role could delete an unpurged event's config history.
 CREATE OR REPLACE FUNCTION umc_node_config_history_delete_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN

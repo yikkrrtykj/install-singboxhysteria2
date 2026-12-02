@@ -65,6 +65,10 @@ func (h WALArchiveHealth) Allowed() bool {
 // what "far behind" means.
 const stalledSegmentGap = 4
 
+// walSegmentsPerLogID is how many WAL segments share one LOG id: PostgreSQL increments the
+// LOG field every 256 segments (256 * 16 MiB = 4 GiB of WAL).
+const walSegmentsPerLogID = 256
+
 func (s *Store) WALArchiveHealth(ctx context.Context) (WALArchiveHealth, error) {
 	var health WALArchiveHealth
 	var archiveMode string
@@ -242,7 +246,12 @@ func walSegmentGap(from, to string) int64 {
 			}
 			segID = segID*16 + d
 		}
-		return logID<<32 | segID, true
+		// A WAL segment name is TLI(8)+LOG(8)+SEG(8), and LOG increments every 256 segments
+		// (256 * 16 MiB = 4 GiB). An earlier revision combined them as `logID<<32 | segID`,
+		// which turns the ONE-segment step across a 4 GiB boundary into a bogus gap of
+		// 4294967041 and raises a false `wal_archive_stalled` that then clears itself — the
+		// "alarm operators learn to ignore" failure. The correct combine is logID*256 + segID.
+		return logID*walSegmentsPerLogID + segID, true
 	}
 	fromID, okFrom := parse(from)
 	toID, okTo := parse(to)
@@ -338,6 +347,6 @@ func walArchiveHasBacklog(current string) bool {
 		}
 	}
 	// Segment index within the timeline; a fresh timeline starts at LOG=0, SEG=1.
-	index := logID<<32 | segID
+	index := logID*walSegmentsPerLogID + segID
 	return index > stalledSegmentGap
 }

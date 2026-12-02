@@ -207,6 +207,20 @@ func OpenForTestAt(tb testing.TB, key string) *Store {
 		return st
 	}
 	dsn := testDSNFromEnv()
+	// PUBLIC-SCHEMA MODE must be honoured here too. An earlier revision only checked it in
+	// `OpenForTest`, so the three retention/purge tests (which use this function through
+	// `openTestStore`) still ran in a private schema and could not see the shipped triggers —
+	// while CI claimed they ran against `public`. That is the vacuous-gate failure again.
+	if strings.TrimSpace(os.Getenv("UM_E_TEST_PUBLIC_SCHEMA")) == "1" {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		st, err := OpenPostgres(ctx, PGConfigFromEnv(dsn))
+		if err != nil {
+			tb.Fatalf("open postgres store at %q on the public schema: %v", key, err)
+		}
+		tb.Cleanup(func() { _ = st.Close() })
+		return st
+	}
 	schema := testSchemaFor(tb, key)
 	scoped := dsn
 	if strings.Contains(scoped, "?") {

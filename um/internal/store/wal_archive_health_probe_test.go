@@ -108,10 +108,14 @@ func TestWALSegmentGapIsExact(t *testing.T) {
 		{"000000010000000000000004", "000000010000000000000004", 0},
 		// Crossing the 256-segment boundary within a log id.
 		{"0000000100000000000000FE", "000000010000000000000100", 2},
-		// Crossing the log id is a 2^32-segment jump, not a small one: the segment name is
-		// TLI(8)+LOG(8)+SEG(8), so LOG increments after 4G segments. The helper must report
-		// the true distance rather than wrapping.
-		{"0000000100000000000000FF", "000000010000000100000000", 4294967041},
+		// Crossing the log id is ONE segment: LOG increments every 256 segments
+		// (256 * 16 MiB = 4 GiB), so ...00FF -> ...01000000 is adjacent. An earlier revision
+		// combined the fields as LOG<<32|SEG and pinned this as 4294967041, which produced a
+		// false stall alarm at every 4 GiB boundary.
+		{"0000000100000000000000FF", "000000010000000100000000", 1},
+		{"000000010000000000000100", "000000010000000100000001", 1},
+		// SEG 1 -> (LOG 1, SEG 1) = index 257, so the gap is 256.
+		{"000000010000000000000001", "000000010000000100000001", 256},
 		// Backwards / malformed: never a positive gap.
 		{"000000010000000000000005", "000000010000000000000004", 0},
 		{"short", "000000010000000000000004", 0},
