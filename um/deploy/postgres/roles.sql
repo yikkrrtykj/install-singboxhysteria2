@@ -185,6 +185,16 @@ DECLARE
         'security_ledger', 'purge_tombstones', 'event_graveyard',
         'retention_runs', 'admin_audit', 'node_config_history'
     ];
+    -- The route-mapping pair carries the schema's own ROW trigger for UPDATE (and for DELETE
+    -- outside an authorized purge). Contract `13` §4.2 is explicit that the purge runs as
+    -- `umc_runtime` and that "a grant alone cannot express 'delete only during an authorized
+    -- purge'", so DELETE must stay granted here — the trigger is the enforcement. UPDATE,
+    -- however, is never authorized for anyone: a mapping change is a NEW version. A
+    -- STATEMENT-level UPDATE guard therefore complements the row trigger, so the privilege
+    -- cannot be exercised in bulk even if the row trigger were ever dropped.
+    mapping text[] := ARRAY[
+        'route_mapping_versions', 'route_mapping_entries'
+    ];
     -- `node_config_history` is effective-dated append-only (contract `13` §3: "no UPDATE path
     -- in code; correction = new `config_version`") and needs NO delete exemption, so it is
     -- covered by the absolute trigger. It is listed here explicitly because it cannot be
@@ -208,6 +218,17 @@ BEGIN
                     'FOR EACH STATEMENT EXECUTE FUNCTION umc_reject_forensic_mutation()',
                     rel || '_forensic_immutable', rel);
             END IF;
+        END IF;
+    END LOOP;
+
+    FOREACH rel IN ARRAY mapping LOOP
+        IF to_regclass('public.' || quote_ident(rel)) IS NOT NULL THEN
+            EXECUTE format('DROP TRIGGER IF EXISTS %I ON public.%I',
+                rel || '_no_update', rel);
+            EXECUTE format(
+                'CREATE TRIGGER %I BEFORE UPDATE ON public.%I ' ||
+                'FOR EACH STATEMENT EXECUTE FUNCTION umc_reject_audit_rewrite()',
+                rel || '_no_update', rel);
         END IF;
     END LOOP;
 END

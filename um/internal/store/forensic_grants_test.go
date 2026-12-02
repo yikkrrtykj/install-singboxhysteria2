@@ -333,3 +333,55 @@ func seedAuditRow(t *testing.T, admin *sql.DB) {
 		t.Fatalf("seed admin_audit: %v", err)
 	}
 }
+
+// TestRouteMappingKeepsItsPurgeDeleteButRefusesUpdate resolves the round-3 F4 finding.
+//
+// Contract `13` §4.2 requires the authorized purge — which "runs as `umc_runtime`" — to DELETE
+// mapping rows inside a `mapping|finalizing` purge, while §4.4(1) says no DELETE on
+// `route_mapping_*`. A blanket DELETE revoke therefore made the purge impossible: the
+// privilege check fires before the trigger's purge exception. The contract itself says a
+// grant cannot express "delete only during an authorized purge", so the enforcement is the
+// trigger and DELETE must stay granted.
+//
+// UPDATE is different: a mapping change is a NEW version, never a rewrite, by anyone. A
+// statement-level guard now refuses it even if the row trigger were ever dropped.
+func TestRouteMappingKeepsItsPurgeDeleteButRefusesUpdate(t *testing.T) {
+	if os.Getenv("UM_E_FORENSIC_GRANTS") != "1" {
+		t.Skip("UM_E_FORENSIC_GRANTS not set")
+	}
+	runtime, admin := openRuntimeAndAdmin(t)
+	ctx := context.Background()
+	for _, table := range []string{"route_mapping_versions", "route_mapping_entries"} {
+		var present *string
+		if err := admin.QueryRowContext(ctx,
+			`SELECT to_regclass('public.' || quote_ident($1))::text`, table).Scan(&present); err != nil {
+			t.Fatalf("look up %s: %v", table, err)
+		}
+		if present == nil {
+			t.Logf("  %s: absent", table)
+			continue
+		}
+		// UPDATE must be refused (a change is a new version).
+		allowed, err := execAsRuntime(t, runtime, `UPDATE `+quoteColumn(table)+` SET version = version`)
+		if err != nil {
+			t.Fatalf("UPDATE %s -> %v", table, err)
+		}
+		if allowed {
+			t.Fatalf("the serving role rewrote %s; a mapping change must be a NEW version, "+
+				"never an in-place rewrite", table)
+		}
+		// DELETE must remain permitted for the authorized purge. A zero-row DELETE still
+		// proves the privilege: the statement-level trigger above refuses UPDATE only, so an
+		// authorization failure would surface as permission denied.
+		allowed, err = execAsRuntime(t, runtime,
+			`DELETE FROM `+quoteColumn(table)+` WHERE event_id = 'no-such-event'`)
+		if err != nil {
+			t.Fatalf("DELETE %s -> %v", table, err)
+		}
+		if !allowed {
+			t.Fatalf("the serving role cannot DELETE from %s, so the authorized purge "+
+				"(which runs as this role, contract `13` §4.2) cannot complete", table)
+		}
+		t.Logf("  %s: UPDATE refused, purge DELETE allowed", table)
+	}
+}
