@@ -72,6 +72,33 @@ func OpenForTest(tb testing.TB) (st *Store, reopen func() *Store) {
 	}
 
 	dsn := testDSNFromEnv()
+
+	// PUBLIC-SCHEMA MODE (opt-in), for gates that must observe the SHIPPED enforcement.
+	//
+	// The default harness creates a private schema `um_t_<suffix>` per test. That is the right
+	// isolation, but it means the retention/purge/trigger tests run where the production
+	// triggers do NOT exist: the schema-invariant tests pass on a database that the serving
+	// role cannot actually operate. An independent review found exactly that contradiction.
+	//
+	// Setting UM_E_TEST_PUBLIC_SCHEMA=1 makes the harness use the real `public` schema instead,
+	// so a gate can prove the shipped guarantees. It is destructive to that database, so it is
+	// only for a dedicated one and is never the default.
+	if strings.TrimSpace(os.Getenv("UM_E_TEST_PUBLIC_SCHEMA")) == "1" {
+		st, err := OpenPostgres(context.Background(), PGConfigFromEnv(dsn))
+		if err != nil {
+			tb.Fatalf("open postgres store on the public schema: %v", err)
+		}
+		tb.Cleanup(func() { _ = st.Close() })
+		return st, func() *Store {
+			next, err := OpenPostgres(context.Background(), PGConfigFromEnv(dsn))
+			if err != nil {
+				tb.Fatalf("reopen postgres store: %v", err)
+			}
+			tb.Cleanup(func() { _ = next.Close() })
+			return next
+		}
+	}
+
 	schema := "um_t_" + testSuffix(tb)
 	admin, err := sql.Open("pgx", dsn)
 	if err != nil {

@@ -1,9 +1,18 @@
-# UM-E — Evidence pack (per-gate run log)
+﻿# UM-E — Evidence pack (per-gate run log)
 
 Consolidated record of gate runs, on
 **PostgreSQL 17.8** (local isolated cluster, `fsync=on`,
 `synchronous_commit=on`, `full_page_writes=on`) and on SQLite where the engine is
 the oracle.
+
+## Exact-HEAD binding (contract 14 §9)
+
+**This document is bound to implementation HEAD 52576206.** Every result recorded below was
+observed at that SHA, or is explicitly marked as stale (see the next section). A reviewer can
+reproduce any row by checking out 52576206 and re-running the command named with it.
+
+Any earlier revision of this page that named a different SHA is superseded; the binding above
+is the only one that counts.
 
 ## How to read the commit references in this document
 

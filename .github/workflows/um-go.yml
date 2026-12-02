@@ -278,6 +278,22 @@ jobs:
           bash "$RUNNER_TEMP/run_gate.sh" \
             'TestServingRoleCanStillMutateOrdinaryTables|TestForensicAbsoluteRelationsRefuseUpdateAndDelete|TestAdminAuditKeepsItsRetentionDeleteButRefusesUpdate' \
             ./internal/store
+          # F6: the shipped enforcement only exists in the REAL schema. Every other test runs
+          # in a private per-test schema (um_t_<suffix>) where the production triggers do not
+          # exist, so those green results cannot see it. This gate runs the retention and purge
+          # tests against the actual `public` schema of a database provisioned by the shipped
+          # files, which is the only way to prove the guarantees hold where they are installed.
+          psql -h 127.0.0.1 -U um_ci -d um_ci -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS um_pub" \
+            || true
+          psql -h 127.0.0.1 -U um_ci -d um_ci -v ON_ERROR_STOP=1 -c "CREATE DATABASE um_pub" 
+          psql -h 127.0.0.1 -U um_ci -d um_pub -v ON_ERROR_STOP=1 -q -f "$SCHEMA"
+          psql -h 127.0.0.1 -U um_ci -d um_pub -v ON_ERROR_STOP=1 -q \
+            -c "INSERT INTO pg_schema_migrations(version,applied_at,description) VALUES (1,1,'ci') ON CONFLICT DO NOTHING;"
+          UM_E_TEST_PUBLIC_SCHEMA=1 \
+            UM_TEST_POSTGRES_DSN="postgres://um_ci:um_ci_password@127.0.0.1:5432/um_pub?sslmode=disable" \
+            GATE_TIMEOUT=900s bash "$RUNNER_TEMP/run_gate.sh" \
+              'TestB2RetentionRunsBoundedAndLatestFK|TestB2PurgeWithMappingsAndPermanentGraveyard|TestB2PolicyBEventLifecycle|TestImmutableTriggerSetMatchesContract|TestPurgeExceptionAllowsMappingDelete' \
+              ./internal/store
           # And the five-role matrix, as the bootstrap superuser (it provisions from roles.sql).
           UM_TEST_POSTGRES_DSN="postgres://um_ci:um_ci_password@127.0.0.1:5432/um_roles?sslmode=disable" \
             bash "$RUNNER_TEMP/run_gate.sh" 'TestRoleMatrixIsEnforced' ./internal/store

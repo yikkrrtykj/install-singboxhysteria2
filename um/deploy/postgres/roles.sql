@@ -78,19 +78,19 @@ GRANT pg_read_all_stats TO umc_readonly_ops;
 -- ANY grant ran, silently leaving login roles with no privileges.
 ALTER SCHEMA :"app_schema" OWNER TO umc_migrator;
 
-REVOKE ALL ON SCHEMA public FROM PUBLIC;
-GRANT USAGE ON SCHEMA public TO umc_runtime;
-GRANT USAGE ON SCHEMA public TO umc_readonly_ops;
+REVOKE ALL ON SCHEMA :"app_schema" FROM PUBLIC;
+GRANT USAGE ON SCHEMA :"app_schema" TO umc_runtime;
+GRANT USAGE ON SCHEMA :"app_schema" TO umc_readonly_ops;
 -- umc_migrator owns it, so it needs no explicit grant.
 
 -- ---------------------------------------------------------------- runtime grants
 -- DML on the contract tables, and sequence use for the generated identifiers.
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO umc_runtime;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO umc_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA :"app_schema" TO umc_runtime;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA :"app_schema" TO umc_runtime;
 -- Future tables created by the migrator inherit the same runtime grants.
-ALTER DEFAULT PRIVILEGES FOR ROLE umc_migrator IN SCHEMA public
+ALTER DEFAULT PRIVILEGES FOR ROLE umc_migrator IN SCHEMA :"app_schema"
     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO umc_runtime;
-ALTER DEFAULT PRIVILEGES FOR ROLE umc_migrator IN SCHEMA public
+ALTER DEFAULT PRIVILEGES FOR ROLE umc_migrator IN SCHEMA :"app_schema"
     GRANT USAGE, SELECT ON SEQUENCES TO umc_runtime;
 
 -- Contract `13` forbids UNLOGGED relations in contract state, and a TEMP table is
@@ -153,8 +153,8 @@ $$;
 -- TRUNCATE is a separate privilege and the contract denies it to the serving role anywhere.
 -- This one IS safe to express as a default privilege: no legitimately-created table needs the
 -- serving role to truncate it.
-REVOKE TRUNCATE ON ALL TABLES IN SCHEMA public FROM umc_runtime;
-ALTER DEFAULT PRIVILEGES FOR ROLE umc_migrator IN SCHEMA public
+REVOKE TRUNCATE ON ALL TABLES IN SCHEMA :"app_schema" FROM umc_runtime;
+ALTER DEFAULT PRIVILEGES FOR ROLE umc_migrator IN SCHEMA :"app_schema"
     REVOKE TRUNCATE ON TABLES FROM umc_runtime;
 
 -- The runtime must not be able to read server files or become another role.
@@ -163,14 +163,14 @@ REVOKE pg_read_all_settings, pg_read_all_stats, pg_read_server_files,
 
 -- ---------------------------------------------------------------- backup / restore
 -- `umc_backup` runs pg_basebackup: it must NOT hold DML on contract tables.
-REVOKE ALL ON ALL TABLES IN SCHEMA public FROM umc_backup;
-REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM umc_backup;
-REVOKE USAGE ON SCHEMA public FROM umc_backup;
+REVOKE ALL ON ALL TABLES IN SCHEMA :"app_schema" FROM umc_backup;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA :"app_schema" FROM umc_backup;
+REVOKE USAGE ON SCHEMA :"app_schema" FROM umc_backup;
 
 -- `umc_restore` works only inside a quarantine target. It gets NOTHING on the production
 -- schema; a quarantine cluster provisions it separately.
-REVOKE ALL ON ALL TABLES IN SCHEMA public FROM umc_restore;
-REVOKE USAGE ON SCHEMA public FROM umc_restore;
+REVOKE ALL ON ALL TABLES IN SCHEMA :"app_schema" FROM umc_restore;
+REVOKE USAGE ON SCHEMA :"app_schema" FROM umc_restore;
 
 -- `umc_readonly_ops` reads allowlisted health views only, never contract tables.
-REVOKE ALL ON ALL TABLES IN SCHEMA public FROM umc_readonly_ops;
+REVOKE ALL ON ALL TABLES IN SCHEMA :"app_schema" FROM umc_readonly_ops;
