@@ -172,7 +172,7 @@ func TestPurgeExceptionAllowsMappingDelete(t *testing.T) {
 	}
 
 	// A real mapping row via the store API (which enforces the version rules).
-	if err := st.CreateMappingVersion(ctx, eventID, windowsNode, 1, now, "test",
+	if err := st.CreateMappingVersion(ctx, eventID, windowsNode, 1, nowUnix(), "test",
 		map[string]string{RouteTokenAReality: linuxNode}); err != nil {
 		t.Fatalf("create mapping version: %v", err)
 	}
@@ -213,7 +213,7 @@ func TestPurgeExceptionAllowsMappingDelete(t *testing.T) {
 	// TRIGGER's `finalizing` branch, not the store's validation.
 	if _, err := st.DBForTest().ExecContext(ctx, `
 		INSERT INTO route_mapping_versions(event_id, windows_node_id, version, effective_from, created_by, created_at)
-		VALUES ($1, $2, 3, $3, 'test', $4)`, eventID, windowsNode, now+200, now); err != nil {
+		VALUES ($1, $2, 3, $3, 'test', $4)`, eventID, windowsNode, nowUnix()+200, nowUnix()); err != nil {
 		t.Fatalf("seed mapping version v3: %v", err)
 	}
 	if _, err := st.DBForTest().ExecContext(ctx, `
@@ -237,7 +237,7 @@ func TestPurgeExceptionAllowsMappingDelete(t *testing.T) {
 		t.Fatalf("complete purge: %v", err)
 	}
 	// Put a fresh mapping row back so there is something to try to delete.
-	if err := st.CreateMappingVersion(ctx, eventID, windowsNode, 4, now+300, "test",
+	if err := st.CreateMappingVersion(ctx, eventID, windowsNode, 4, nowUnix()+300, "test",
 		map[string]string{RouteTokenAReality: linuxNode}); err != nil {
 		t.Fatalf("set route mapping v2: %v", err)
 	}
