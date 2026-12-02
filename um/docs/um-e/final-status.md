@@ -23,7 +23,7 @@ Every item below has a **passing, reproducible gate** recorded in
 | **E6 — self-monitoring** | Bounded `/api/v1/system/status` (platform-admin only): durability, pool, locks, dead tuples, autovacuum, retention, quarantine, closed alarm vocabulary, computed disk pressure. Proven not to leak DSN/password/SQL. |
 | **E7 — RBAC at the HTTP boundary** | `/api/v1/system/status` is proven **platform-admin only over real HTTP** (real session + TOTP login per identity, separate cookie jars): a viewer and an event admin are both refused with 403/404 and no infrastructure fields in the body, while a platform admin receives the computed blocks. The service-layer test alone could not prove this — the role is resolved from a genuine login here. |
 | **E7 — database security** | Injection surface (7 hostile values as data), `search_path` pinned, non-superuser runtime role, no UNLOGGED/TEMP tables, pool identity isolation, READ COMMITTED, **literal-safe** SQL translator (literals/dollar-quotes/comments never rewritten). |
-| **Independent review** | Two blocking rounds (13 findings: 6 P1 + 7 P2) plus a verification round that found **2 further P1 regressions introduced by the fixes themselves**. **All closed**, each with a regression test. |
+| **Independent review** | **NOT PASS at the most recent HEAD.** An adversarial review at `f074e392` found **4 BLOCKERs** — runtime role over-granted on the forensic set; a role model that could not actually be deployed (startup always ran DDL the runtime role is denied, and `roles.sql` did not run as documented); E2.6's retry on a test-only path; E5.7's replay as dead code with a fact model that could not identify its target — plus 9 further findings. All are dispositioned and the blockers are fixed and re-proven, but **E7.1 requires a re-review at the final HEAD**, which has not happened yet. |
 
 ## NOT proven, and why
 
@@ -83,16 +83,27 @@ Owner authorisation.
 
 ## Verdict
 
-**UM-E engineering qualification is NOT claimed.** E0, E2, E3 (including physical
-backup and PITR), E4, E6, E7 and the independent review are done and evidenced, and the
-E5 **Linux** protocol chain is verified against a PostgreSQL Center in CI. What remains
-open is narrower than at any earlier point:
+**UM-E engineering qualification is NOT claimed.** What IS established: the PostgreSQL
+Center migrates and serves; the Linux protocol chain is verified against a PostgreSQL Center
+in CI; physical backup and PITR are drilled; and a large set of database-level gates are
+proven in isolation (see the acceptance matrix, which is the authoritative per-gate record —
+this page is a summary and where it disagrees with the matrix, THE MATRIX WINS).
+
+An independent review at `f074e392` judged gate **E7.1 NOT PASS** and found 4 blockers plus 9
+further findings. All 13 are dispositioned in the matrix; the blockers are fixed and
+re-proven, and two gates whose status had been overstated (**E2.6**, **E5.7**) were
+**corrected downward to NOT MET**. An earlier revision of this page said the review was
+"done and evidenced" / "all closed" — that was wrong, and the contradictory matrix row was
+the correct one.
+
+What remains open:
 
 - **E1 is a measured FAIL of an approved basis** — an Owner decision (both resolutions
   are measured: 120 s ⇒ 3.68 GiB, 300 s ⇒ 1.48 GiB, and both are inside the contract's
   allowed 30–300 s range);
 - **real Windows GUI client** — not available in this environment;
-- **24 h soak** — in progress (1 h ×2 already pass);
+- **24 h soak** — in progress at the time of writing (1 h ×2 already pass); its result is
+  recorded in the evidence pack once complete, not inferred here;
 - **off-host backup custody, host deployment drill, full privacy audit** — need
   authorised resources;
 - **partitioning** — a NORMATIVE requirement of contract `11` §12.1 that is **NOT**

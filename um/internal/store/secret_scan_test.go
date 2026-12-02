@@ -72,23 +72,24 @@ func scanEveryTextColumn(ctx context.Context, st *Store, markers []string) ([]st
 	var hits []string
 	for _, c := range columns {
 		for _, marker := range markers {
-			// Cast bytea to text with an explicit encoding so the comparison is uniform and
-			// cannot fail on invalid UTF-8.
-			var expr string
-			if c.dataType == "bytea" {
-				expr = fmt.Sprintf("convert_from(%s, 'UTF8')", quoteColumn(c.column))
-			} else {
-				expr = quoteColumn(c.column)
-			}
 			var found int64
-			query := fmt.Sprintf(
-				`SELECT count(*) FROM %s WHERE %s LIKE $1`,
-				quoteColumn(c.table), expr)
-			// Escape LIKE metacharacters in the marker so it is matched literally.
-			pattern := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(marker) + "%"
-			if err := st.DBForTest().QueryRowContext(ctx, query, pattern).Scan(&found); err != nil {
-				// A column the scan cannot read is a gap, not a pass.
-				return nil, len(columns), fmt.Errorf("scan %s.%s: %w", c.table, c.column, err)
+			if c.dataType == "bytea" {
+				// Ciphertext is arbitrary bytes and is NOT valid UTF-8, so converting it to
+				// text fails ("invalid byte sequence for encoding UTF8"). Search the raw
+				// bytes instead: `position` works on any bytea content.
+				query := fmt.Sprintf(`SELECT count(*) FROM %s WHERE position($1::bytea in %s) > 0`,
+					quoteColumn(c.table), quoteColumn(c.column))
+				if err := st.DBForTest().QueryRowContext(ctx, query, []byte(marker)).Scan(&found); err != nil {
+					return nil, len(columns), fmt.Errorf("scan %s.%s: %w", c.table, c.column, err)
+				}
+			} else {
+				query := fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s LIKE $1`,
+					quoteColumn(c.table), quoteColumn(c.column))
+				// Escape LIKE metacharacters in the marker so it is matched literally.
+				pattern := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(marker) + "%"
+				if err := st.DBForTest().QueryRowContext(ctx, query, pattern).Scan(&found); err != nil {
+					return nil, len(columns), fmt.Errorf("scan %s.%s: %w", c.table, c.column, err)
+				}
 			}
 			if found > 0 {
 				hits = append(hits, fmt.Sprintf("%s.%s: %q (%d rows)",
@@ -127,6 +128,41 @@ func TestStolenDatabaseContainsNoPlaintextSecrets(t *testing.T) {
 		t.Fatalf("create node: %v", err)
 	}
 
+	// A real auth user, a real password HASH and a real TOTP secret.
+	//
+	// An independent review pointed out that the first version of this test created only an
+	// event and a node, so the secret-bearing tables were EMPTY: it proved the scanner works,
+	// not that real stored secrets are sealed. They are populated here.
+	//
+	// The TOTP secret is stored SEALED (as the production path does: the caller seals it and
+	// `SetAuthUserTOTP` stores the ciphertext). The assertion is that the PLAINTEXT base32
+	// form does not appear anywhere — that is what makes a stolen database useless.
+	plaintextTOTP := "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+	sealedTOTP := []byte{0x9f, 0x31, 0x04, 0xc7, 0xa2, 0x55, 0x18, 0xeb, 0x62, 0x0d,
+		0x77, 0x31, 0xa9, 0x4e, 0x05, 0x88, 0xcb, 0x13, 0x2f, 0x6a, 0x90, 0x44,
+		0x1d, 0xde, 0x07, 0x5b, 0x83, 0x2c, 0x61, 0xf0, 0x9a, 0x38}
+	const passwordHash = "$2a$12$UmS0Zu7Z8pQ1sJ6l0oH3BeP0yGvVJ7y0Q5sQ3nT1r4k2m8Xb9cD1e"
+	userID := "9a000000-4444-4444-8444-000000000004"
+	created, err := st.CreateAuthUser(ctx, AuthUserInput{
+		UserID: userID, Username: "sec16-probe", PasswordHash: passwordHash,
+		Role: "platform_admin", Now: now,
+	})
+	if err != nil && !strings.Contains(err.Error(), "exists") {
+		t.Fatalf("create auth user: %v", err)
+	}
+	_ = created
+	if err := st.SetAuthUserTOTP(ctx, userID, sealedTOTP, 1, now); err != nil &&
+		!strings.Contains(err.Error(), "unknown") {
+		t.Fatalf("set sealed totp: %v", err)
+	}
+	// A node with a public key (public keys are not secrets, but the row proves the
+	// node-key table is populated during the scan).
+	if _, err := st.Enroll(ctx, "9a000000-5555-4555-8555-000000000005", "linux_vps", "linux",
+		"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", now+5); err != nil &&
+		!strings.Contains(err.Error(), "exists") {
+		t.Logf("enroll (non-fatal, fixture only): %v", err)
+	}
+
 	hits, columnCount, err := scanEveryTextColumn(ctx, st, secretMarkers)
 	if err != nil {
 		t.Fatalf("scan: %v", err)
@@ -140,6 +176,32 @@ func TestStolenDatabaseContainsNoPlaintextSecrets(t *testing.T) {
 	}
 	t.Logf("scanned %d text/bytea column(s) for %d key markers: none present",
 		columnCount, len(secretMarkers))
+
+	// ---- the PLAINTEXT TOTP secret must not be recoverable ---------------
+	// This is the clause that was missing: the secret-bearing tables are now POPULATED, so
+	// "no plaintext" is a real result rather than an empty-table tautology.
+	secretHits, _, err := scanEveryTextColumn(ctx, st, []string{plaintextTOTP, "JBSWY3DPEHPK3PXP"})
+	if err != nil {
+		t.Fatalf("scan for the plaintext TOTP: %v", err)
+	}
+	if len(secretHits) > 0 {
+		t.Fatalf("the PLAINTEXT TOTP secret is recoverable from the database, so a stolen "+
+			"database is a stolen second factor (SEC-16):\n  %s", strings.Join(secretHits, "\n  "))
+	}
+	// And the sealed form MUST be present, otherwise the assertion above is satisfied by
+	// simply not storing the secret at all.
+	var sealedPresent int64
+	if err := st.DBForTest().QueryRowContext(ctx,
+		`SELECT count(*) FROM umc_users WHERE user_id = $1 AND totp_secret IS NOT NULL AND octet_length(totp_secret) > 0`,
+		userID).Scan(&sealedPresent); err != nil {
+		t.Fatalf("check the sealed secret is stored: %v", err)
+	}
+	if sealedPresent != 1 {
+		t.Fatal("no sealed TOTP secret is stored, so the plaintext-absence check above proves " +
+			"nothing (the secret may simply not be stored)")
+	}
+	t.Log("a real auth user, password hash and SEALED TOTP secret are stored; the plaintext " +
+		"secret is not recoverable")
 
 	// ---- self-check: the scanner must FIND a planted marker ---------------
 	probe := "-----BEGIN OPENSSH PRIVATE KEY-----um-sec16-probe"

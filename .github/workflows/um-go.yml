@@ -126,6 +126,30 @@ jobs:
           # then prove the new role is not.
           test "$(psql -h 127.0.0.1 -U um_ci -d um_ci -tAc "SELECT rolsuper FROM pg_roles WHERE rolname='um_ci'")" = "t"
           test "$(psql -h 127.0.0.1 -U um_ci -d um_ci -tAc "SELECT rolsuper FROM pg_roles WHERE rolname='um_runtime_ci'")" = "f"
+      # GUARD (independent review finding): `go test -run '<regex>'` exits 0 with
+      # "no tests to run" when the regex stops matching, so a gate step silently goes green
+      # after a rename. This wrapper requires at least one test to have actually RUN and
+      # PASSED, and fails if the gate was SKIPPED (an unset opt-in env var would otherwise
+      # count as green).
+      - name: Install the gate runner
+        run: |
+          cat > "$RUNNER_TEMP/run_gate.sh" <<'GATE'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if ! out="$(go test -count=1 -v -timeout "${GATE_TIMEOUT:-600s}" -run "$1" "${2:-./internal/store}" 2>&1)"; then
+            echo "$out"
+            echo "GATE FAILED: go test exited non-zero"; exit 1
+          fi
+          echo "$out"
+          if ! grep -q -- '--- PASS' <<<"$out"; then
+            echo "GATE FAILED: the -run pattern '$1' matched NO test (silent-pass guard)"; exit 1
+          fi
+          if grep -q -- '--- SKIP' <<<"$out"; then
+            echo "GATE FAILED: a gate test was SKIPPED; an opt-in env var is probably unset"; exit 1
+          fi
+          GATE
+          chmod +x "$RUNNER_TEMP/run_gate.sh"
+
       - name: verify durability settings are what the Center requires
         run: |
           set -euo pipefail
@@ -191,11 +215,11 @@ jobs:
           SQL
           export UM_TEST_POSTGRES_DSN="postgres://um_ci:um_ci_password@127.0.0.1:5432/um_backup_src?sslmode=disable"
           export UM_TEST_POSTGRES_RESTORE_DSN="postgres://um_ci:um_ci_password@127.0.0.1:5432/um_backup_dst?sslmode=disable"
-          go test -count=1 -v -run 'TestBackup' ./internal/backup
+          bash "$RUNNER_TEMP/run_gate.sh" 'TestBackup' ./internal/backup
       - name: retention and maintenance gates
         env:
           UM_E_RETENTION: '1'
-        run: go test -count=1 -v -run 'TestPostgresRetention|TestPostgresMaintenance|TestPostgresDiskPressure' ./internal/store
+        run: bash "$RUNNER_TEMP/run_gate.sh" 'TestPostgresRetention|TestPostgresMaintenance|TestPostgresDiskPressure' ./internal/store
       - name: capacity measurement, breakdown and rev-7 traffic (E1)
         env:
           UM_E_CAPACITY: '1'
@@ -203,7 +227,7 @@ jobs:
         # the previous `-run 'TestPostgresCapacity'` regex did NOT match — so the
         # "measured" traffic figure had never actually run in CI. Anchor the alternation
         # explicitly.
-        run: go test -count=1 -v -run 'TestPostgresCapacity|TestPostgresTrafficCapacity' ./internal/store
+        run: GATE_TIMEOUT=1800s bash "$RUNNER_TEMP/run_gate.sh" 'TestPostgresCapacity|TestPostgresTrafficCapacity' ./internal/store
       - name: database-outage honesty (E6)
         env:
           # Use the service superuser for provisioning + the DSN: creating a throwaway
@@ -217,7 +241,7 @@ jobs:
           set -euo pipefail
           psql "$PGADMIN_DSN" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS um_ci_dbdown' || true
           psql "$PGADMIN_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE um_ci_dbdown'
-          go test -count=1 -v -run 'TestSystemStatusAlarmsWhenDatabaseIsUnreachable' ./internal/management
+          bash "$RUNNER_TEMP/run_gate.sh" 'TestSystemStatusAlarmsWhenDatabaseIsUnreachable' ./internal/management
       - name: restore quarantine rehearsal (E3, capstone)
         env:
           UM_E_CAPSTONE: '1'
@@ -231,7 +255,7 @@ jobs:
           set -euo pipefail
           psql "$PGADMIN_DSN" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS um_ci_capstone' || true
           psql "$PGADMIN_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE um_ci_capstone'
-          go test -count=1 -v -timeout 10m -run 'TestCapstoneRestoreQuarantine' ./cmd/um-center
+          GATE_TIMEOUT=900s bash "$RUNNER_TEMP/run_gate.sh" 'TestCapstoneRestoreQuarantine' ./cmd/um-center
 
       - name: PostgreSQL lab verification helpers
         env:
