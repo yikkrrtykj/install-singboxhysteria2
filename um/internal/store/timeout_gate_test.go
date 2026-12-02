@@ -44,15 +44,28 @@ func TestConnectionTimeoutsArePresentAndEffective(t *testing.T) {
 		}
 		return value
 	}
-	for _, name := range []string{"statement_timeout", "lock_timeout",
-		"idle_in_transaction_session_timeout"} {
+	// Assert the EXACT configured bounds, not merely "non-empty and not zero". An
+	// independent review pointed out that the weaker form would pass for a 1 ms bound or a
+	// 10-hour bound, neither of which is the contract's setting.
+	wantExact := map[string]string{
+		"statement_timeout":                   "20s",
+		"lock_timeout":                        "5s",
+		"idle_in_transaction_session_timeout": "1min",
+	}
+	for name, want := range wantExact {
 		value := readTimeout(name)
 		if value == "" || value == "0" {
 			t.Fatalf("%s = %q: the timeout is NOT applied to pooled sessions, so a stuck "+
 				"lock or statement can stall the Center indefinitely while the operator "+
 				"believes a bound exists", name, value)
 		}
-		t.Logf("  %s = %s", name, value)
+		// PostgreSQL may render `1min` as `1min` or `60s`; accept either spelling of the
+		// same interval.
+		if value != want && !(name == "idle_in_transaction_session_timeout" && value == "60s") {
+			t.Fatalf("%s = %q, want %q: the configured bound is not the contract value",
+				name, value, want)
+		}
+		t.Logf("  %s = %s (exact)", name, value)
 	}
 
 	// ---- 2. lock_timeout FIRES on a genuinely contended row -----------------

@@ -144,8 +144,12 @@ func TestReviewedHBAPolicyIsStrong(t *testing.T) {
 	for _, rule := range rules {
 		fields := strings.Fields(rule)
 		method := fields[len(fields)-1]
-		if method == "trust" || method == "md5" || method == "password" {
-			t.Fatalf("the REVIEWED policy uses %q, which gate E6.2 forbids: %s", method, rule)
+		// POSITIVE form: only SCRAM is acceptable. An independent review noted that a
+		// blocklist (trust/md5/password) would happily accept `cert` or `peer`, so "SCRAM
+		// only" was never actually asserted.
+		if method != "scram-sha-256" {
+			t.Fatalf("the REVIEWED policy uses %q; only scram-sha-256 is acceptable "+
+				"(gate E6.2 requires SCRAM, not merely `not trust/md5`) : %s", method, rule)
 		}
 		// Only `host*` rules carry an ADDRESS field:
 		//   local   DATABASE USER METHOD                  (4 fields)

@@ -201,6 +201,45 @@ jobs:
           sudo apt-get update -qq -o Acquire::Retries=5
           sudo apt-get install -y -qq -o Acquire::Retries=5 postgresql-client-17
           /usr/lib/postgresql/17/bin/pg_dump --version
+      # E5.1's PHYSICAL backup clause, which this repo previously never attempted: an
+      # independent review pointed out that `pg_verifybackup` ships in the
+      # `postgresql-client-17` package installed above, so "not available in this build"
+      # was true of the local Windows portable build but NOT of CI. Here it is actually run:
+      # a real `pg_basebackup` of the running cluster, then `pg_verifybackup` against it.
+      - name: physical base backup + pg_verifybackup (E5.1)
+        run: |
+          set -euo pipefail
+          BIN=/usr/lib/postgresql/17/bin
+          test -x "$BIN/pg_basebackup" || { echo "pg_basebackup missing"; exit 1; }
+          test -x "$BIN/pg_verifybackup" || { echo "pg_verifybackup missing"; exit 1; }
+          "$BIN/pg_basebackup" --version
+          "$BIN/pg_verifybackup" --version
+          OUT="$RUNNER_TEMP/basebackup"
+          rm -rf "$OUT"
+          # A real non-superuser-requirement path: use the bootstrap superuser because this
+          # job's cluster has no REPLICATION role (the role matrix gate provisions one
+          # elsewhere). The point of THIS step is the artifact + verification, not privilege
+          # separation.
+          PGPASSWORD=um_ci_password "$BIN/pg_basebackup" \
+            -h 127.0.0.1 -U um_ci -D "$OUT" -X stream -c fast -F plain
+          test -s "$OUT/backup_manifest" || { echo "no backup_manifest produced"; exit 1; }
+          # The decisive assertion: pg_verifybackup must ACCEPT the artifact we just took.
+          "$BIN/pg_verifybackup" "$OUT"
+          echo "pg_verifybackup accepted the base backup"
+          # Non-vacuity: a TAMPERED artifact must be REJECTED. Without this, "verify passed"
+          # would be indistinguishable from "verify does nothing".
+          TAMPERED="$RUNNER_TEMP/basebackup-tampered"
+          rm -rf "$TAMPERED"
+          cp -a "$OUT" "$TAMPERED"
+          # Append a byte to a data file so its checksum no longer matches the manifest.
+          DATAFILE="$(find "$TAMPERED" -name '*.gz' -o -name 'pg_filenode.map' | head -n 1)"
+          if [ -z "$DATAFILE" ]; then DATAFILE="$(find "$TAMPERED" -type f -name 'PG_VERSION' | head -n 1)"; fi
+          printf 'tampered\n' >> "$DATAFILE"
+          if "$BIN/pg_verifybackup" "$TAMPERED" >/dev/null 2>&1; then
+            echo "pg_verifybackup ACCEPTED a tampered backup: verification is not effective"; exit 1
+          fi
+          echo "pg_verifybackup rejected the tampered backup (verification is effective)"
+
       - name: backup mechanics and restore drill (E3)
         env:
           UM_E_BACKUP: '1'
