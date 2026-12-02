@@ -1,6 +1,6 @@
 # UM-E — Final status and the one decision that blocks qualification
 
-**Bound to implementation HEAD `23d4376e`** (contract 14 §9). Where this page and the acceptance matrix disagree, the matrix wins.
+**Bound to implementation HEAD `23d4376e` (the last commit that changed CODE; docs-only commits after it add no behaviour change, so the gate results remain bound to it)** (contract 14 §9). Where this page and the acceptance matrix disagree, the matrix wins.
 
 Recorded at implementation HEAD (see PR #140; this document is re-bound at the final
 HEAD). This is the document to read first: it states what is proven, what is not, and
