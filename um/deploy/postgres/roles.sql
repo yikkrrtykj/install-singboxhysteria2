@@ -49,6 +49,10 @@ ALTER ROLE umc_migrator     PASSWORD :'umc_migrator_password';
 ALTER ROLE umc_runtime      PASSWORD :'umc_runtime_password';
 ALTER ROLE umc_backup       PASSWORD :'umc_backup_password';
 ALTER ROLE umc_restore      PASSWORD :'umc_restore_password';
+-- `umc_readonly_ops` is a LOGIN role, so it needs a password too. Omitting it left the role
+-- unauthenticated ("User has no password assigned") — the CI role-matrix gate caught that on
+-- a fresh database, which is exactly why that gate now exists.
+ALTER ROLE umc_readonly_ops PASSWORD :'umc_readonly_ops_password';
 
 -- None of them may do more than the contract allows.
 ALTER ROLE umc_migrator     NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;

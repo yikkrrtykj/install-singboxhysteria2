@@ -135,10 +135,11 @@ func TestRoleMatrixIsEnforced(t *testing.T) {
 	// :'var' syntax; a plain SQL connection cannot use it, so replace each occurrence.
 	rendered := string(raw)
 	for placeholder, value := range map[string]string{
-		":'umc_runtime_password'":  "'" + passwords.runtime + "'",
-		":'umc_migrator_password'": "'" + passwords.migrator + "'",
-		":'umc_backup_password'":   "'" + passwords.backup + "'",
-		":'umc_restore_password'":  "'" + passwords.restore + "'",
+		":'umc_runtime_password'":      "'" + passwords.runtime + "'",
+		":'umc_migrator_password'":     "'" + passwords.migrator + "'",
+		":'umc_backup_password'":       "'" + passwords.backup + "'",
+		":'umc_restore_password'":      "'" + passwords.restore + "'",
+		":'umc_readonly_ops_password'": "'" + passwords.readonlyOps + "'",
 	} {
 		rendered = strings.ReplaceAll(rendered, placeholder, value)
 	}

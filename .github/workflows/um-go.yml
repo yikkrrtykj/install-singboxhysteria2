@@ -235,7 +235,7 @@ jobs:
           PGPASSWORD=um_ci_password psql -h 127.0.0.1 -U um_ci -d um_roles -v ON_ERROR_STOP=1 -q \
             -v umc_runtime_password=ci_rt_pw -v umc_migrator_password=ci_mg_pw \
             -v umc_backup_password=ci_bk_pw -v umc_restore_password=ci_rs_pw \
-            -v app_schema=public -f "$GITHUB_WORKSPACE/um/deploy/postgres/roles.sql"
+            -v umc_readonly_ops_password=ci_ro_pw -v app_schema=public -f "$GITHUB_WORKSPACE/um/deploy/postgres/roles.sql"
           echo "roles.sql ran clean on an EMPTY database"
           # Then the migrator applies the schema (this is the order the header documents).
           psql -h 127.0.0.1 -U um_ci -d um_roles -v ON_ERROR_STOP=1 -q \
