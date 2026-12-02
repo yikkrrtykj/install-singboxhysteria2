@@ -174,3 +174,30 @@ func TestWALTimelinesDetectsATimelineSwitch(t *testing.T) {
 		t.Fatalf("same-timeline pair compared unequal: %d/%d ok=%v", a, b, ok)
 	}
 }
+
+// TestWalArchiveBacklogNeedsRealDepth pins the F5 grace-window rule.
+//
+// Reporting `failing` the moment the current segment index exceeds the first one alarmed a
+// cluster whose archiver was merely SLOW (a 1-2 s copy per segment), for the few seconds
+// between the first completed segment and the first successful archive — and the alarm then
+// cleared itself, which trains operators to ignore it. Now, with no recorded failure, the
+// alarm requires an actual backlog beyond the shared stall threshold.
+func TestWalArchiveBacklogNeedsRealDepth(t *testing.T) {
+	cases := []struct {
+		name    string
+		current string
+		want    bool
+	}{
+		{"brand-new cluster, first segment", "000000010000000000000001", false},
+		{"second segment: slow but normal", "000000010000000000000002", false},
+		{"four segments: still within the threshold", "000000010000000000000004", false},
+		{"five segments: a real backlog", "000000010000000000000005", true},
+		{"far behind in a later log id", "000000010000000200000000", true},
+		{"unparseable: invent no alarm", "nope", false},
+	}
+	for _, tc := range cases {
+		if got := walArchiveHasBacklog(tc.current); got != tc.want {
+			t.Fatalf("%s: walArchiveHasBacklog(%q) = %v, want %v", tc.name, tc.current, got, tc.want)
+		}
+	}
+}

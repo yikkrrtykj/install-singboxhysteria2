@@ -60,6 +60,11 @@ func (h WALArchiveHealth) Allowed() bool {
 // The decision rule is deliberately narrow: alarm ONLY when archiving is ENABLED and the
 // most recent attempt failed. A disabled archive_mode is a configuration choice, not an
 // incident, and reporting it as failing would train operators to ignore the alarm.
+// stalledSegmentGap is how many WAL segments the archiver may sit behind before the probe
+// reports a stall. It is one threshold shared by every branch so they cannot disagree about
+// what "far behind" means.
+const stalledSegmentGap = 4
+
 func (s *Store) WALArchiveHealth(ctx context.Context) (WALArchiveHealth, error) {
 	var health WALArchiveHealth
 	var archiveMode string
@@ -107,7 +112,6 @@ func (s *Store) WALArchiveHealth(ctx context.Context) (WALArchiveHealth, error) 
 	// the failure counter alone would report `healthy` while PITR is dead. So also compare
 	// the CURRENT WAL segment with the last ARCHIVED one: being many segments ahead means
 	// the archiver is behind, whether or not it is retrying.
-	const stalledSegmentGap = 4
 	var currentWAL string
 	_ = s.db.QueryRowContext(ctx, `SELECT pg_walfile_name(pg_current_wal_lsn())`).Scan(&currentWAL)
 	// NOTHING HAS EVER BEEN ARCHIVED. Two opposite situations produce that, and a review
@@ -124,21 +128,38 @@ func (s *Store) WALArchiveHealth(ctx context.Context) (WALArchiveHealth, error) 
 	// very first segment. That keeps "hung from boot" alarming while never alarming a
 	// correctly configured cluster that simply has not written a full segment yet.
 	if health.LastArchivedWAL == "" {
-		// A brand-new cluster has written only the first segment of timeline 1 and is at
-		// some offset inside it; nothing can have been archived yet. The sound discriminator
-		// is the SEGMENT INDEX of the current write position (0 = still the first segment),
-		// not the raw LSN, because the LSN starts at 0/01000028 and is non-zero immediately.
-		firstSegment := walInFirstSegment(currentWAL)
-		if health.FailedCount > 0 || !firstSegment {
+		// Distinguish "nothing has completed yet" from "the archiver is behind", and give a
+		// slow-but-working archiver a GRACE window before alarming.
+		//
+		// An earlier revision alarmed as soon as the current segment index exceeded the first
+		// one, so a healthy cluster whose `archive_command` was merely slow (a 1-2 s copy per
+		// segment) alarmed for the few seconds between the first completed segment and the
+		// first successful archive. A review reproduced exactly that, and a `failing` state
+		// that clears itself 45 s later trains operators to ignore the alarm.
+		//
+		// A recorded FAILURE is unambiguous and alarms immediately. Absent a failure, the
+		// alarm requires that the archiver is actually BEHIND — more than `stalledSegmentGap`
+		// segments past the segment where archiving should have started — which slow-but-
+		// correct archiving does not reach.
+		if health.FailedCount > 0 {
 			health.State = WALArchiveFailing
-			health.Alarm = "wal_archive_stalled"
+			health.Alarm = "wal_archive_failing"
 			if currentWAL != "" {
 				health.LastFailedWAL = currentWAL
 			}
 			return health, nil
 		}
-		// Nothing archived yet and nothing to archive yet: genuinely healthy.
-		health.State = WALArchiveHealthy
+		if !walArchiveHasBacklog(currentWAL) {
+			// Nothing archived yet, nothing failed, and the backlog is not yet alarming:
+			// either a brand-new cluster or a slow-but-working archiver.
+			health.State = WALArchiveHealthy
+			return health, nil
+		}
+		health.State = WALArchiveFailing
+		health.Alarm = "wal_archive_stalled"
+		if currentWAL != "" {
+			health.LastFailedWAL = currentWAL
+		}
 		return health, nil
 	}
 	if currentWAL != "" {
@@ -290,4 +311,33 @@ func walTimelines(from, to string) (int64, int64, bool) {
 		return 0, 0, false
 	}
 	return a, b, true
+}
+
+// walArchiveHasBacklog reports whether enough segments have completed since the start of the
+// timeline that an archiver with NO recorded failure and NO archived segment must be behind
+// rather than merely slow.
+//
+// With nothing archived ever, the segment where archiving should have begun is the first one
+// of the timeline (index <= 1). So the backlog is the current segment index itself; the normal
+// stall threshold is reused so the two branches agree on what "far behind" means.
+func walArchiveHasBacklog(current string) bool {
+	if len(current) != 24 {
+		// Unparseable: do not invent an alarm.
+		return false
+	}
+	var logID, segID int64
+	for i, c := range current[8:24] {
+		d, ok := hexDigit(c)
+		if !ok {
+			return false
+		}
+		if i < 8 {
+			logID = logID*16 + d
+		} else {
+			segID = segID*16 + d
+		}
+	}
+	// Segment index within the timeline; a fresh timeline starts at LOG=0, SEG=1.
+	index := logID<<32 | segID
+	return index > stalledSegmentGap
 }
