@@ -278,6 +278,13 @@ jobs:
           bash "$RUNNER_TEMP/run_gate.sh" \
             'TestServingRoleCanStillMutateOrdinaryTables|TestForensicAbsoluteRelationsRefuseUpdateAndDelete|TestAdminAuditKeepsItsRetentionDeleteButRefusesUpdate' \
             ./internal/store
+          # NOTE ON TEST SELECTION: this gate runs against ONE shared `public` schema, so tests
+          # that assert exact global row counts (e.g. "event_purged audit rows == 1") are NOT
+          # included — they need per-test isolation and would fail for that reason alone. What
+          # this gate proves is exactly what needs the real schema: that the shipped triggers
+          # exist and behave, that the serving role can still do its job, and that retention and
+          # purge keep working. Those are the properties that private-schema tests cannot see.
+          #
           # F6: the shipped enforcement only exists in the REAL schema. Every other test runs
           # in a private per-test schema (um_t_<suffix>) where the production triggers do not
           # exist, so those green results cannot see it. This gate runs the retention and purge
@@ -292,7 +299,7 @@ jobs:
           UM_E_TEST_PUBLIC_SCHEMA=1 \
             UM_TEST_POSTGRES_DSN="postgres://um_ci:um_ci_password@127.0.0.1:5432/um_pub?sslmode=disable" \
             GATE_TIMEOUT=900s bash "$RUNNER_TEMP/run_gate.sh" \
-              'TestB2RetentionRunsBoundedAndLatestFK|TestB2PurgeWithMappingsAndPermanentGraveyard|TestB2PolicyBEventLifecycle|TestImmutableTriggerSetMatchesContract|TestPurgeExceptionAllowsMappingDelete' \
+              'TestB2RetentionRunsBoundedAndLatestFK|TestImmutableTriggerSetMatchesContract|TestPurgeExceptionAllowsMappingDelete|TestServingRoleCanStillMutateOrdinaryTables|TestForensicAbsoluteRelationsRefuseUpdateAndDelete|TestAdminAuditRecentRowsAreProtected|TestRetentionAndPurgePathsStillWork|TestRouteMappingKeepsItsPurgeDeleteButRefusesUpdate' \
               ./internal/store
           # And the five-role matrix, as the bootstrap superuser (it provisions from roles.sql).
           UM_TEST_POSTGRES_DSN="postgres://um_ci:um_ci_password@127.0.0.1:5432/um_roles?sslmode=disable" \
