@@ -117,7 +117,14 @@ func (s *Store) WALArchiveHealth(ctx context.Context) (WALArchiveHealth, error) 
 	// the CURRENT WAL segment with the last ARCHIVED one: being many segments ahead means
 	// the archiver is behind, whether or not it is retrying.
 	var currentWAL string
-	_ = s.db.QueryRowContext(ctx, `SELECT pg_walfile_name(pg_current_wal_lsn())`).Scan(&currentWAL)
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT pg_walfile_name(pg_current_wal_lsn())`).Scan(&currentWAL); err != nil {
+		// The probe could not read the current WAL position, so staleness CANNOT be judged.
+		// Reporting `healthy` here would be a false all-clear on exactly the check that
+		// protects PITR; the state vocabulary has `unknown` for this.
+		health.State = WALArchiveUnknown
+		return health, nil
+	}
 	// NOTHING HAS EVER BEEN ARCHIVED. Two opposite situations produce that, and a review
 	// correctly pointed out that reporting both as `failing` false-alarms every healthy new
 	// cluster from boot (a fresh cluster has completed no segment yet, so there is nothing to
@@ -184,6 +191,9 @@ func (s *Store) WALArchiveHealth(ctx context.Context) (WALArchiveHealth, error) 
 			// cluster shape (post-failover/post-PITR) where archiving matters most.
 			health.State = WALArchiveFailing
 			health.Alarm = "wal_archive_unverifiable"
+			// Name the segment at risk so the operator has something actionable; the invariant
+			// test requires a failing state to identify one.
+			health.LastFailedWAL = currentWAL
 			return health, nil
 		default:
 			if gap := walSegmentGap(health.LastArchivedWAL, currentWAL); gap > stalledSegmentGap {
@@ -271,31 +281,6 @@ func hexDigit(c rune) (int64, bool) {
 		return int64(c-'a') + 10, true
 	}
 	return 0, false
-}
-
-// walInFirstSegment reports whether `current` is the FIRST segment of its timeline, i.e. no
-// segment can have been completed and handed to the archiver yet.
-//
-// The segment name is TLI(8)+LOG(8)+SEG(8); a fresh timeline starts at LOG=0, SEG=1 (not 0),
-// so "still the first segment" means LOG == 0 and SEG <= 1. Unparseable names return false,
-// which is the direction that does NOT hide a stall.
-func walInFirstSegment(current string) bool {
-	if len(current) != 24 {
-		return false
-	}
-	var logID, segID int64
-	for i, c := range current[8:24] {
-		d, ok := hexDigit(c)
-		if !ok {
-			return false
-		}
-		if i < 8 {
-			logID = logID*16 + d
-		} else {
-			segID = segID*16 + d
-		}
-	}
-	return logID == 0 && segID <= 1
 }
 
 // walTimelines returns the timeline IDs of two segment names when both parse.
