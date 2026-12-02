@@ -235,11 +235,11 @@ jobs:
           PGPASSWORD=um_ci_password psql -h 127.0.0.1 -U um_ci -d um_roles -v ON_ERROR_STOP=1 -q \
             -v umc_runtime_password=ci_rt_pw -v umc_migrator_password=ci_mg_pw \
             -v umc_backup_password=ci_bk_pw -v umc_restore_password=ci_rs_pw \
-            -v app_schema=public -f um/deploy/postgres/roles.sql
+            -v app_schema=public -f "$GITHUB_WORKSPACE/um/deploy/postgres/roles.sql"
           echo "roles.sql ran clean on an EMPTY database"
           # Then the migrator applies the schema (this is the order the header documents).
           psql -h 127.0.0.1 -U um_ci -d um_roles -v ON_ERROR_STOP=1 -q \
-            -f um/internal/store/schema_postgres.sql
+            -f "$GITHUB_WORKSPACE/um/internal/store/schema_postgres.sql"
           psql -h 127.0.0.1 -U um_ci -d um_roles -v ON_ERROR_STOP=1 -q -c \
             "INSERT INTO pg_schema_migrations(version,applied_at,description) VALUES (1,1,'ci') ON CONFLICT DO NOTHING;"
           # Executable assertions: the six forensic tables and the DEFAULT PRIVILEGES half.
