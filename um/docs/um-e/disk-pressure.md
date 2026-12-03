@@ -1,43 +1,43 @@
-# E2 — disk pressure: what the ladder now CHANGES, and what it still does not
+# E2 — disk pressure: what the ladder CHANGES
 
-**Status: PARTIAL — the emergency rung is ENFORCED; the 80 % and 90 % rungs remain an open,
-declared deviation.**
+**Status: CLOSED (E2 amendment, 2026-12-03).** The ladder is measured from the filesystem and
+wired to four real call paths. The 80 % and 90 % rungs are no longer an open deviation — they were
+**replaced**, not deferred.
 
-This page exists because the code in `internal/store/disk_pressure.go` refers to it. It records,
-without decoration, the difference between "the Center computes a number" and "the Center behaves
-differently because of that number".
+The normative specification is
+[`docs/um/um-127/17-e2-disk-pressure-amendment.md`](../../../docs/um/um-127/17-e2-disk-pressure-amendment.md).
+This page is the engineering history: why the previous ladder was rejected, and what replaced it.
 
-## 1. What was already there before this round
+## 1. What was wrong with the previous ladder
 
-| Piece | State | Where |
-| --- | --- | --- |
-| The 70/80/90/95 ladder | IMPLEMENTED and tested | `internal/management/disk_pressure.go` |
-| A real used-bytes measurement on PostgreSQL | IMPLEMENTED | `CapacityStatsExtended` uses `pg_database_size` + `pg_ls_waldir`; the SQLite path used to `os.Stat` a file that does not exist on PostgreSQL, so both read 0 bytes and no rung could ever fire. Fixed this round. |
-| Alarm codes | IMPLEMENTED | `disk_emergency`, `disk_stop_summaries`, and the warning/degrade codes |
-| An honest "cannot measure" answer | IMPLEMENTED | `UnmeasurableDiskPressure()` returns `unknown`, never `0 %` |
-| **Any behaviour that changed because of the number** | **ABSENT** | `DegradeGranularity`, `StopClientSummaries` and `EmergencyLatestOnly` were computed, shown on the System page and asserted in tests — and read by nothing. |
+Two independent defects, and they compounded.
 
-A percentage that only decorates a dashboard is not an enforcement. That was the gate.
+**It was destructive.** The rungs were `degrade_granularity` (80 %), `stop_client_summaries`
+(90 %) and `emergency_latest_only` (95 %). All three lose information that had already been
+collected and that the retention contract says must be kept for its full window. A rollup that was
+coarsened looks exactly like data that was always coarse, so the loss left no trace: an operator
+investigating an incident weeks later could not tell a quiet period from a deleted one.
 
-## 2. What this round enforces — the emergency rung
+**It was not wired to anything.** The three flags were computed into a struct that no serving path
+read. A percentage that only decorates a dashboard is not an enforcement.
 
-The two authenticated ingest paths now consult the ladder **at the moment of the write** (the gate
-is a function, not a value captured at startup, because pressure is a property of the volume now):
+## 2. What replaced it
 
-- `Store.ApplyIngest` — rev-5/rev-6/rev-7 reports from an agent
-- `Store.ApplyTransport` — the transport/overlay path
+| rung | behaviour |
+| --- | --- |
+| 70 % | warn, report the measured percentage, the available bytes and the **binding volume** |
+| 80 % | run retention that is **already due**; pause optional large historical reads and the payload-byte estimate; pause heavy maintenance; keep creating partitions |
+| 90 % | pause rebuildable derived work and high-load background jobs; refuse new nodes and archiving; show degraded mode |
+| 95 % | refuse ingest, retryably, **before any transaction opens** |
 
-At the emergency rung both **refuse the write** and return `*IngestRefusedError`, which the caller
-can map to a retryable status.
+Every behaviour is a pause, a limit or a refusal. None modifies, coarsens, truncates or deletes a
+record that has not already expired. The three destructive flags no longer exist as fields, and
+`TestNoRungReducesPrecisionOrDeletesData` fails if one is reintroduced under any name.
 
 ### Why refusal, and not "latest-only"
 
 The contract words the 95 % rung as *"only latest-state data is retained"*. Implementing that
-literally means **discarding** everything else. A lossy retention semantic for rev-7 traffic was
-never approved, so implementing it would have been an unauthorised behaviour change introduced in
-the same breath as the gate that was supposed to protect data.
-
-Refusal is the safe reading of the same intent:
+literally means **discarding** everything else. Refusal is the safe reading of the same intent:
 
 | Property | Refusal | "Latest-only" |
 | --- | --- | --- |
@@ -46,10 +46,6 @@ Refusal is the safe reading of the same intent:
 | Is the decision reversible? | yes — the next attempt is judged on then-current pressure | no |
 | Does it protect the volume? | yes — nothing more is written | yes |
 
-`TestIngestRefusedErrorIsNotAValidationFailure` pins this: the refusal is retryable, and it must not
-be mistaken for a malformed report, because a node that treats it as permanent will drop data it
-could have kept.
-
 ### What the refusal is proven NOT to do
 
 Each of these is a test, not a promise:
@@ -57,73 +53,58 @@ Each of these is a test, not a promise:
 | Guarantee | Test |
 | --- | --- |
 | No false ACK | `TestIngestRefusedAtTheEmergencyRung`, `TestTransportAlsoRefusedAtTheEmergencyRung` |
-| Nothing written to the database | same, asserted by row count |
+| Nothing written to the database | same, asserted by row count and high-water |
 | Nothing appended to the security ledger (durability is not traded for space) | `TestEmergencyRefusalAppendsNothingToTheLedger` |
-| Only the emergency rung refuses | `TestLowerRungsDoNotRefuse` |
-| `unknown` admits writes but is visibly NOT an all-clear | `TestUnknownPressureAdmitsButIsNotAnAllClear` |
-| No gate (SQLite path, tests) means no refusal | `TestNoGateMeansNoRefusal` |
-| The store's vocabulary and the management package's vocabulary cannot drift apart silently | `TestPressureClassVocabularyMatchesManagement` |
+| Only the emergency rung refuses ingest | `TestLowerRungsDoNotRefuse` |
+| `unknown` pauses optional work but refuses nothing | `TestMonitorUnmeasurableIsControlledNotHealthy` |
+| No source configured means no refusal | `TestNoGateMeansNoRefusal` |
+| The reported and enforced vocabularies cannot drift apart silently | `TestVocabularyMatchesTheStore` |
 | The refusal is retryable, not a validation failure | `TestIngestRefusedErrorIsNotAValidationFailure` |
+| A refused report is accepted unchanged once pressure clears | `TestPressureRefusalIsRetryableNotPermanent` |
 
-## 3. How the Center arms the gate
+## 3. How the Center arms the decision
 
-`cmd/um-center/main.go` installs the gate **only when the volume size is configured**:
+`cmd/um-center/main.go` builds a `store.DiskSpaceMonitor` over the configured paths and installs
+`monitor.Policy` as the store's decision source **before any listener binds**:
 
-```go
-if management.VolumeTotalBytes() > 0 {
-    st.SetIngestGate(func() store.PressureClass {
-        health, herr := st.PGHealth(context.Background())
-        if herr != nil || health.DatabaseSize <= 0 {
-            return store.PressureUnknown        // cannot measure -> unknown, never "normal"
-        }
-        decision := management.EvaluateDiskPressure(
-            health.DatabaseSize, management.VolumeTotalBytes(), management.SystemThresholds)
-        return store.PressureClass(decision.Class)
-    })
-}
+```
+UM_CENTER_DISK_PATHS=/var/lib/postgresql/17/main,/var/lib/um/ledger,/var/backups/um,/var/lib/um/work
+UM_CENTER_DISK_SAMPLE_SECONDS=30
 ```
 
-With no `UM_CENTER_VOLUME_TOTAL_BYTES` the Center logs that the gate is **NOT armed** and keeps
-serving. That is deliberate: an unconfigured denominator must not be quietly replaced by a guess,
-because a guessed total either fires alarms that are not real or hides pressure that is.
+The measurement is the filesystem (`statfs` `Bavail` / `GetDiskFreeSpaceEx`
+`freeBytesAvailableToCaller`), deduplicated by volume, sampled on a bounded interval. It is **not**
+`pg_database_size` over a configured constant: that ratio ignored the WAL, the ledger, the backup
+target and the maintenance workspace, all of which share the volume.
 
-## 4. The open deviation — the 80 % and 90 % rungs
+**With no configured path the Center refuses to start.** The previous behaviour — log
+`gate NOT armed` and serve anyway — was a production Center running with the ladder unenforced and
+one line of evidence in a log nobody reads until the volume is full.
+`UM_CENTER_ALLOW_UNPROTECTED_DISK=1` is the explicit, loudly logged opt-out used by the SQLite
+compatibility path and the process-level tests.
 
-These are **reported, and not enforced**, and this is a recorded deviation rather than an
-implementation choice:
-
-| Rung | Contract behaviour | State | Why |
-| --- | --- | --- | --- |
-| 80 % | metric rollups coarsen to 5-minute granularity | NOT IMPLEMENTED | It is a lossy transformation of already-stored data. Coarsening means deleting or aggregating rows that exist. Not approved this round, and a half-version would look like enforcement while behaving differently from the contract. |
-| 90 % | client summaries stop being produced | NOT IMPLEMENTED | Same class of change: it changes what is produced for later queries, and the summary pipeline's retention interaction was not approved. |
-
-Making either of these refuse ingest instead would have been the cheapest way to make the table
-look complete. It is not done, because a refusal at 80 % is not what the contract says and would
-behave worse for the operator: it would stop data at a rung where the contract still accepts it.
-
-**Consequence for acceptance:** E2 remains `PARTIAL`. The emergency rung — the rung that protects
-the volume from exhaustion — is enforced and proven. The two data-reducing rungs are an open
-deviation requiring an Owner decision on whether lossy coarsening of stored data is acceptable.
-
-## 5. What the ladder must never do, and does not
+## 4. What the ladder must never do, and does not
 
 - **Silently discard.** Nothing is deleted, truncated or rewritten under pressure.
 - **Issue a false ACK.** A refused write returns an error.
-- **Delete protected history.** Retention is the only code that prunes, and it is not driven from
-  here.
+- **Delete protected history.** Retention is the only code that prunes; pressure can only make it
+  run the expiry that is **already due**, sooner.
+- **Change the collection cadence.** A node's cadence is a contract value.
 - **Turn off ledger durability.** The gate is consulted before a transaction opens and never
   changes `synchronous_commit`, `full_page_writes` or `wal_level`.
-- **Show `unavailable` as `0`.** An unknown denominator yields `unknown`, which admits writes and
-  is displayed as *not configured*, not as a comfortable percentage.
+- **Show an unmeasured volume as `0 %`.** It reports `unknown` with an alarm, pauses optional work
+  and shows degraded mode.
 
-## 6. Honest scope note on the test method
+## 5. Honest scope note on the test method
 
-Forcing a real filesystem to 95 % inside a unit test would fill the machine running the suite, and
-would then be measuring the test host rather than the Center. The refusal **decision** is therefore
-driven through the same function production uses, with the gate returning the emergency class, and
-every assertion is about what the ingest paths **do**: no row written, no ACK, no ledger append.
+The rungs are driven through the same function production installs, not by filling a real disk:
+forcing a filesystem to 95 % inside a test suite would damage the machine running it, and a test
+that could only run on a doomed host would never run at all. What is asserted is therefore not
+"the monitor returns emergency" (that is the ladder's own unit test) but "the ingest, enrolment,
+archive and read paths, given that verdict, write nothing, advance nothing, ACK nothing and append
+nothing to the ledger". The measurement primitive itself is separately exercised against a real
+filesystem by `TestRealFilesystemMeasurement`, which is the part a fake probe cannot cover.
 
-What this does **not** prove, and is left to the external, non-blocking gate: that the Center
-process, with a real volume filling under it, reaches the emergency rung at the right moment and
-that the alarm surfaces. That belongs with the production-host acceptance items in §6 of the Owner
-decision, not with the code-merge gate.
+What this still does **not** prove, and what remains external: that a Center on a real host, with a
+real volume filling under it, crosses each rung at the right moment and surfaces the alarm to an
+operator. That belongs with the production-host acceptance items, not with the code-merge gate.

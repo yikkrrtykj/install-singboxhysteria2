@@ -46,6 +46,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -432,41 +433,53 @@ func TestE1PostPartitionCapacityAcceptance(t *testing.T) {
 	}
 	sort.Slice(names, func(i, j int) bool { return logical[names[i]] > logical[names[j]] })
 
-	t.Logf("")
-	t.Logf("================ E1 POST-PARTITION CAPACITY (MEASURED) ================")
-	t.Logf("schema is the SHIPPED partitioned schema; %d physical relations measured", len(relations))
-	t.Logf("")
-	t.Logf("PER LOGICAL TABLE (parent + every leaf, counted once):")
+	// The report is also written to a FILE when UM_E_E1_REPORT names one. A measurement whose only
+	// copy is a test log disappears with the log, and then the claim has no evidence behind it.
+	var report strings.Builder
+	emit := func(format string, args ...any) {
+		line := fmt.Sprintf(format, args...)
+		t.Log(line)
+		report.WriteString(line)
+		report.WriteByte('\n')
+	}
+
+	emit("")
+	emit("================ E1 POST-PARTITION CAPACITY (MEASURED) ================")
+	emit("shape: nodes=%d days=%d (seeded %d, projected %d) cadence=%ds inbounds=%d epochs=%d",
+		nodes, days, seedDays, projectedDays, cadence, inbounds, epochs)
+	emit("schema is the SHIPPED partitioned schema; %d physical relations measured", len(relations))
+	emit("")
+	emit("PER LOGICAL TABLE (parent + every leaf, counted once):")
 	for _, name := range names {
 		if logical[name] < 1<<20 {
 			continue
 		}
-		t.Logf("  %-32s %10.3f GiB", name, float64(logical[name])/float64(e1GiB))
+		emit("  %-32s %10.3f GiB", name, float64(logical[name])/float64(e1GiB))
 	}
-	t.Logf("")
-	t.Logf("PHYSICAL TOTALS:")
-	t.Logf("  heap            %10.3f GiB", float64(heap)/float64(e1GiB))
-	t.Logf("  TOAST           %10.3f GiB", float64(toast)/float64(e1GiB))
-	t.Logf("  indexes         %10.3f GiB", float64(indexes)/float64(e1GiB))
-	t.Logf("  all relations   %10.3f GiB", float64(total)/float64(e1GiB))
-	t.Logf("  pg_database_size%10.3f GiB (includes catalog + free space)", float64(dbSize)/float64(e1GiB))
-	t.Logf("  WAL             %10.3f GiB", float64(walBytes)/float64(e1GiB))
-	t.Logf("")
-	t.Logf("ROWS:")
+	emit("")
+	emit("PHYSICAL TOTALS:")
+	emit("  heap            %10.3f GiB", float64(heap)/float64(e1GiB))
+	emit("  TOAST           %10.3f GiB", float64(toast)/float64(e1GiB))
+	emit("  indexes         %10.3f GiB", float64(indexes)/float64(e1GiB))
+	emit("  all relations   %10.3f GiB", float64(total)/float64(e1GiB))
+	emit("  pg_database_size%10.3f GiB (includes catalog + free space)", float64(dbSize)/float64(e1GiB))
+	emit("  WAL             %10.3f GiB", float64(walBytes)/float64(e1GiB))
+	emit("")
+	emit("ROWS:")
 	for _, table := range []string{"snapshots", "report_metrics", "traffic_observation_buckets", "report_dedupe"} {
-		t.Logf("  %-32s %12d", table, counts[table])
+		emit("  %-32s %12d", table, counts[table])
 	}
 	if counts["snapshots"] > 0 {
-		t.Logf("  snapshots per row            %12.1f B",
+		emit("  snapshots per row            %12.1f B",
 			float64(logical["snapshots"])/float64(counts["snapshots"]))
 	}
-	t.Logf("")
-	t.Logf("MVCC / I-O:")
-	t.Logf("  live tuples %d, dead tuples %d", liveTotal, deadTotal)
-	t.Logf("  blks_read %d, blks_hit %d, temp_bytes %d, xact_commit %d",
+	emit("")
+	emit("MVCC / I-O:")
+	emit("  live tuples %d, dead tuples %d", liveTotal, deadTotal)
+	emit("  blks_read %d, blks_hit %d, temp_bytes %d, xact_commit %d",
 		blksRead, blksHit, tempBytes, xacts)
-	t.Logf("  seed duration %s", time.Since(started).Round(time.Second))
-	t.Logf("======================================================================")
+	emit("  seed duration %s", time.Since(started).Round(time.Second))
+	emit("======================================================================")
 
 	// ---- 7. verdict -----------------------------------------------------------
 	//
@@ -488,13 +501,31 @@ func TestE1PostPartitionCapacityAcceptance(t *testing.T) {
 	// is the worst case the multiplier permits.
 	projectedCombined := projectedActive * OverlapBudgetMultiplier
 
+	flush := func() {
+		path := strings.TrimSpace(os.Getenv("UM_E_E1_REPORT"))
+		if path == "" {
+			return
+		}
+		if dir := filepath.Dir(path); dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatalf("create report directory %q: %v", dir, err)
+			}
+		}
+		if err := os.WriteFile(path, []byte(report.String()), 0o600); err != nil {
+			t.Fatalf("write report %q: %v", path, err)
+		}
+		t.Logf("report written to %s", path)
+	}
 	verdict := func(label string, got, basis int64) {
 		t.Helper()
 		if got > basis {
+			emit("E1 VERDICT: %s = %.3f GiB EXCEEDS the amended basis of %.3f GiB",
+				label, float64(got)/float64(e1GiB), float64(basis)/float64(e1GiB))
+			flush()
 			t.Fatalf("E1 VERDICT: %s = %.3f GiB EXCEEDS the amended basis of %.3f GiB",
 				label, float64(got)/float64(e1GiB), float64(basis)/float64(e1GiB))
 		}
-		t.Logf("E1 VERDICT: %s = %.3f GiB <= %.3f GiB basis (%.1f%% of budget)",
+		emit("E1 VERDICT: %s = %.3f GiB <= %.3f GiB basis (%.1f%% of budget)",
 			label, float64(got)/float64(e1GiB), float64(basis)/float64(e1GiB),
 			100*float64(got)/float64(basis))
 	}
@@ -502,10 +533,11 @@ func TestE1PostPartitionCapacityAcceptance(t *testing.T) {
 	verdict("active+archive (2x, policy B)", projectedCombined, combinedBasis)
 
 	if projectedDays > 0 {
-		t.Logf("NOTE: %d of %d days were SEEDED and measured; the figure above is those bytes "+
+		emit("NOTE: %d of %d days were SEEDED and measured; the figure above is those bytes "+
 			"scaled by %d/%d. The per-row cost is measured, the row count is projected.",
 			seedDays, days, days, seedDays)
 	}
+	flush()
 }
 
 // e1Epoch produces a stable 32-hex-character epoch id, which the schema checks for length.

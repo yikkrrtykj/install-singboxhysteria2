@@ -88,11 +88,19 @@ func (e *PressureRefusedError) Error() string {
 	}
 	message := fmt.Sprintf("store: %s refused under disk pressure (%s): %s; nothing was written, "+
 		"and it remains the node's responsibility to retry", operation, e.Class, e.Reason)
+	// Report the spool outlook even when the duration cannot be projected: the free bytes on the
+	// binding volume ARE measured, and an operator who is told only "unknown" cannot size anything.
 	if e.Spool.Known {
 		message += fmt.Sprintf("; the node's durable spool covers about %d day(s) at the observed "+
-			"rate (%d bytes free)", e.Spool.DaysUntilExhaust, e.Spool.AvailableBytes)
-	} else if e.Spool.Reason != "" {
-		message += "; spool capacity is unknown: " + e.Spool.Reason
+			"rate (%d bytes free on the binding volume)",
+			e.Spool.DaysUntilExhaust, e.Spool.AvailableBytes)
+	} else {
+		if e.Spool.AvailableBytes > 0 {
+			message += fmt.Sprintf("; %d bytes remain on the binding volume", e.Spool.AvailableBytes)
+		}
+		if e.Spool.Reason != "" {
+			message += "; the spool duration is unknown: " + e.Spool.Reason
+		}
 	}
 	return message
 }
