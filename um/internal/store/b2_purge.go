@@ -261,6 +261,24 @@ func (s *Store) purgeEvent(ctx context.Context, eventID, actor string, confirm b
 					_ = tx.Rollback()
 					return err
 				}
+			} else {
+				// The legacy internal engine entry point (`PurgeEvent`, used by engine
+				// tests and by B1/B2 compatibility) has no management receipt to
+				// consume, but the database invariant is the same: `purge_ops` may only
+				// reach `finalizing` while a receipt consumed BY THIS OP exists. This
+				// path is itself the authorising caller, so it records the receipt it
+				// would have been handed at the management boundary — in the SAME
+				// transaction as the op, so the two cannot disagree.
+				//
+				// This does not weaken the guard: it keeps the invariant true for both
+				// entry points, so a `purge_ops` row that appears without either path
+				// still has no receipt and still cannot reach `finalizing`. See the
+				// module comment in `b2_purge.go` §E6.1 for what this does and does not
+				// prove.
+				if err := recordLegacyPurgeReceiptTx(ctx, tx, eventID, actor, op.OpID, now); err != nil {
+					_ = tx.Rollback()
+					return err
+				}
 			}
 			if _, err := tx.ExecContext(ctx,
 				`INSERT INTO purge_ops(op_id,event_id,actor,started_at,updated_at,state,phase,deleted_rows,error)

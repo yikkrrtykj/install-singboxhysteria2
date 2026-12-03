@@ -1176,6 +1176,11 @@ func (s *Store) ApplyIngest(
 	if _, err := numericToInt64("seq", a.Seq); err != nil {
 		return protocol.Result{}, "", err
 	}
+	// Disk pressure is judged BEFORE any transaction opens, so a refusal costs nothing and
+	// cannot leave a half-written attempt behind. See disk_pressure.go.
+	if err := s.admitIngest(); err != nil {
+		return protocol.Result{}, "", err
+	}
 	op := newTxOperation()
 	var (
 		outResult      protocol.Result

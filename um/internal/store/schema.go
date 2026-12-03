@@ -118,6 +118,9 @@ type Store struct {
 	// restore). nil means only the in-database mirror is written, which the Center
 	// runtime never allows for production.
 	ledgerAppender ledgerAppender
+	// ingestGate reports the current disk-pressure decision (see disk_pressure.go).
+	// nil means no gate: correct for tests and for the SQLite compatibility path.
+	ingestGate IngestGate
 	// overlapBudgetOverride is a test-only active-only planning basis override.
 	overlapBudgetOverride int64
 	// purgeMu guards purgeLocks; purgeLocks serializes PurgeEvent per event.

@@ -14,7 +14,7 @@ Every item below has a **passing, reproducible gate** recorded in
 | Area | Evidence |
 | --- | --- |
 | **E0 — PostgreSQL Center migration** | Full harness-ported suite green on PostgreSQL **and** on SQLite with the same code. Six PostgreSQL-only defects found by running and fixed. Durability asserted fail-closed at startup. DB-enforced identity uniqueness and append-only triggers. Offline v17 migration verified end to end (source SHA-256 unchanged, type-tagged digests, revoked node stays revoked, consumed recovery code stays consumed, sequences resynced, non-empty destination refused). |
-| **E2 — frozen constants pinned** | All eight retention constants (30 d active, 30 d archive tail, 24 h nonce, 8 d report dedupe, 30 d activity, 180 d audit, 180 d tombstone, 50 000 batch), the quota set and the 5 GiB / 2× planning basis are **pinned by test** so a refactor cannot silently drift from the frozen contract. The all-events node quota is asserted to be one of the contract's TIERS (250 on ≥60 GB or 150 on 40 GB — this build ships the conservative 150 tier, which is a contracted value, not a deviation). |
+| **E2 — frozen constants pinned** | All eight retention constants (30 d active, 30 d archive tail, 24 h nonce, 8 d report dedupe, 30 d activity, 180 d audit, 180 d tombstone, 50 000 batch), the quota set and the **amended 32 GiB / 64 GiB** planning basis are **pinned by test** so a refactor cannot silently drift from the frozen contract. The all-events node quota is asserted to be one of the contract's TIERS (250 on ≥60 GB or 150 on 40 GB — this build ships the conservative 150 tier, which is a contracted value, not a deviation). |
 | **E2 — policy-B archive window, pinned precisely** | The four separate rules in `05` §1 are now pinned by test, including the two that are easiest to get wrong: the deletion predicate is `< cutoff` (**boundary rows survive**), and **destroying a node never shortens retention** while its event is active (a negative requirement). Rows already expired at archive time are pruned immediately, so archiving does not resurrect or double history. |
 | **E2 — retention / maintenance** | Policy-B lifecycle proven (active 45 d deleted, 5 d kept, archived in-window kept, out-of-window pruned). Interruption → `degraded` → resume → complete. ANALYZE / VACUUM / dead-tuple reporting. Disk-pressure **measurement** and a computed **decision ladder** whose rungs match the frozen contract wording exactly (`05` L146-148): **70 % warn**, **80 % metric-granularity degradation**, **90 % stop client summaries**, **95 % emergency latest-only**. The ladder reports these as distinct flags rather than inventing an "ingest refused" behaviour the contract never states. |
 | **E3 — backup / restore / ledger / quarantine** | Backup with SHA-256 manifest, AES-256-GCM sealing, atomic O_EXCL publication, verified signed checkpoint inside the artifact and a manifest position **derived from that checkpoint**. Real `pg_dump → pg_restore` drill reproduces the data and **excludes session/CSRF state** (`sessions 1→0`). Independent ledger is genuinely produced (fsync **before** the DB commit; a ledger failure aborts the mutation); a signed checkpoint is published; the vocabulary covers **both** the store and the web layer (bidirectional test). Restore-quarantine refuses to serve a rewound database. |
@@ -33,7 +33,7 @@ Every item below has a **passing, reproducible gate** recorded in
 | --- | --- | --- |
 | **E1 capacity — rev-7 traffic** | **MEASURED (was NOT-RUN)**: 150 nodes x 2 inbounds x 96 buckets/day ⇒ **28,800 bucket rows/day** (150 nodes x 2 inbounds x 96 buckets), `traffic_observation_buckets` **657.4 B/row** ⇒ **0.53 GiB** over 30 days; the report/observation tables are **ring-bounded at 64/node** and do not grow. Traffic total **≈0.54 GiB** — ~15 % of the snapshot cost, so traffic is NOT the capacity risk. (An earlier revision of this figure, 0.19 GiB, was WRONG: its fixture wrote one report per four buckets and projected a ring table as growing.) |
 | **E1 — FULL 30-day window stored and measured** | The complete planning window was stored, not projected: **3,240,000 snapshots / 3.68 GiB `snapshots` / 3.76 GiB whole database at 120 s**, all rows present, ingest 36m22s. **120 s fits the 5 GiB basis by measurement.** The earlier 1-day projection (3.69 GiB) was accurate to ~0.3 %. |
-| **E1 capacity** | **Measured and FAILING**: 1,370.1 B/snapshot-row ⇒ `snapshots` alone projects to **8.27 GiB** at 150 nodes / 60 s / 30 d, against a **5 GiB** active basis. Storage optimisations were **measured and ruled out** (best layout 873.8 B/row ≈ 5.27 GiB; `fillfactor=90` is worse; TOAST tuning is a no-op; dropping the unique index saves little and costs correctness). | **Needs an Owner decision** — see below |
+| **E1 capacity** | **Measured at the OLD basis, and the basis has since been amended.** 1,370.1 B/snapshot-row ⇒ `snapshots` alone projects to **8.27 GiB** at 150 nodes / 60 s / 30 d, which **exceeded the then-frozen 5 GiB** active basis. Storage optimisations were **measured and ruled out** (best layout 873.8 B/row; `fillfactor=90` worse; TOAST tuning a no-op; dropping the unique index saves little and costs correctness). The Owner **re-based the budget to 32 GiB active / 64 GiB active+archive** rather than forcing 120 s, so the measured figure now **fits with large headroom** — but the budget is a **planning basis, not a capacity result**. | **RESOLVED AS BUDGET; E1 still `BASIS AMENDED / NOT MEASURED`** |
 | **E5 — real-protocol lab against a PostgreSQL Center (CI)** | **VERIFIED in CI.** A new job `real-protocol-traffic-lab-postgres` runs the real chain — sing-box Reality + Hysteria2 listeners, the Python monitor export, the real Go agent, and a real `um-center` — against a `postgres:17.8` service, with **no SQLite fallback**, and verifies the stored traffic rows through `psql`. It **passes**, and because the lab stops at the first failed stage, a green run means **all 15 stages** passed against PostgreSQL: `default-disabled`, `agent-version-gate`, `main-path`, `center-query`, `monitor-restart`, `singbox-reset`, `export-tamper`, `replay-duplicate`, `agent-center-spool`, `config-source`, `allowlist-change`, `connection-shapes`, `concurrent-protocols`, `monitor-after-traffic`, `final-verification`. This closed the actual E5 blocker: the pre-existing "real-protocol" job had been passing `-db <path>` with `UM_CENTER_ALLOW_SQLITE_RUNTIME=1`, i.e. it was exercising the **retired SQLite runtime** the whole time. |
 | **E5 — Windows local probe (recorded, not a gate)** | On Windows, real `sing-box 1.14.5` runs, generates a Reality key pair, validates a Hysteria2 config and **actually starts the inbound** (`udp server started at 127.0.0.1:18443`). This proves the path is tractable locally but does NOT satisfy the gate — see below. (Portable detail: Hysteria2 is UDP, so a TCP port probe reports closed while it runs.) |
 | **E5 real Windows GUI client (Clash Verge Rev / Mihomo)** | No real client/GUI available in this environment. The Windows *service* contract (SCM/DPAPI/R1) is covered by `windows-service-r1-lab`; the GUI client is not. | **Environment** |
@@ -118,27 +118,57 @@ What remains open:
   60 s default) but **no run exists at the amended shape on the partitioned schema**.
   Until §6 of `15-postgresql-capacity-amendment.md` is executed, E1 is
   `BASIS AMENDED / NOT MEASURED`.
-- **E2.6 — production transaction retry: NOT MET.** `WithTx` has a bounded
-  40001/40P01 loop, but it is **not** wired into `ApplyIngest` / `ApplyTransport`,
-  and there is no stable operation identity, no ambiguous-commit resolution and no
-  fault injection on the real path. This is unchanged by this round.
-- **E5.7 — security-ledger replay: NOT MET.** Quarantine still refuses an unsafe
-  restore, but there is still no callable, executable, verifiable fact replay with a
-  versioned fact schema. Unchanged by this round.
-- **E2 — disk-pressure enforcement: PARTIAL.** Measurement, alarms and the computed
-  decision ladder exist; the **actual controlled degradation** the ladder implies is
-  not implemented. Unchanged by this round.
-- **E6.1 — role/forensic integrity: PARTIAL.** The forensic guards and the role
-  matrix are implemented and CI-gated, but the specific adversarial re-verification
-  the Owner asked for (a real `umc_runtime` session trying to set the retention
-  cutoff itself, forge the purge-finalizing state, and delete unexpired audit rows)
-  has **not** been run as a dedicated gate. Unchanged by this round.
+- **E2.6 — production transaction retry: NOW MET (this round).** The bounded
+  40001/40P01 loop is now wired into the **production** entry points (`ApplyIngest`,
+  `ApplyTransport`) through `runBoundedWrite`, with a **stable operation identity**
+  (`txOperation{ID,At}`), `AppendFactOnce` ledger dedupe that survives a moved head,
+  and ambiguous-commit resolution against the authoritative high-water rather than a
+  blind retry. Failure injection runs through the real public entry points with real
+  triggers, so no test-only helper can make it pass. This row previously said NOT MET
+  and was correct at that time.
+- **E5.7 — security-ledger replay: NOW MET, precisely scoped.** A callable replay
+  exists and is wired into the quarantine `assess → replay → RE-ASSESS` flow, with a
+  **versioned, precise fact target** (`v2|key=<id>|node=<id>`, `v2|event=<id>|token=<hash>`),
+  a durable high-water (`security_replay_state`, migration 3) and stable operation
+  identity. **v1 facts that cannot name their target are REFUSED**, not replayed
+  imprecisely, so the earlier objection — a replay would have revoked every key of a
+  node or every token of an event — no longer applies. Proven by a real
+  `pg_dump` → mutations → `pg_restore` → quarantine → replay drill in which revoked
+  credentials stay revoked and **sibling keys/tokens are not touched**.
+- **E2 — disk-pressure enforcement: PARTIAL (changed this round).** The **emergency
+  rung is now enforced**: both ingest paths refuse (retryable, no false ACK, nothing
+  written, nothing appended to the ledger) when the volume hits the emergency
+  threshold, and the Center arms the gate from its own measurement at startup. The
+  **80 % and 90 % rungs remain an open deviation** — both are lossy transformations of
+  already-stored data that this round was not authorised to make, so they are reported
+  as unimplemented rather than approximated. See `docs/um-e/disk-pressure.md`.
+- **E6.1 — role/forensic integrity: PARTIAL, with one OPEN exposure.** The
+  adversarial re-verification the Owner asked for **has now been run** against a real
+  `umc_runtime` session: a caller-declared retention cutoff (a plain custom GUC) is
+  **clamped server-side** so it can only narrow the window, and a forged `purge_ops`
+  walk — including the legal `purging→mapping→finalizing` path — is **refused** because
+  authorisation is now anchored to a consumed `purge_confirmations` receipt naming that
+  op. **However**, `purge_confirmations` is itself writable by the serving role, so a
+  forged **receipt** still unlocks deletion; that path was reproduced, is pinned by a
+  test that fails if the guard is strengthened, and needs an Owner decision on an
+  authorisation credential held outside the database
+  (`docs/um-e/forensic-authorisation.md`). It is **not** an external-environment item.
 - **real Windows GUI client** — not available in this environment.
-- **24 h soak** — only 1 h ×2 pass; the 24 h run has not been completed.
+- **24 h soak** — the 24 h run was attempted and **interrupted by the host after ~19 h**
+  (≈14 GB / ≈28.53 M rows, crash recovery succeeded). Recorded honestly as
+  **SOAK INTERRUPTED / CRASH RECOVERY PASS / 24H SOAK NOT PASS**; no cause is attributed
+  to PostgreSQL. Two 1 h runs pass. The completion belongs to final release acceptance.
 - **off-host backup custody, host deployment drill, full privacy audit** — need
   authorised resources.
 
-The work therefore stops at **`UM-E MERGE BLOCKED / REMAINING TECHNICAL GATES
-DOCUMENTED`**: capacity and partitioning are closed, and four named technical gates
-(E2.6, E5.7, E2-disk, E6.1) remain open. They are listed here rather than absorbed
-into an "external environment" excuse, because they are internal engineering work.
+The work therefore stops at:
+
+**`UM-E MERGE BLOCKED / REMAINING TECHNICAL GATES DOCUMENTED`**
+
+Capacity and partitioning are **closed as engineering** (E1 remains a budget, not a
+measurement), E2.6 and E5.7 are **now met**, and the remaining items are: E2 disk
+(enforced at the emergency rung, 80 %/90 % open), E6.1 (forged-receipt path open,
+awaiting an Owner decision), E1 measurement at the amended shape, the completed 24 h
+soak, and the genuine external-environment items. They are listed here rather than
+absorbed into an "external environment" excuse, because the first three are internal
+engineering work.

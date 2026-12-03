@@ -721,6 +721,9 @@ func (s *Store) ApplyTransport(ctx context.Context, nodeID string, attempt proto
 		return protocol.Result{}, err
 	}
 
+	if err := s.admitIngest(); err != nil {
+		return protocol.Result{}, err
+	}
 	op := newTxOperation()
 	var out protocol.Result
 	err = s.runBoundedWrite(ctx, op, func(ctx context.Context, op txOperation) error {

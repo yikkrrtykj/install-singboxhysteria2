@@ -173,6 +173,39 @@ func run() error {
 	if *ingestAddr == "" || *adminAddr == "" {
 		return errors.New("-ingest and -admin are required (or UM_CENTER_INGEST_ADDR / UM_CENTER_ADMIN_ADDR)")
 	}
+	// DISK PRESSURE ENFORCEMENT (contract 05, ladder 70/80/90/95 %).
+	//
+	// The ladder is only an enforcement if the serving path consults it, so the Center installs
+	// the gate here, wired to the SAME numerator and denominator the System page reports. Two
+	// independent computations would let the dashboard say "emergency" while ingest kept
+	// accepting data.
+	//
+	// The gate is re-evaluated per write, not once at startup: pressure is a property of the
+	// volume NOW, and a Center that cached a healthy reading at boot would keep writing into a
+	// full disk for as long as it ran.
+	//
+	// With no configured volume (`UM_CENTER_VOLUME_TOTAL_BYTES`) the class is `unknown`, which
+	// admits writes and is visibly NOT an all-clear. Guessing a denominator is not acceptable:
+	// too small and the Center refuses traffic it could serve, too large and it never refuses.
+	if management.VolumeTotalBytes() > 0 {
+		st.SetIngestGate(func() store.PressureClass {
+			health, herr := st.PGHealth(context.Background())
+			if herr != nil || health.DatabaseSize <= 0 {
+				// The used side cannot be measured, so the ladder cannot be evaluated. This is
+				// NOT `normal`: admit the write, but never claim an all-clear.
+				return store.PressureUnknown
+			}
+			decision := management.EvaluateDiskPressure(
+				health.DatabaseSize, management.VolumeTotalBytes(), management.SystemThresholds)
+			return store.PressureClass(decision.Class)
+		})
+		log.Printf("um-center: disk pressure gate armed (volume=%d bytes)",
+			management.VolumeTotalBytes())
+	} else {
+		log.Printf("um-center: disk pressure gate NOT armed: no UM_CENTER_VOLUME_TOTAL_BYTES, " +
+			"so the 95%% emergency rung cannot be evaluated (this is NOT a healthy reading)")
+	}
+
 	var mgmtSvc *management.Service
 	if *adminAuthFile != "" || *webAddr != "" {
 		mgmtSvc, err = management.NewService(st)

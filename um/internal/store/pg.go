@@ -60,7 +60,7 @@ import (
 // fact replay (contract gate E5.7). It is PostgreSQL-only on purpose: replay exists to
 // reconcile a RESTORED PRODUCTION database against the independent ledger, and the
 // SQLite schema stays frozen at v17 as the offline migration source.
-const PostgresSchemaVersion = 3
+const PostgresSchemaVersion = 4
 
 // expectedCenterTableCount is the number of non-partition base tables the shipped
 // PostgreSQL schema creates. It is asserted by the migration tests; naming it here
@@ -78,6 +78,14 @@ const expectedCenterTableCount = 42
 
 //go:embed schema_postgres.sql
 var postgresSchemaFS embed.FS
+
+// schema_postgres_m4.sql holds only the guard redefinitions for migration 4. It is a separate
+// file so the upgrade of an ALREADY deployed database is reviewable as its own diff, and so it
+// cannot drift from the v1 schema by accident: the two are asserted to define the same guard
+// bodies by TestMigrationFourMatchesTheV1Guards.
+//
+//go:embed schema_postgres_m4.sql
+var postgresSchemaM4FS embed.FS
 
 // PGConfig bounds one Center database pool.
 type PGConfig struct {
@@ -446,6 +454,9 @@ func postgresMigrationDescription(version int) string {
 	if version == 3 {
 		return "security_replay_state for restore-time security fact replay (E5.7)"
 	}
+	if version == 4 {
+		return "purge guards require a consumed confirmation receipt, not a forgeable purge state (E6.1)"
+	}
 	return fmt.Sprintf("postgres migration %d", version)
 }
 
@@ -481,6 +492,20 @@ func postgresMigrationStatements(version int) ([]string, error) {
 			`INSERT INTO security_replay_state(id, last_seq, updated_at)
 			 VALUES (1, 0, 0) ON CONFLICT (id) DO NOTHING`,
 		}, nil
+	}
+	if version == 4 {
+		// Re-define the three purge guards so their authorisation comes from the CONSUMED
+		// confirmation receipt instead of the (serving-role-writable) purge state row. See the
+		// header of schema_postgres_m4.sql for the reproduced bypass.
+		raw, err := postgresSchemaM4FS.ReadFile("schema_postgres_m4.sql")
+		if err != nil {
+			return nil, fmt.Errorf("store: read embedded postgres migration 4: %w", err)
+		}
+		statements := splitSQLStatements(string(raw))
+		if len(statements) == 0 {
+			return nil, errors.New("store: postgres migration 4 is empty")
+		}
+		return statements, nil
 	}
 	if version != 1 {
 		return nil, fmt.Errorf("store: unknown postgres migration version %d", version)

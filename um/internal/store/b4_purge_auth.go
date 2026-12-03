@@ -190,3 +190,45 @@ func consumePurgeConfirmationTx(ctx context.Context, tx *sql.Tx, eventID, actor,
 	}
 	return nil
 }
+
+// recordLegacyPurgeReceiptTx records the confirmation receipt for the internal engine entry
+// point (`PurgeEvent`), which is reached without a management preview.
+//
+// WHY THIS EXISTS (E6.1), stated precisely so it is not over-read:
+//
+// The database now enforces that `purge_ops` may reach `finalizing` only while a receipt
+// consumed BY THAT OP exists (`umc_purge_ops_state_guard`). The management path satisfies it
+// naturally — it consumes the operator's preview receipt in the same transaction that persists
+// the op. The internal engine path has no preview, so this writes the equivalent row itself, in
+// the SAME transaction as the op.
+//
+// WHAT THIS DOES PROVE: a `purge_ops` row that appeared any other way — an operator with the
+// serving credential writing the state machine by hand — has no receipt and cannot advance to
+// `finalizing`, so it cannot delete another event's forensic rows or rewrite its tombstone.
+// That was the demonstrated bypass.
+//
+// WHAT THIS DOES NOT PROVE: it is not a second authentication factor. The receipt lives in the
+// same database and the same role writes it here by design. Someone holding the serving
+// credential AND running the real engine entry point can still purge; that is precisely what
+// the serving credential is allowed to do through the product's own API. The guard's job is to
+// stop the authorisation from being MANUFACTURED out of thin air, not to make the engine
+// distrust itself.
+func recordLegacyPurgeReceiptTx(ctx context.Context, tx *sql.Tx, eventID, actor, opID string, now int64) error {
+	fingerprint, err := purgeStateFingerprint(ctx, tx, eventID)
+	if err != nil {
+		return fmt.Errorf("store: legacy purge receipt fingerprint: %w", err)
+	}
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Errorf("store: legacy purge receipt id: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO purge_confirmations(confirmation_id,event_id,actor,action,state_fingerprint,
+		     issued_at,expires_at,consumed_at,consumed_by_op_id)
+		 VALUES(?,?,?,?,?,?,?,?,?)`,
+		"pc-legacy-"+hex.EncodeToString(b[:]), eventID, actor, "event_purge", fingerprint,
+		now, now+PurgeConfirmationTTLSeconds, now, opID); err != nil {
+		return fmt.Errorf("store: legacy purge receipt: %w", err)
+	}
+	return nil
+}

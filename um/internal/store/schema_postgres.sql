@@ -833,8 +833,16 @@ CREATE TRIGGER admin_audit_no_update
 CREATE OR REPLACE FUNCTION umc_purge_tombstone_update_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+    -- Same reasoning as the config-history DELETE guard above: a `finalizing` op is necessary
+    -- but not sufficient, because the op row is writable by the serving role. The receipt
+    -- consumed BY that op is the part a forged op cannot manufacture.
     IF NOT EXISTS (
         SELECT 1 FROM purge_ops p
+        JOIN purge_confirmations c
+          ON c.consumed_by_op_id = p.op_id
+         AND c.event_id = p.event_id
+         AND c.action = 'event_purge'
+         AND c.consumed_at IS NOT NULL
         WHERE p.event_id = OLD.event_id AND p.state = 'finalizing'
     ) THEN
         RAISE EXCEPTION 'purge_tombstones rows are immutable outside a completing purge'
@@ -867,6 +875,27 @@ CREATE TRIGGER purge_tombstones_no_update
 -- Only the entry into `finalizing` is constrained. `purging -> mapping` and the terminal
 -- `completed` transition are left alone because the shipped resume path rewrites them from a
 -- persisted op, and constraining them would turn a crash-resume into a permanent failure.
+--
+-- AND A FORWARD-ONLY WALK IS STILL A FORGERY. The guard above refuses an INSERT in
+-- `finalizing` and refuses a direct jump from `purging`, but it does not ask WHO authorised
+-- the purge. A stolen serving credential could therefore write
+--     INSERT INTO purge_ops(... state='purging' ...);
+--     UPDATE purge_ops SET state='mapping';
+--     UPDATE purge_ops SET state='finalizing';
+-- and then delete another event's `node_config_history` and rewrite its tombstone — the same
+-- forgery, reached by three legal statements instead of one. Verified against the real
+-- `umc_runtime` role before this guard existed.
+--
+-- The authorising fact is the CONSUMED PURGE RECEIPT, not the op row: `purge_confirmations`
+-- is single-use (`consumed_at IS NULL` enforced by the atomic UPDATE in
+-- `consumePurgeConfirmationTx`), bound to one event, one actor and one state fingerprint, and
+-- it is written by `IssuePurgeConfirmation` before the purge starts. Requiring the receipt to
+-- be consumed BY THIS OP means reaching `finalizing` requires a real preview→confirm
+-- handshake, which a forged `purge_ops` row cannot manufacture without also forging the
+-- receipt the operator UI issued.
+--
+-- A resume of a crash-interrupted purge is unaffected: the receipt was consumed by that same
+-- `op_id` when the operation was first persisted, so the check still holds on every replay.
 CREATE OR REPLACE FUNCTION umc_purge_ops_state_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -879,6 +908,20 @@ BEGIN
     END IF;
     IF OLD.state NOT IN ('mapping', 'finalizing') THEN
         RAISE EXCEPTION 'purge_ops may enter finalizing only from mapping (was %)', OLD.state
+            USING ERRCODE = 'restrict_violation';
+    END IF;
+    -- The op must be the one that consumed a real receipt for THIS event.
+    IF NOT EXISTS (
+        SELECT 1 FROM purge_confirmations c
+        WHERE c.consumed_by_op_id = NEW.op_id
+          AND c.event_id = NEW.event_id
+          AND c.action = 'event_purge'
+          AND c.consumed_at IS NOT NULL
+    ) THEN
+        -- RAISE takes a format string plus arguments, not a SQL concatenation: `||` here
+        -- is a syntax error inside plpgsql's RAISE, not a string join.
+        RAISE EXCEPTION 'purge % for event % has no consumed confirmation receipt; a purge may only reach finalizing if an operator confirmed a preview for it',
+            NEW.op_id, NEW.event_id
             USING ERRCODE = 'restrict_violation';
     END IF;
     RETURN NEW;
@@ -897,8 +940,22 @@ CREATE TRIGGER purge_ops_state_forward_only
 CREATE OR REPLACE FUNCTION umc_node_config_history_delete_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+    -- A purge op in `mapping`/`finalizing` is necessary but NOT sufficient: the op row is
+    -- writable by the serving role, so an operator holding that credential can insert one in
+    -- `purging` and walk it to `mapping` with two legal statements. Verified against the real
+    -- `umc_runtime` role: that alone still deleted another event's config history.
+    --
+    -- The authorising fact is the CONSUMED PURGE RECEIPT (`purge_confirmations`), which is
+    -- single-use, bound to one event/actor/fingerprint, and written by the preview handshake
+    -- before a purge may start. Requiring `consumed_by_op_id` to name THIS op means the row
+    -- that unlocks the delete had to come from a real preview→confirm, not from a forged op.
     IF NOT EXISTS (
         SELECT 1 FROM purge_ops p
+        JOIN purge_confirmations c
+          ON c.consumed_by_op_id = p.op_id
+         AND c.event_id = p.event_id
+         AND c.action = 'event_purge'
+         AND c.consumed_at IS NOT NULL
         WHERE p.event_id = OLD.event_id AND p.state IN ('mapping', 'finalizing')
     ) THEN
         RAISE EXCEPTION 'node_config_history is append-only outside an authorized purge'

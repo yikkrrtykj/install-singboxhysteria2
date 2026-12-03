@@ -129,6 +129,11 @@ func EvaluateDiskPressure(usedBytes, totalBytes int64, thresholds map[string]int
 	return pressure
 }
 
+// VolumeTotalBytes exposes the configured volume size so the Center can build its ingest gate
+// from the same denominator the System page uses. Two different denominators would let the
+// dashboard and the enforcement disagree about whether the volume is at the emergency rung.
+func VolumeTotalBytes() int64 { return volumeTotalFromEnv() }
+
 func threshold(thresholds map[string]int, key string, fallback int) int {
 	if thresholds != nil {
 		if value, ok := thresholds[key]; ok && value > 0 {

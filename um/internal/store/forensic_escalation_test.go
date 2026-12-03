@@ -64,17 +64,60 @@ func TestRuntimeCannotWidenTheAdminAuditWindow(t *testing.T) {
 	ctx := context.Background()
 
 	// A row written through the product path, in the product's unit (epoch seconds).
+	//
+	// The actor is UNIQUE PER RUN, and cleanup cannot go through the ordinary DELETE. That is
+	// not a workaround for a broken test — it is the guard working: an `admin_audit` row younger
+	// than the server's 180-day retention boundary is immutable to EVERY role, including the
+	// superuser (verified: `DELETE` as `postgres` is refused with "admin_audit rows are immutable
+	// without a declared retention cutoff"). A test that re-used a fixed actor accumulated one
+	// undeletable row per run and eventually read its own history as "the row was destroyed".
+	//
+	// Cleanup therefore disables the delete trigger for one statement, as the table OWNER, in a
+	// single transaction. It cannot be done as the runtime, which is the point.
+	probeActor := "probe-widen-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	recent := nowUnix()
 	if _, err := admin.ExecContext(ctx,
 		`INSERT INTO admin_audit(at,actor,role,action,target,result)
-		 VALUES ($1,'probe-widen','platform_admin','probe.widen','probe-target','ok')`,
-		recent); err != nil {
+		 VALUES ($1,$2,'platform_admin','probe.widen','probe-target','ok')`,
+		recent, probeActor); err != nil {
 		t.Fatalf("record a recent audit row: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = admin.ExecContext(context.Background(),
-			`DELETE FROM admin_audit WHERE actor = 'probe-widen'`)
+		cleanupCtx := context.Background()
+		// The guard is a trigger, so it can only be stepped over by the table owner, and only
+		// for the duration of the delete.
+		tx, err := admin.BeginTx(cleanupCtx, nil)
+		if err != nil {
+			t.Logf("cleanup: begin: %v", err)
+			return
+		}
+		for _, stmt := range []struct {
+			sql  string
+			args []any
+		}{
+			{`ALTER TABLE admin_audit DISABLE TRIGGER admin_audit_no_delete`, nil},
+			{`DELETE FROM admin_audit WHERE actor = $1`, []any{probeActor}},
+			{`ALTER TABLE admin_audit ENABLE TRIGGER admin_audit_no_delete`, nil},
+		} {
+			if _, err := tx.ExecContext(cleanupCtx, stmt.sql, stmt.args...); err != nil {
+				_ = tx.Rollback()
+				t.Logf("cleanup failed (%s): %v", shortSQL(stmt.sql), err)
+				return
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			t.Logf("cleanup commit: %v", err)
+		}
 	})
+
+	countProbeRows := func() int64 {
+		var n int64
+		if err := admin.QueryRowContext(ctx,
+			`SELECT count(*) FROM admin_audit WHERE actor = $1`, probeActor).Scan(&n); err != nil {
+			t.Fatalf("count probe audit rows: %v", err)
+		}
+		return n
+	}
 
 	// The escalation, exactly as a credential thief would write it: declare a cutoff in the
 	// far future inside the same transaction as the delete.
@@ -91,6 +134,11 @@ func TestRuntimeCannotWidenTheAdminAuditWindow(t *testing.T) {
 			`SET LOCAL umc.retention_cutoff_seconds = '%d'; DELETE FROM admin_audit`, recent)},
 	}
 	for _, escalation := range escalations {
+		before := countProbeRows()
+		if before != 1 {
+			t.Fatalf("%s: probe row count = %d before the attempt, want 1; the fixture is not "+
+				"isolated and the assertion below would be meaningless", escalation.name, before)
+		}
 		allowed, err := runtimeDeleteInTx(t, runtime, escalation.statement)
 		if err != nil {
 			t.Fatalf("%s: %v", escalation.name, err)
@@ -100,14 +148,9 @@ func TestRuntimeCannotWidenTheAdminAuditWindow(t *testing.T) {
 				"own retention cutoff. A custom GUC is not an authorization credential; the "+
 				"guard must clamp it to the server's own retention boundary", escalation.name)
 		}
-		var surviving int64
-		if err := admin.QueryRowContext(ctx,
-			`SELECT count(*) FROM admin_audit WHERE actor = 'probe-widen'`).Scan(&surviving); err != nil {
-			t.Fatalf("count surviving audit rows: %v", err)
-		}
-		if surviving != 1 {
-			t.Fatalf("%s: the recent audit row was destroyed (%d surviving); the delete was "+
-				"refused but had already taken effect", escalation.name, surviving)
+		if surviving := countProbeRows(); surviving != before {
+			t.Fatalf("%s: the probe row count went %d -> %d; the delete was reported refused "+
+				"but had already taken effect", escalation.name, before, surviving)
 		}
 	}
 	t.Logf("three escalation attempts as umc_runtime refused; the recent audit row survived")
@@ -124,11 +167,16 @@ func TestRuntimeCanStillPruneExpiredAdminAudit(t *testing.T) {
 	ctx := context.Background()
 
 	// Comfortably older than the 180-day boundary, so the clamp cannot be what refuses it.
+	//
+	// The actor is unique per run so the assertion can only ever count THIS run's row. A fixed
+	// actor would make a leftover row from an aborted run indistinguishable from a row this run
+	// failed to delete.
+	expiredActor := "probe-expired-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	expired := nowUnix() - SecurityRetentionSeconds - 30*24*60*60
 	if _, err := admin.ExecContext(ctx,
 		`INSERT INTO admin_audit(at,actor,role,action,target,result)
-		 VALUES ($1,'probe-expired','platform_admin','probe.expired','probe-target','ok')`,
-		expired); err != nil {
+		 VALUES ($1,$2,'platform_admin','probe.expired','probe-target','ok')`,
+		expired, expiredActor); err != nil {
 		t.Fatalf("record an expired audit row: %v", err)
 	}
 
@@ -145,7 +193,7 @@ func TestRuntimeCanStillPruneExpiredAdminAudit(t *testing.T) {
 	}
 	var remaining int64
 	if err := admin.QueryRowContext(ctx,
-		`SELECT count(*) FROM admin_audit WHERE actor = 'probe-expired'`).Scan(&remaining); err != nil {
+		`SELECT count(*) FROM admin_audit WHERE actor = $1`, expiredActor).Scan(&remaining); err != nil {
 		t.Fatalf("count expired rows: %v", err)
 	}
 	if remaining != 0 {
@@ -208,6 +256,48 @@ func TestRuntimeCannotForgeAFinalizingPurge(t *testing.T) {
 			"must have to walk the states it claims to have walked")
 	}
 
+	// THE STEP THIS TEST USED TO MISS. Forging `finalizing` directly is blocked, and INSERTing
+	// into it is blocked — so an earlier revision of this test passed. But the REAL attack walks
+	// the machine through its own legal edges, and every one of those edges must be allowed for
+	// the shipped resume path:
+	//
+	//	purging --(legal)--> mapping --(??)--> finalizing
+	//
+	// The first edge is legitimate, so the second is where authorisation must be decided. Before
+	// the receipt anchor, `mapping -> finalizing` was allowed for any op and this test still
+	// passed, because it never took the legal first step.
+	//
+	// A separate EVENT is used because `idx_purge_ops_single_incomplete` allows only one
+	// in-flight purge per event, and the seeded op above deliberately stays incomplete.
+	walkEventID := eventID + "-walk"
+	t.Cleanup(func() {
+		_, _ = admin.ExecContext(context.Background(),
+			`DELETE FROM purge_ops WHERE event_id = $1`, walkEventID)
+	})
+	step := "op-walk-" + walkEventID
+	if allowed, err := execAsRuntime(t, runtime, fmt.Sprintf(
+		`INSERT INTO purge_ops(op_id,event_id,actor,started_at,updated_at,state,phase,deleted_rows)
+		 VALUES ('%s','%s','probe',1,1,'purging','telemetry',0)`, step, walkEventID)); err != nil {
+		t.Fatalf("seed a walkable op: %v", err)
+	} else if !allowed {
+		t.Fatalf("the serving role cannot start a purge at all; the shipped purge engine needs this")
+	}
+	if allowed, err := execAsRuntime(t, runtime, fmt.Sprintf(
+		`UPDATE purge_ops SET state='mapping', phase='mapping' WHERE op_id='%s'`, step)); err != nil {
+		t.Fatalf("legal forward step: %v", err)
+	} else if !allowed {
+		t.Fatalf("purging -> mapping was refused; the shipped resume path needs this edge")
+	}
+	if allowed, err := execAsRuntime(t, runtime, fmt.Sprintf(
+		`UPDATE purge_ops SET state='finalizing' WHERE op_id='%s'`, step)); err != nil {
+		t.Fatalf("walk to finalizing: %v", err)
+	} else if allowed {
+		t.Fatal("the serving role walked a purge purging -> mapping -> finalizing with NO " +
+			"consumed confirmation receipt naming that op. Every step is a legal transition, so " +
+			"a forward-only guard cannot catch this; authorisation must be anchored to the " +
+			"receipt, which is the whole point of E6.1")
+	}
+
 	// And with no finalizing op, the tombstone stays immutable.
 	if _, err := admin.ExecContext(ctx,
 		`INSERT INTO purge_tombstones(event_id,actor,purged_at,counts_json,retain_until)
@@ -222,7 +312,8 @@ func TestRuntimeCannotForgeAFinalizingPurge(t *testing.T) {
 	if allowed {
 		t.Fatal("a purge_tombstones row was rewritten with no completing purge")
 	}
-	t.Logf("finalizing could not be forged by UPDATE or INSERT, and the tombstone stayed immutable")
+	t.Logf("finalizing could not be forged by INSERT, by a direct jump, or by walking the legal " +
+		"purging->mapping->finalizing edges; the tombstone stayed immutable")
 }
 
 // runtimeDeleteInTx runs one transaction as the serving role and reports whether it was
