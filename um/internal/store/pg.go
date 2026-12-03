@@ -1003,8 +1003,25 @@ func (s *Store) PGHealth(ctx context.Context) (PGHealthSnapshot, error) {
 	return h, nil
 }
 
-// TableSizes returns the physical heap+index size per Center table for capacity
-// evidence. It is a catalog read, not a data scan.
+// TableSizes returns the physical heap+index size per Center LOGICAL table for
+// capacity evidence. It is a catalog read, not a data scan.
+//
+// "Logical table" matters since migration 2: six telemetry tables are partitioned
+// PARENTS, and a parent owns no storage — `pg_total_relation_size(parent)` is 0, and
+// every byte lives in a leaf partition. Reporting only relkind 'r' therefore dropped
+// those six tables from the result entirely and reported `snapshots = 0 bytes`, which
+// is how the E1 capacity measurement came to print a 0.00 GiB projection for the one
+// table it exists to measure. A capacity number that silently reads zero is worse
+// than an error: zero looks like "storage is free".
+//
+// So each row reports the LOGICAL table's total: the relation's own storage plus every
+// leaf partition beneath it. `pg_partition_tree` is used rather than one level of
+// `pg_inherits` so that a future multi-level partitioning would still sum correctly,
+// and leaf names are folded back into their parent so the map keeps one entry per
+// logical table instead of exploding into one entry per month.
+//
+// The sum deliberately matches `pg_database_size` in aggregate: leaves are counted
+// once (via the parent) and leaf indexes are not listed separately.
 func (s *Store) TableSizes(ctx context.Context) (map[string]int64, error) {
 	if s.dialect != dialectPostgres {
 		return nil, errors.New("store: TableSizes requires the postgres runtime")
@@ -1012,12 +1029,30 @@ func (s *Store) TableSizes(ctx context.Context) (map[string]int64, error) {
 	// Scoped to the CURRENT schema: pg_statio_user_tables covers every user
 	// schema in the database, so an unscoped read would report other tenants' (or
 	// stale test schemas') relations as if they belonged to this Center.
+	//
+	// Every top-level relation in the schema (a partition leaf excluded — it is
+	// counted through its parent, and listing it separately would double count) with
+	// its own bytes plus, where it is a parent, the bytes of all of its leaves.
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT c.relname, pg_total_relation_size(c.oid)
-		FROM pg_catalog.pg_class c
-		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = current_schema() AND c.relkind = 'r'
-		ORDER BY c.relname`)
+		WITH top AS (
+			SELECT c.oid, c.relname
+			FROM pg_catalog.pg_class c
+			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = current_schema()
+			  AND c.relkind IN ('r', 'p')
+			  AND NOT EXISTS (
+			      SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid = c.oid
+			  )
+		)
+		SELECT t.relname,
+		       pg_total_relation_size(t.oid)
+		     + COALESCE((
+		         SELECT SUM(pg_total_relation_size(pt.relid))
+		         FROM pg_partition_tree(t.oid) pt
+		         WHERE pt.isleaf AND pt.relid <> t.oid
+		       ), 0)
+		FROM top t
+		ORDER BY t.relname`)
 	if err != nil {
 		return nil, fmt.Errorf("store: pg table sizes: %w", err)
 	}

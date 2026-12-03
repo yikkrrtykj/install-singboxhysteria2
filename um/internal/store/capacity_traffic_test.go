@@ -124,14 +124,10 @@ func TestPostgresTrafficCapacityMeasurement(t *testing.T) {
 	}
 	size := func(relation string) int64 {
 		t.Helper()
-		var bytes int64
-		if err := st.DBForTest().QueryRowContext(ctx, `
-			SELECT pg_total_relation_size(c.oid)
-			FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-			WHERE c.relname = $1 AND n.nspname = current_schema()`, relation).Scan(&bytes); err != nil {
-			t.Fatalf("size %s: %v", relation, err)
-		}
-		return bytes
+		// Logical table size, not the parent's: two of the tables measured here are
+		// partitioned parents that own no storage, and measuring those alone printed
+		// "traffic_observation_reports: rows=9600 bytes=0 per_row=0.0 B" in CI.
+		return LogicalTableSize(t, st, relation)
 	}
 
 	reports := count("traffic_observation_reports")

@@ -252,6 +252,42 @@ func materializeTestPartitions(tb testing.TB, st *Store) {
 	}
 }
 
+// LogicalTableSize reports the physical bytes of one LOGICAL table in the schema under
+// test: the relation's own heap+indexes+TOAST plus every leaf partition beneath it.
+//
+// This exists because partitioning changed what "a table" means to the catalog and every
+// capacity measurement written before it still asks `pg_total_relation_size(relation)`.
+// Since migration 2 the six telemetry tables are partitioned PARENTS: relkind 'p', owning
+// no storage, with every byte in a leaf. Measuring the parent alone therefore yields 0 —
+// and a capacity report that prints "snapshots … bytes=0 … ≈ 0.00 GiB" is not a missing
+// number, it is a wrong one that reads as good news. That is exactly the "show
+// unavailable as 0" failure the E2/E1 work was told to avoid, and it was observed in CI
+// on both `snapshots` and `traffic_observation_reports` before this helper existed.
+//
+// `pg_partition_tree` is used rather than a single level of `pg_inherits` so nested
+// partitioning would still sum correctly.
+func LogicalTableSize(tb testing.TB, st *Store, relation string) int64 {
+	tb.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var bytes int64
+	err := st.DBForTest().QueryRowContext(ctx, `
+		SELECT pg_total_relation_size(c.oid)
+		     + COALESCE((
+		         SELECT SUM(pg_total_relation_size(pt.relid))
+		         FROM pg_partition_tree(c.oid) pt
+		         WHERE pt.isleaf AND pt.relid <> c.oid
+		       ), 0)
+		FROM pg_class c
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.relname = $1 AND n.nspname = current_schema()
+		  AND c.relkind IN ('r', 'p')`, relation).Scan(&bytes)
+	if err != nil {
+		tb.Fatalf("logical size of %s: %v (a partitioned table is relkind 'p' and still has a size)", relation, err)
+	}
+	return bytes
+}
+
 func testSuffix(tb testing.TB) string {
 	tb.Helper()
 	buf := make([]byte, 6)

@@ -144,6 +144,62 @@ missing thing does not establish that the thing is absent.** `23514` names a mis
 and is produced by the partitioned parent, so the check that would have caught this is one
 `SELECT relkind` — cheap, and skipped.
 
+## The same blind spot, twice more: capacity measurement read zero
+
+Clearing the role-matrix step moved the failure to the NEXT step, `capacity measurement,
+breakdown and rev-7 traffic (E1)`, where `TestPostgresCapacityBreakdown` failed with:
+
+```
+capacity_breakdown_test.go:129: size of snapshots: sql: no rows in result set
+```
+
+This is the partitioning change reaching code that asks the catalog about a table, and it is a
+more serious defect than the harness one because it is not test-only.
+
+`TableSizes` — production code, in `pg.go` — selected `relkind = 'r'` and called
+`pg_total_relation_size`. Since migration 2 the six telemetry tables are partitioned PARENTS:
+relkind `'p'`, owning no storage, with every byte in a leaf. A parent therefore matched neither
+the filter nor the size. The observable consequence is in the CI log of the step that *passed*:
+`snapshots: rows=216000 bytes=0 per_row=0.0 B; 30-day projection … ≈ 0.00 GiB`.
+
+**A capacity measurement that reports 0 GiB for the table it exists to measure is the "show
+unavailable as 0" failure this round was explicitly told to avoid.** It is worse than the parse
+error, because 0.00 GiB reads as a clean result rather than a broken one.
+
+Two fixes, both keeping the number honest rather than merely making the query return:
+
+1. `TableSizes` now reports each **logical** table: the relation's own storage plus every leaf
+   beneath it (via `pg_partition_tree`, so nested partitioning would still sum), folding leaf
+   bytes back into the parent so the map keeps one entry per table instead of one per month. It
+   still returns 42 entries, matching `expectedCenterTableCount`.
+2. `TestPostgresCapacityBreakdown` measures the parent's own storage when it has any and sums
+   the leaves when it is a parent, and its per-index detail attributes leaf copies to their
+   parent index through `pg_inherits`. The parent's index names are reused on the leaves
+   (`snapshots_pkey` → `snapshots_p202609_pkey`), so name-matching would mis-attribute; the
+   inheritance link is the only reliable mapping.
+
+Measured after the fix, 20 000 seeded rows on the partitioned schema:
+
+```
+snapshots is partitioned: 28 leaf partition(s) hold the bytes
+  heap        = 23412736 B (1170.6 B/row)
+  indexes(3)  =  5054464 B ( 252.7 B/row)
+  TOTAL       = 28467200 B (1423.4 B/row)   -> 8.59 GiB projected at 30 d / 60 s / 150 nodes
+  index snapshots_node_id_report_id_collected_at_key  2564096 B
+  index idx_snapshots_node_collected                 1605632 B
+  index snapshots_pkey                                884736 B
+```
+
+The three index figures sum exactly to `indexes(3)`, and the count reported is the number of
+distinct **parent** indexes (3), not the 84 leaf copies, so the label means what it says.
+
+**Both defects share one root cause and one missed check.** Partitioning changed what "a table"
+means to the catalog, and every query written before it assumes `relkind = 'r'` is a table with
+storage. The sweep that would have caught all three is a single grep for `relkind`, which finds
+four call sites; two were wrong (one production, one test), one is a diagnostic message that is
+already correct, and one (`TestPostgresNoUnloggedDataTables`) is correct because it asks about
+persistence, which parents also have.
+
 ## Corrected CI state
 
 The four failing runs were all this single test. After the harness fix, the same gate test list

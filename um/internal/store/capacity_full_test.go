@@ -107,14 +107,9 @@ func TestPostgresCapacityFullThirtyDays(t *testing.T) {
 
 	size := func(relation string) int64 {
 		t.Helper()
-		var bytes int64
-		if err := st.DBForTest().QueryRowContext(ctx, `
-			SELECT pg_total_relation_size(c.oid)
-			FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-			WHERE c.relname = $1 AND n.nspname = current_schema()`, relation).Scan(&bytes); err != nil {
-			t.Fatalf("size %s: %v", relation, err)
-		}
-		return bytes
+		// Logical table size: `snapshots` is a partitioned parent that owns no storage,
+		// so measuring the parent alone would report 0 bytes for the table under test.
+		return LogicalTableSize(t, st, relation)
 	}
 	var dbSize int64
 	if err := st.DBForTest().QueryRowContext(ctx,

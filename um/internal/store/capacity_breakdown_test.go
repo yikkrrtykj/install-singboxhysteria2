@@ -35,6 +35,11 @@ type relSize struct {
 	toastIdx int64
 	indexes  int64
 	idxCount int
+	// crossCheck is the same quantity computed independently by pg_total_relation_size
+	// over the logical table (parent + leaves). It is compared against total() rather
+	// than substituted for it: if the two disagree, one of the two queries is wrong and
+	// the test should say so instead of quietly publishing either number.
+	crossCheck int64
 }
 
 func (r relSize) total() int64 { return r.heap + r.toast + r.toastIdx + r.indexes }
@@ -99,7 +104,20 @@ func TestPostgresCapacityBreakdown(t *testing.T) {
 	measure := func(relation string) relSize {
 		t.Helper()
 		rs := relSize{rel: relation}
+		rs.crossCheck = LogicalTableSize(t, st, relation)
 		// Heap + TOAST + TOAST index for this relation.
+		//
+		// `snapshots` is a PARTITIONED PARENT since migration 2, so it has relkind 'p' and
+		// holds no rows of its own: every byte lives in a leaf partition. Asking only for
+		// relkind 'r' therefore matched nothing and failed with "sql: no rows in result
+		// set". Substituting a zero would have been worse than the failure — a capacity
+		// measurement that reports 0 GiB for the table it exists to measure reads as
+		// "storage is free", which is exactly the "show unavailable as 0" mistake this
+		// round was told to avoid.
+		//
+		// So the relation's own storage is taken when it has any (relkind 'r'), and the
+		// leaves are summed when it is a parent ('p'). pg_partition_tree covers nested
+		// partitioning, which one level of pg_inherits does not.
 		err := st.DBForTest().QueryRowContext(ctx, `
 			SELECT COALESCE(pg_relation_size(c.oid), 0),
 			       COALESCE(pg_relation_size(c.reltoastrelid), 0),
@@ -107,13 +125,39 @@ func TestPostgresCapacityBreakdown(t *testing.T) {
 			FROM pg_class c
 			JOIN pg_namespace n ON n.oid = c.relnamespace
 			LEFT JOIN pg_class ct ON ct.oid = c.reltoastrelid
-			WHERE c.relname = $1 AND c.relkind = 'r' AND n.nspname = current_schema()`,
+			WHERE c.relname = $1 AND c.relkind IN ('r', 'p') AND n.nspname = current_schema()`,
 			relation).
 			Scan(&rs.heap, &rs.toast, &rs.toastIdx)
 		if err != nil {
 			t.Fatalf("size of %s: %v", relation, err)
 		}
+		// Leaf partitions, if this relation is a parent. `pg_relation_size(parent)` is 0,
+		// so the parent's share is added to the leaves rather than replacing them.
+		var leafHeap, leafToast, leafToastIdx int64
+		var leafCount int
+		if err := st.DBForTest().QueryRowContext(ctx, `
+			SELECT COALESCE(SUM(pg_relation_size(pt.relid)), 0),
+			       COALESCE(SUM(pg_relation_size(p.reltoastrelid)), 0),
+			       COALESCE(SUM(pg_relation_size(ct.oid)), 0),
+			       COUNT(*)
+			FROM pg_partition_tree($1::regclass) pt
+			JOIN pg_class p ON p.oid = pt.relid
+			LEFT JOIN pg_class ct ON ct.oid = p.reltoastrelid
+			WHERE pt.isleaf AND p.relkind = 'r'`, relation).
+			Scan(&leafHeap, &leafToast, &leafToastIdx, &leafCount); err != nil {
+			t.Fatalf("leaf size of %s: %v", relation, err)
+		}
+		if leafCount > 0 {
+			rs.heap += leafHeap
+			rs.toast += leafToast
+			rs.toastIdx += leafToastIdx
+			t.Logf("%s is partitioned: %d leaf partition(s) hold the bytes", relation, leafCount)
+		}
 		// Sum of all indexes whose indrelid is this relation.
+		//
+		// On a partitioned parent the indexes are partitioned too: the parent's index has no
+		// storage and each leaf carries its own, so the leaves are what must be counted. They
+		// are reached through pg_partition_tree for the same reason as above.
 		if err := st.DBForTest().QueryRowContext(ctx, `
 			SELECT COALESCE(SUM(pg_relation_size(i.indexrelid)), 0), COUNT(*)
 			FROM pg_index i
@@ -123,10 +167,49 @@ func TestPostgresCapacityBreakdown(t *testing.T) {
 			Scan(&rs.indexes, &rs.idxCount); err != nil {
 			t.Fatalf("index size of %s: %v", relation, err)
 		}
+		var leafIdxBytes int64
+		var leafIdxCount int
+		if err := st.DBForTest().QueryRowContext(ctx, `
+			SELECT COALESCE(SUM(pg_relation_size(i.indexrelid)), 0), COUNT(*)
+			FROM pg_partition_tree($1::regclass) pt
+			JOIN pg_index i ON i.indrelid = pt.relid
+			WHERE pt.isleaf`, relation).
+			Scan(&leafIdxBytes, &leafIdxCount); err != nil {
+			t.Fatalf("leaf index size of %s: %v", relation, err)
+		}
+		if leafIdxCount > 0 {
+			// The parent's own indexes measure 0; the leaves are the real cost. Replace
+			// rather than add, so the parent's zero entries are not double counted.
+			rs.indexes = leafIdxBytes
+			// Report the number of DISTINCT parent indexes, not of leaf copies: the leaf
+			// count (3 indexes x 28 months = 84) makes the label mean something different
+			// from what it says.
+			var parentIdxCount int
+			if err := st.DBForTest().QueryRowContext(ctx, `
+				SELECT COUNT(DISTINCT inh.inhparent)
+				FROM pg_index i
+				JOIN pg_partition_tree($1::regclass) pt ON pt.relid = i.indrelid AND pt.isleaf
+				JOIN pg_inherits inh ON inh.inhrelid = i.indexrelid`, relation).
+				Scan(&parentIdxCount); err == nil && parentIdxCount > 0 {
+				rs.idxCount = parentIdxCount
+			} else {
+				rs.idxCount = leafIdxCount
+			}
+		}
 		return rs
 	}
 
 	snapshots := measure("snapshots")
+	// The decomposition must agree with the independent logical-size query. If it does
+	// not, one of the two is wrong and a capacity figure from either would be unsound —
+	// so this fails loudly rather than accepting whichever number looks better.
+	if !withinRelative(snapshots.total(), snapshots.crossCheck, 0.02) {
+		t.Fatalf("size decomposition %d B disagrees with pg_total_relation_size over the "+
+			"logical table %d B by more than 2%%; one of the two measurements is wrong",
+			snapshots.total(), snapshots.crossCheck)
+	}
+	t.Logf("cross-check: decomposition %d B vs pg_total_relation_size %d B (agree)",
+		snapshots.total(), snapshots.crossCheck)
 	// Payload bytes actually stored (source side).
 	var payloadTotal int64
 	for _, n := range payloadSizes {
@@ -143,14 +226,20 @@ func TestPostgresCapacityBreakdown(t *testing.T) {
 	t.Logf("  TOTAL       = %10d B  (%6.1f B/row)", snapshots.total(), perRow)
 
 	// Per-index detail: which index costs the most?
+	//
+	// On a partitioned parent the parent's own index has no storage; each leaf carries a
+	// copy. Listing only the parent would print "0 B" for every index and hide the real
+	// cost, so the leaves are attributed back to their parent index by name — the leaf
+	// index is `<parent index>_p<YYYYMM>`, which the prefix match below relies on.
 	rows2, err := st.DBForTest().QueryContext(ctx, `
-		SELECT ci.relname, pg_relation_size(ci.oid)
-		FROM pg_index i
-		JOIN pg_class c ON c.oid = i.indrelid
-		JOIN pg_namespace n ON n.oid = c.relnamespace
-		JOIN pg_class ci ON ci.oid = i.indexrelid
-		WHERE c.relname = 'snapshots' AND n.nspname = current_schema()
-		ORDER BY pg_relation_size(ci.oid) DESC`)
+		SELECT pi.relname AS name,
+		       COALESCE(SUM(pg_relation_size(i.indexrelid)), 0) AS bytes
+		FROM pg_partition_tree($1::regclass) pt
+		JOIN pg_index i ON i.indrelid = pt.relid AND pt.isleaf
+		JOIN pg_inherits inh ON inh.inhrelid = i.indexrelid
+		JOIN pg_class pi ON pi.oid = inh.inhparent
+		GROUP BY pi.relname
+		ORDER BY bytes DESC`, "snapshots")
 	if err != nil {
 		t.Fatalf("index detail: %v", err)
 	}
@@ -199,4 +288,26 @@ func TestPostgresCapacityBreakdown(t *testing.T) {
 	t.Logf("  toast index %.2f GiB", monthRows*float64(snapshots.toastIdx)/float64(rows)/(1<<30))
 	t.Logf("  indexes     %.2f GiB", monthRows*float64(snapshots.indexes)/float64(rows)/(1<<30))
 	t.Logf("  TOTAL       %.2f GiB", monthRows*perRow/(1<<30))
+}
+
+// withinRelative reports whether two byte counts agree within tolerance. Byte-exact
+// equality is not required: pg_total_relation_size includes the VM/FSM forks that a sum
+// of pg_relation_size leaves out, so a small positive difference is expected rather than
+// a defect. Anything larger means the two queries are measuring different things.
+func withinRelative(a, b int64, tolerance float64) bool {
+	if a == b {
+		return true
+	}
+	largest := a
+	if b > largest {
+		largest = b
+	}
+	if largest == 0 {
+		return true
+	}
+	diff := a - b
+	if diff < 0 {
+		diff = -diff
+	}
+	return float64(diff)/float64(largest) <= tolerance
 }

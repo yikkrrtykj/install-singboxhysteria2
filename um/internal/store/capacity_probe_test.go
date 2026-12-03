@@ -71,14 +71,10 @@ func TestPostgresCapacityOptimisationProbe(t *testing.T) {
 	// ---- A. baseline: the shipped layout -------------------------------
 	relSize := func(t *testing.T, relation string) int64 {
 		t.Helper()
-		var size int64
-		if err := st.DBForTest().QueryRowContext(ctx, `
-			SELECT pg_total_relation_size(c.oid)
-			FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-			WHERE c.relname = $1 AND n.nspname = current_schema()`, relation).Scan(&size); err != nil {
-			t.Fatalf("size %s: %v", relation, err)
-		}
-		return size
+		// Logical table size: `snapshots` is a partitioned parent that owns no storage.
+		// The probe creates ordinary tables of its own, but the baseline case measures
+		// the shipped `snapshots`, so this must see through the parent.
+		return LogicalTableSize(t, st, relation)
 	}
 	// Insert directly so we control the exact layout under test.
 	if _, err := st.DBForTest().ExecContext(ctx, `
