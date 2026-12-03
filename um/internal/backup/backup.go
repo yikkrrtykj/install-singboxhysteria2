@@ -856,9 +856,23 @@ func snapshotShape(ctx context.Context, dsn string) (int, map[string]int64, erro
 		}
 	}
 	rows := map[string]int64{}
+	// relkind 'p' as well as 'r': the six telemetry tables are partitioned PARENTS since
+	// PostgreSQL migration 2, so filtering only 'r' silently OMITTED them from the
+	// manifest. `snapshots`, `report_metrics`, `report_events`, `report_event_reports`,
+	// `traffic_observation_reports` and `traffic_observations` are exactly the tables a
+	// restore most needs to check, and the manifest is the record the post-restore
+	// integrity comparison uses (Manifest.Rows) — so omitting them turned the strongest
+	// row-count check into one that could not see the data it guards.
+	//
+	// `count(*)` on a parent is NOT 0: it aggregates every leaf, so including parents
+	// both restores the check and keeps it correct. Leaf partitions are excluded by the
+	// NOT EXISTS clause so that a month's rows are counted once, through the parent,
+	// rather than once per leaf as well.
 	list, err := psqlQuery(ctx, dsn,
 		"SELECT relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "+
-			"WHERE n.nspname = current_schema() AND c.relkind = 'r' ORDER BY relname")
+			"WHERE n.nspname = current_schema() AND c.relkind IN ('r', 'p') "+
+			"AND NOT EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = c.oid) "+
+			"ORDER BY relname")
 	if err != nil {
 		return schemaVersion, nil, err
 	}

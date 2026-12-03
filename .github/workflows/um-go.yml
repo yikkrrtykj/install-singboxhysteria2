@@ -374,7 +374,14 @@ jobs:
           SQL
           export UM_TEST_POSTGRES_DSN="postgres://um_ci:um_ci_password@127.0.0.1:5432/um_backup_src?sslmode=disable"
           export UM_TEST_POSTGRES_RESTORE_DSN="postgres://um_ci:um_ci_password@127.0.0.1:5432/um_backup_dst?sslmode=disable"
-          bash "$RUNNER_TEMP/run_gate.sh" 'TestBackup' ./internal/backup
+          # TestManifestRecordsPartitionedParents is named explicitly because the `TestBackup`
+          # pattern does not match it, and it covers a gap that pattern never saw: since
+          # migration 2 the six telemetry tables are partitioned PARENTS, and the manifest
+          # query filtered relkind='r', so it recorded no row count for snapshots,
+          # report_metrics, report_events, report_event_reports, traffic_observation_reports
+          # or traffic_observations — the tables a restore most needs to compare.
+          bash "$RUNNER_TEMP/run_gate.sh" \
+            'TestBackup|TestManifestRecordsPartitionedParents' ./internal/backup
       - name: retention and maintenance gates
         env:
           UM_E_RETENTION: '1'
