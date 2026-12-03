@@ -44,6 +44,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -54,6 +55,11 @@ import (
 )
 
 const e1GiB = int64(1 << 30)
+
+// e1MetricsPeriodSeconds is the agent's metrics period. It is NOT the node cadence:
+// `internal/agent/runtime.go` queues a metrics report whenever 60 s have passed, whatever the
+// configured cadence is, because `metrics.samples[].at` must be minute-aligned (contract 04).
+const e1MetricsPeriodSeconds = int64(60)
 
 // e1Relation is one physical relation's footprint.
 type e1Relation struct {
@@ -68,17 +74,29 @@ type e1Relation struct {
 	LiveTuples int64
 }
 
+// e1Querier is the subset of *sql.DB / *sql.Conn the measurement needs.
+//
+// The measurement must run on ONE pinned connection, because it has to switch the
+// per-connection `statement_timeout` off first. The store sets that timeout on every
+// serving connection (it is a serving guarantee), and `COUNT(*)` over a multi-gigabyte
+// partitioned table legitimately exceeds it — the acceptance run died exactly there,
+// after an hour of seeding, with SQLSTATE 57014.
+type e1Querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 // e1MeasureRelations reads every physical relation in the current schema exactly once.
 //
 // `relkind = 'r' AND NOT relispartition` is the whole trick: a partitioned parent owns no storage,
 // and each leaf is counted once. Summing `pg_total_relation_size` over `relkind IN ('r','p')`
 // without that filter is how a capacity table ends up either double-counting or silently missing
 // every partition — the failure the amendment's §3 accounting rules exist to prevent.
-func e1MeasureRelations(t *testing.T, st *Store) []e1Relation {
+func e1MeasureRelations(t *testing.T, q e1Querier) []e1Relation {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
-	rows, err := st.DBForTest().QueryContext(ctx, `
+	rows, err := q.QueryContext(ctx, `
 		SELECT c.relname,
 		       c.relkind::text,
 		       c.relispartition,
@@ -135,9 +153,9 @@ func e1PhysicalTotal(relations []e1Relation) (total, heap, toast, indexes int64)
 
 // e1LogicalTotals groups leaves back under their logical parent so the report names the table an
 // operator recognises, not `snapshots_p2026_11`.
-func e1LogicalTotals(t *testing.T, st *Store, relations []e1Relation) map[string]int64 {
+func e1LogicalTotals(t *testing.T, q e1Querier, relations []e1Relation) map[string]int64 {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
 	out := map[string]int64{}
 	for _, r := range relations {
@@ -149,7 +167,7 @@ func e1LogicalTotals(t *testing.T, st *Store, relations []e1Relation) map[string
 		// itself, because a leaf is the root of its own (single-node) tree; using it would
 		// report every partition separately and hide which table actually costs the bytes.
 		var parent string
-		err := st.DBForTest().QueryRowContext(ctx, `
+		err := q.QueryRowContext(ctx, `
 			SELECT COALESCE((SELECT p.relname FROM pg_class p WHERE p.oid = pg_partition_root(c.oid)),
 			                c.relname)
 			  FROM pg_class c
@@ -200,8 +218,16 @@ func TestE1PostPartitionCapacityAcceptance(t *testing.T) {
 	bucketsPerDay := int64(86400 / 900) // the shipped 15-minute bucket
 	t.Logf("E1 SHAPE: nodes=%d days=%d (seeded %d, projected %d) cadence=%ds inbounds=%d epochs=%d",
 		nodes, days, seedDays, projectedDays, cadence, inbounds, epochs)
-	t.Logf("  snapshots  = %d rows", int64(nodes)*ticksPerNode)
-	t.Logf("  metrics    = %d rows (one per tick: the conservative case)", int64(nodes)*ticksPerNode)
+	// The agent queues a `metrics` report every 60 s INDEPENDENTLY of the node cadence
+	// (`internal/agent/runtime.go`: `now-lastMetrics >= 60`), while snapshots follow the
+	// cadence. At the 60 s default the two coincide, which is why "one per tick" looked
+	// harmless; at 30 s it silently doubles the metrics table and turns a passing shape into
+	// a failing one. The metrics row count is therefore derived from its OWN period.
+	metricsPerNode := int64(seedDays) * 86400 / e1MetricsPeriodSeconds
+
+	t.Logf("  snapshots  = %d rows (one per cadence tick)", int64(nodes)*ticksPerNode)
+	t.Logf("  metrics    = %d rows (one per %d s, the agent's own period)",
+		int64(nodes)*metricsPerNode, e1MetricsPeriodSeconds)
 	t.Logf("  buckets    = %d rows", int64(nodes)*int64(inbounds)*int64(epochs)*bucketsPerDay*int64(seedDays))
 
 	started := time.Now()
@@ -244,7 +270,7 @@ func TestE1PostPartitionCapacityAcceptance(t *testing.T) {
 	}
 	snapshotSeedDuration := time.Since(started)
 
-	// ---- 2. metrics, at the same cadence (conservative) ------------------------
+	// ---- 2. metrics, at the agent's own 60 s period ----------------------------
 	//
 	// Seeded with multi-row INSERTs rather than through `StoreMetricsTx`. The shipped writer for
 	// this table is a single INSERT (see b2.go) with no layout-affecting logic, so the physical
@@ -256,10 +282,10 @@ func TestE1PostPartitionCapacityAcceptance(t *testing.T) {
 	for n := 0; n < nodes; n++ {
 		nodeID := fmt.Sprintf("e1%06d-2222-4222-8222-%012d", n, n)
 		var seq int64
-		for seq < ticksPerNode {
+		for seq < metricsPerNode {
 			upto := seq + 500
-			if upto > ticksPerNode {
-				upto = ticksPerNode
+			if upto > metricsPerNode {
+				upto = metricsPerNode
 			}
 			if err := st.WithTx(ctx, func(tx *Tx) error {
 				var sb strings.Builder
@@ -272,7 +298,7 @@ func TestE1PostPartitionCapacityAcceptance(t *testing.T) {
 					base := len(args)
 					fmt.Fprintf(&sb, "($%d,$%d,$%d,$%d,$%d,$%d,$%d)",
 						base+1, base+2, base+3, base+4, base+5, base+6, base+7)
-					at := windowStart + seq*int64(cadence)
+					at := windowStart + seq*e1MetricsPeriodSeconds
 					args = append(args, nodeID, eventID,
 						fmt.Sprintf("e1m%05d-4444-4444-8444-%012d", n, seq),
 						at, at+1,
@@ -373,38 +399,93 @@ func TestE1PostPartitionCapacityAcceptance(t *testing.T) {
 	}
 	dedupeSeedDuration := time.Since(dedupeStart)
 
-	t.Logf("SEED COMPLETE in %s (snapshots %s, metrics %s, buckets %s, dedupe %s)",
+	// `nonce_dedupe` is the other table that grows with request rate rather than with the
+	// retention window: it holds 24 h of request nonces. It was missing from the first
+	// revision of this harness, which is exactly the kind of omission that makes a capacity
+	// figure look smaller than the deployment it describes.
+	nonceStart := time.Now()
+	nonceTicks := int64(86400/cadence) + 86400/e1MetricsPeriodSeconds // snapshots + metrics
+	for n := 0; n < nodes; n++ {
+		nodeID := fmt.Sprintf("e1%06d-2222-4222-8222-%012d", n, n)
+		var seq int64
+		for seq < nonceTicks {
+			upto := seq + 5000
+			if upto > nonceTicks {
+				upto = nonceTicks
+			}
+			if err := st.WithTx(ctx, func(tx *Tx) error {
+				for ; seq < upto; seq++ {
+					if _, err := tx.tx.ExecContext(ctx, `
+						INSERT INTO nonce_dedupe(node_id,nonce,fingerprint,received_at)
+						VALUES($1,$2,$3,$4)
+						ON CONFLICT (node_id,nonce) DO NOTHING`,
+						nodeID, fmt.Sprintf("e1n%06d-5555-4555-8555-%012d", n, seq),
+						fmt.Sprintf("%064d", 3_000_000+n*1_000_000+int(seq)),
+						now-86400+seq); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("seed node %d nonce_dedupe: %v", n, err)
+			}
+		}
+	}
+	nonceSeedDuration := time.Since(nonceStart)
+
+	t.Logf("SEED COMPLETE in %s (snapshots %s, metrics %s, buckets %s, dedupe %s, nonce %s)",
 		time.Since(started).Round(time.Second), snapshotSeedDuration.Round(time.Second),
 		metricsSeedDuration.Round(time.Second), bucketSeedDuration.Round(time.Second),
-		dedupeSeedDuration.Round(time.Second))
+		dedupeSeedDuration.Round(time.Second), nonceSeedDuration.Round(time.Second))
 
 	// ---- 5. measure -----------------------------------------------------------
-	relations := e1MeasureRelations(t, st)
+	//
+	// Every query below runs on ONE pinned connection with `statement_timeout` switched
+	// off. The store sets a serving-appropriate timeout on each pooled connection, and an
+	// exact `COUNT(*)` over a multi-gigabyte partitioned table is precisely the kind of
+	// statement that exceeds it — the first acceptance attempt died there after an hour of
+	// seeding, with SQLSTATE 57014 and nothing to show for it. A capacity measurement is
+	// allowed to be slow; it is not allowed to be absent.
+	mconn, err := st.DBForTest().Conn(ctx)
+	if err != nil {
+		t.Fatalf("pin a measurement connection: %v", err)
+	}
+	defer mconn.Close()
+	if _, err := mconn.ExecContext(ctx, `SET statement_timeout = 0`); err != nil {
+		t.Fatalf("disable statement_timeout for the measurement: %v", err)
+	}
+
+	relations := e1MeasureRelations(t, mconn)
 	total, heap, toast, indexes := e1PhysicalTotal(relations)
-	logical := e1LogicalTotals(t, st, relations)
+	logical := e1LogicalTotals(t, mconn, relations)
 
 	var dbSize, walBytes int64
-	if err := st.DBForTest().QueryRowContext(ctx,
+	if err := mconn.QueryRowContext(ctx,
 		`SELECT pg_database_size(current_database())`).Scan(&dbSize); err != nil {
 		t.Fatalf("db size: %v", err)
 	}
 	// A permission failure here leaves the figure at 0 and the report says so, rather than
 	// failing the whole acceptance: `pg_ls_waldir` needs pg_monitor, and a capacity gate that
 	// cannot run without it would be a gate nobody can run.
-	if err := st.DBForTest().QueryRowContext(ctx,
+	if err := mconn.QueryRowContext(ctx,
 		`SELECT COALESCE(sum(size), 0) FROM pg_ls_waldir()`).Scan(&walBytes); err != nil {
 		walBytes = 0
 		t.Logf("WAL size unavailable (pg_ls_waldir: %v); recorded as 0 and NOT as a measurement", err)
 	}
 
-	// Row counts, so a byte figure can be turned into a per-row cost by the reader.
+	// Row counts, so a byte figure can be turned into a per-row cost by the reader. A count
+	// that fails is recorded as -1 and printed as "unavailable", never as zero: a zero row
+	// count would silently turn the per-row cost into a division by zero and the table into
+	// "free".
 	counts := map[string]int64{}
 	for _, table := range []string{"snapshots", "report_metrics", "traffic_observation_buckets",
-		"report_dedupe"} {
+		"report_dedupe", "nonce_dedupe"} {
 		var c int64
-		if err := st.DBForTest().QueryRowContext(ctx,
+		if err := mconn.QueryRowContext(ctx,
 			`SELECT COUNT(*) FROM `+table).Scan(&c); err != nil {
-			t.Fatalf("count %s: %v", table, err)
+			counts[table] = -1
+			t.Logf("count %s unavailable (%v); recorded as unavailable, NOT as zero", table, err)
+			continue
 		}
 		counts[table] = c
 	}
@@ -419,14 +500,44 @@ func TestE1PostPartitionCapacityAcceptance(t *testing.T) {
 		liveTotal += r.LiveTuples
 	}
 
-	// I/O and CPU evidence from the engine's own counters.
+	// I/O and CPU evidence from the engine's own counters. These are cumulative for the
+	// database since the statistics were last reset, so they describe the SEED, which is what
+	// the reader wants: how much I/O this shape costs to write.
 	var blksRead, blksHit, tempBytes, xacts int64
-	_ = st.DBForTest().QueryRowContext(ctx, `
+	_ = mconn.QueryRowContext(ctx, `
 		SELECT blks_read, blks_hit, temp_bytes, xact_commit
 		  FROM pg_stat_database WHERE datname = current_database()`).
 		Scan(&blksRead, &blksHit, &tempBytes, &xacts)
+	var ioWrites, ioWriteTime, ioReads int64
+	_ = mconn.QueryRowContext(ctx, `
+		SELECT COALESCE(sum(writes),0), COALESCE(sum(write_time),0), COALESCE(sum(reads),0)
+		  FROM pg_stat_io WHERE backend_type = 'client backend'`).
+		Scan(&ioWrites, &ioWriteTime, &ioReads)
+	var checkpoints, fpImages int64
+	_ = mconn.QueryRowContext(ctx, `
+		SELECT COALESCE(sum(num_timed + num_requested),0) FROM pg_stat_checkpointer`).Scan(&checkpoints)
+	_ = mconn.QueryRowContext(ctx, `
+		SELECT COALESCE(sum(wal_fpi),0) FROM pg_stat_wal`).Scan(&fpImages)
 
 	// ---- 6. report ------------------------------------------------------------
+	//
+	// How the projection treats each part, computed before the report so the report can show it.
+	//
+	// Not every table scales with the retention window. `report_dedupe` is bounded at 8 days and
+	// `nonce_dedupe` at 24 h, so both are ALREADY at their steady-state size in the 10-day seed and
+	// multiplying them by 3 would invent two tables three times larger than the product can make.
+	// They are held constant and only the windowed tables are scaled.
+	scale := 1.0
+	if projectedDays > 0 {
+		scale = float64(days) / float64(seedDays)
+	}
+	growing := logical["snapshots"] + logical["report_metrics"] +
+		logical["traffic_observation_buckets"]
+	bounded := logical["report_dedupe"] + logical["nonce_dedupe"]
+	steady := total - growing - bounded
+	if steady < 0 {
+		steady = 0
+	}
 	names := make([]string, 0, len(logical))
 	for name := range logical {
 		names = append(names, name)
@@ -465,19 +576,42 @@ func TestE1PostPartitionCapacityAcceptance(t *testing.T) {
 	emit("  pg_database_size%10.3f GiB (includes catalog + free space)", float64(dbSize)/float64(e1GiB))
 	emit("  WAL             %10.3f GiB", float64(walBytes)/float64(e1GiB))
 	emit("")
+	emit("HOW THE PROJECTION TREATS EACH PART (measured bytes, then scaled or not):")
+	emit("  grows with the window   %10.3f GiB (snapshots + metrics + traffic buckets)",
+		float64(growing)/float64(e1GiB))
+	emit("  bounded already         %10.3f GiB (report_dedupe 8 d + nonce_dedupe 24 h)",
+		float64(bounded)/float64(e1GiB))
+	emit("  steady state            %10.3f GiB (nodes, node_latest, catalog, ledger, ...)",
+		float64(steady)/float64(e1GiB))
+	emit("")
 	emit("ROWS:")
-	for _, table := range []string{"snapshots", "report_metrics", "traffic_observation_buckets", "report_dedupe"} {
+	for _, table := range []string{"snapshots", "report_metrics", "traffic_observation_buckets", "report_dedupe", "nonce_dedupe"} {
+		if counts[table] < 0 {
+			emit("  %-32s %12s", table, "UNAVAILABLE")
+			continue
+		}
 		emit("  %-32s %12d", table, counts[table])
 	}
 	if counts["snapshots"] > 0 {
 		emit("  snapshots per row            %12.1f B",
 			float64(logical["snapshots"])/float64(counts["snapshots"]))
 	}
+	if counts["report_metrics"] > 0 {
+		emit("  report_metrics per row       %12.1f B",
+			float64(logical["report_metrics"])/float64(counts["report_metrics"]))
+	}
+	if counts["traffic_observation_buckets"] > 0 {
+		emit("  buckets per row              %12.1f B",
+			float64(logical["traffic_observation_buckets"])/float64(counts["traffic_observation_buckets"]))
+	}
 	emit("")
-	emit("MVCC / I-O:")
+	emit("MVCC / I-O (cumulative for the seed):")
 	emit("  live tuples %d, dead tuples %d", liveTotal, deadTotal)
 	emit("  blks_read %d, blks_hit %d, temp_bytes %d, xact_commit %d",
 		blksRead, blksHit, tempBytes, xacts)
+	emit("  client writes %d blocks (%.3f GiB), write_time %d ms, reads %d blocks",
+		ioWrites, float64(ioWrites)*8192/float64(e1GiB), ioWriteTime, ioReads)
+	emit("  checkpoints %d, WAL full-page images %d", checkpoints, fpImages)
 	emit("  seed duration %s", time.Since(started).Round(time.Second))
 	emit("======================================================================")
 
@@ -490,11 +624,17 @@ func TestE1PostPartitionCapacityAcceptance(t *testing.T) {
 
 	// Scale the measured window to the full budgeted window when the seed was capped. The scaling
 	// is LINEAR IN ROWS and is labelled as a projection; the per-row cost is measured.
-	scale := 1.0
-	if projectedDays > 0 {
-		scale = float64(days) / float64(seedDays)
-	}
-	projectedActive := int64(float64(total) * scale)
+	projectedActive := steady + bounded + int64(float64(growing)*scale)
+
+	// The 60 s default is DERIVED from this run, not separately seeded. What halves when the
+	// cadence halves is the SNAPSHOT report rate and therefore `report_dedupe` and
+	// `nonce_dedupe`; `report_metrics` does not change (the agent sends it every 60 s whatever
+	// the cadence is) and neither do the 15-minute traffic buckets. Getting this wrong in either
+	// direction is how a capacity page ends up describing a product that does not exist.
+	projectedActive60 := steady +
+		bounded/2 +
+		int64(float64(logical["snapshots"])*scale*0.5) +
+		int64(float64(logical["report_metrics"]+logical["traffic_observation_buckets"])*scale)
 	// Policy-B overlap: the archived tail duplicates a live event's payload inside the window, and
 	// the contract caps the combined figure at 2x active. The measured dataset is the ACTIVE
 	// window; the combined figure is the measured active figure plus the same figure again, which
@@ -531,6 +671,17 @@ func TestE1PostPartitionCapacityAcceptance(t *testing.T) {
 	}
 	verdict("active", projectedActive, activeBasis)
 	verdict("active+archive (2x, policy B)", projectedCombined, combinedBasis)
+
+	// The 60 s default is DERIVED from this run, not separately seeded. It is printed as a
+	// projection so nobody can quote it as a measurement, and it is strictly smaller than the
+	// measured 30 s shape.
+	if cadence == 30 {
+		emit("DERIVED (projection, NOT measured): at the 60 s default the snapshot rate halves "+
+			"(and with it report_dedupe and nonce_dedupe) while report_metrics and the 15-minute "+
+			"traffic buckets do not => active %.3f GiB (%.1f%% of the 32 GiB basis)",
+			float64(projectedActive60)/float64(e1GiB),
+			100*float64(projectedActive60)/float64(activeBasis))
+	}
 
 	if projectedDays > 0 {
 		emit("NOTE: %d of %d days were SEEDED and measured; the figure above is those bytes "+
