@@ -192,9 +192,10 @@ amendment silently:
 
 | Constant | Value | Pinned by |
 | --- | --- | --- |
-| `store.ActiveOnlyPlanningPayloadBytes` | `32 GiB` | `TestFrozenPlanningBasis` |
-| `store.CombinedPlanningPayloadBytes` | `64 GiB` | `TestFrozenPlanningBasis` |
-| `store.OverlapBudgetMultiplier` | `2` | `TestFrozenPlanningBasis` |
+| `store.ActiveOnlyPlanningPayloadBytes` | `32 GiB` | `TestPostgresCapacityPlanningBasis` |
+| `store.CombinedPlanningPayloadBytes` | `64 GiB` | `TestPostgresCapacityPlanningBasis` |
+| `store.OverlapBudgetMultiplier` | `2` | `TestPostgresCapacityPlanningBasis` |
+| the amended basis actually reaching the decision path | — | `TestOverlapBudgetUsesAmendedBasis` |
 
 The overlap computation (`ComputeOverlapBudget`) is unchanged: it still applies
 the multiplier to the active basis and compares it against projected
