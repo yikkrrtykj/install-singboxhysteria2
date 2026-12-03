@@ -56,7 +56,11 @@ import (
 // 2 = the six telemetry tables become monthly range partitions (ADR §12.1),
 // with the three unenforceable foreign keys downgraded to a transaction plus
 // `PartitionIntegrityQuery` (ADR §12.2 consequence 2).
-const PostgresSchemaVersion = 2
+// 3 = `security_replay_state`, the durable high-water of the restore-time security
+// fact replay (contract gate E5.7). It is PostgreSQL-only on purpose: replay exists to
+// reconcile a RESTORED PRODUCTION database against the independent ledger, and the
+// SQLite schema stays frozen at v17 as the offline migration source.
+const PostgresSchemaVersion = 3
 
 // expectedCenterTableCount is the number of non-partition base tables the shipped
 // PostgreSQL schema creates. It is asserted by the migration tests; naming it here
@@ -70,7 +74,7 @@ const PostgresSchemaVersion = 2
 // Verify with:
 //
 //	grep -c '^CREATE TABLE' um/internal/store/schema_postgres.sql
-const expectedCenterTableCount = 41
+const expectedCenterTableCount = 42
 
 //go:embed schema_postgres.sql
 var postgresSchemaFS embed.FS
@@ -439,6 +443,9 @@ func postgresMigrationDescription(version int) string {
 	if version == 2 {
 		return "monthly range partitioning for the six telemetry tables (ADR §12.1)"
 	}
+	if version == 3 {
+		return "security_replay_state for restore-time security fact replay (E5.7)"
+	}
 	return fmt.Sprintf("postgres migration %d", version)
 }
 
@@ -449,6 +456,9 @@ func (s *Store) postgresMigrationStatementsFor(ctx context.Context, version int)
 	if version == 2 {
 		return s.postgresPartitionMigrationStatements(ctx, time.Now())
 	}
+	if version == 3 {
+		return postgresMigrationStatements(3)
+	}
 	return postgresMigrationStatements(version)
 }
 
@@ -456,6 +466,22 @@ func (s *Store) postgresMigrationStatementsFor(ctx context.Context, version int)
 // Version 1 is the embedded full schema; later versions are separate files so a
 // diff is always reviewable as a real migration.
 func postgresMigrationStatements(version int) ([]string, error) {
+	if version == 3 {
+		// The durable replay high-water. One row, exactly like `retention_state` and
+		// `capacity_state`: replay progress is a property of THIS database, not of a
+		// session, so it must survive the restart a restore implies.
+		return []string{
+			`CREATE TABLE IF NOT EXISTS security_replay_state (
+				id          BIGINT PRIMARY KEY CHECK (id = 1),
+				last_seq    BIGINT NOT NULL DEFAULT 0,
+				last_action TEXT,
+				last_target TEXT,
+				updated_at  BIGINT NOT NULL DEFAULT 0
+			)`,
+			`INSERT INTO security_replay_state(id, last_seq, updated_at)
+			 VALUES (1, 0, 0) ON CONFLICT (id) DO NOTHING`,
+		}, nil
+	}
 	if version != 1 {
 		return nil, fmt.Errorf("store: unknown postgres migration version %d", version)
 	}

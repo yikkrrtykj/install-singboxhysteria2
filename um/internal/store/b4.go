@@ -961,7 +961,7 @@ func (s *Store) RevokeEnrollToken(ctx context.Context, eventID, tokenHash string
 		return ErrTokenUsed
 	}
 	actor := auditActorFromContext(ctx, "admin")
-	if _, err := appendLedgerTx(ctx, tx, s, now, "enroll_token_revoked", eventID,
+	if _, err := appendLedgerTx(ctx, tx, s, now, "enroll_token_revoked", factTargetEventToken(eventID, tokenHash),
 		ledgerDetailHash(tokenHash+"|"+actor)); err != nil {
 		return err
 	}

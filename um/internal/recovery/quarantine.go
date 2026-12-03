@@ -18,13 +18,13 @@
 //     rewound by the restore);
 //  3. keeps quarantine when the ledger is missing, unverifiable, or NEWER than
 //     the database (a valid-but-stale database is still stale);
-//  4. does NOT replay facts automatically. An earlier revision of this comment claimed it
-//     did, and a replay helper was written, but it was REMOVED because it had no caller and
-//     its fact model cannot identify the target: `SecurityFact` carries no key/token
-//     identity (the producers record the node id for key_revoked and the event id for
-//     enroll_token_revoked), so a "re-apply" would have had to revoke every key of a node
-//     or every live token of an event — revoking credentials the ledger never revoked.
-//     Replay is therefore a DECLARED GAP (contract gate E5.7, NOT MET), not a silent one:
+//  4. REPLAYS pending facts on request, precisely and idempotently. `ReplayPending` applies
+//     each fact to the exact object the ledger names, then re-assesses — a replay is never
+//     trusted to declare itself successful. A fact whose target the ledger did not record
+//     precisely (every `key_revoked` and `enroll_token_revoked` written before the v2 target
+//     encoding) is REFUSED rather than approximated: revoking every key of a node or every
+//     live token of an event would withdraw credentials the ledger never withdrew. Those
+//     facts keep the Center quarantined and an operator in the loop.
 //  5. refuses to release quarantine without an explicit operator/Owner
 //     confirmation record.
 //
@@ -232,6 +232,77 @@ func Assess(ctx context.Context, opts Options) (Assessment, error) {
 	assessment.State = StateReleased
 	assessment.Reasons = []string{ReasonVerified}
 	return assessment, nil
+}
+
+// ReplayFunc applies one pending security fact to the restored database.
+//
+// It MUST be idempotent and MUST refuse anything it cannot identify precisely: a replay
+// that guesses would withdraw credentials the ledger never withdrew, which is worse than
+// staying quarantined.
+type ReplayFunc func(ctx context.Context, fact SecurityFact) error
+
+// ReplayReport records what a replay run achieved, so the operator-facing summary can say
+// "three facts applied, one refused because the ledger never recorded which key" instead of
+// "replay failed".
+type ReplayReport struct {
+	Attempted []int64
+	Applied   []int64
+	// Refused explains every fact the replay declined to apply.
+	Refused []ReplayRefusal
+}
+
+// ReplayRefusal is one fact the replay would not apply.
+type ReplayRefusal struct {
+	Seq    int64
+	Action string
+	Target string
+	Reason string
+}
+
+// ReplayPending applies the assessment's pending facts in ledger order and then RE-ASSESSES
+// the database.
+//
+// The re-assessment is the point: a replay is not trusted to declare itself successful. The
+// returned Assessment is a fresh reconciliation against the same ledger and the same
+// checkpoint, so quarantine can only be released by the same proof that was required before
+// replay existed.
+//
+// A refusal or an error stops the run. The caller keeps the Center quarantined and reports
+// the refusal — the honest outcome when the ledger does not record enough to act.
+func ReplayPending(ctx context.Context, opts Options, replay ReplayFunc) (Assessment, ReplayReport, error) {
+	before, err := Assess(ctx, opts)
+	if err != nil {
+		return before, ReplayReport{}, err
+	}
+	report := ReplayReport{}
+	if len(before.PendingFacts) == 0 {
+		return before, report, nil
+	}
+	if replay == nil {
+		return before, report, errors.New("recovery: replay requested with no replay function")
+	}
+	for _, fact := range before.PendingFacts {
+		report.Attempted = append(report.Attempted, fact.Seq)
+		if err := replay(ctx, fact); err != nil {
+			report.Refused = append(report.Refused, ReplayRefusal{
+				Seq: fact.Seq, Action: fact.Action, Target: fact.Target, Reason: err.Error(),
+			})
+			// Re-assess anyway: facts already applied are durable, and the caller needs an
+			// accurate picture of where the database now stands.
+			after, assessErr := Assess(ctx, opts)
+			if assessErr != nil {
+				return before, report, assessErr
+			}
+			return after, report, fmt.Errorf("recovery: replay refused ledger seq %d (%s): %w",
+				fact.Seq, fact.Action, err)
+		}
+		report.Applied = append(report.Applied, fact.Seq)
+	}
+	after, err := Assess(ctx, opts)
+	if err != nil {
+		return before, report, err
+	}
+	return after, report, nil
 }
 
 // Confirmation is the explicit operator/Owner record required to release

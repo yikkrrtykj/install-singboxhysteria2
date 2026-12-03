@@ -748,7 +748,7 @@ func (s *Store) RevokeKey(ctx context.Context, nodeID, keyID string, now int64) 
 		RotationAborted, nodeID, keyID, keyID, RotationAwaitingProof); err != nil {
 		return fmt.Errorf("store: abort key rotation: %w", err)
 	}
-	if _, err := appendLedgerTx(ctx, tx, s, now, "key_revoked", nodeID, ledgerDetailHash(keyID)); err != nil {
+	if _, err := appendLedgerTx(ctx, tx, s, now, "key_revoked", factTargetNodeKey(nodeID, keyID), ledgerDetailHash(keyID)); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -759,6 +759,13 @@ LANGUAGE plpgsql AS $$
 DECLARE
     declared text := current_setting('umc.retention_cutoff_seconds', true);
     cutoff bigint;
+    -- The SERVER's own retention boundary, in seconds, fixed at 180 days
+    -- (SecurityRetentionSeconds). A caller cannot influence it.
+    --
+    -- The literal is duplicated from Go on purpose and MUST stay in step with
+    -- `store.SecurityRetentionSeconds`; TestAdminAuditGuardUsesTheServerBoundary asserts
+    -- the two agree, so the duplication cannot drift silently.
+    server_cutoff bigint := floor(extract(epoch FROM now()))::bigint - 15552000;
 BEGIN
     -- The cutoff is DECLARED BY THE CALLER inside its own transaction
     -- (`SET LOCAL umc.retention_cutoff_seconds = ...`), because the retention sweep takes
@@ -774,7 +781,34 @@ BEGIN
         RAISE EXCEPTION 'admin_audit rows are immutable without a declared retention cutoff'
             USING ERRCODE = 'restrict_violation';
     END IF;
-    cutoff := declared::bigint;
+    BEGIN
+        cutoff := declared::bigint;
+    EXCEPTION WHEN others THEN
+        RAISE EXCEPTION 'admin_audit retention cutoff % is not an integer', declared
+            USING ERRCODE = 'restrict_violation';
+    END;
+
+    -- A CALLER-DECLARED SETTING IS NOT AN AUTHORIZATION CREDENTIAL.
+    --
+    -- `umc.retention_cutoff_seconds` is an ordinary custom GUC: ANY session may set it to
+    -- anything before issuing its own DELETE. Trusting it outright meant a stolen serving
+    -- credential could run
+    --     SET LOCAL umc.retention_cutoff_seconds = '99999999999'; DELETE FROM admin_audit;
+    -- and erase the entire audit trail, including rows written one second earlier. The
+    -- declaration is therefore only ever allowed to NARROW the window, never widen it: the
+    -- effective cutoff is the smaller of what the caller asked for and the boundary the
+    -- server computes from its own clock.
+    --
+    -- Narrowing is safe by construction — a smaller cutoff can only select rows that are
+    -- already older than the true retention boundary — and it keeps the simulated-clock use
+    -- case (a test or backfill running on a past clock) working. Widening is impossible, so
+    -- unexpired audit rows cannot be deleted by anyone who holds only the serving role.
+    IF cutoff > server_cutoff THEN
+        RAISE NOTICE 'admin_audit retention cutoff % clamped to the server boundary %',
+            cutoff, server_cutoff;
+        cutoff := server_cutoff;
+    END IF;
+
     IF OLD.at >= cutoff THEN
         RAISE EXCEPTION 'admin_audit rows newer than the retention cutoff are immutable'
             USING ERRCODE = 'restrict_violation';
@@ -813,6 +847,47 @@ $$;
 CREATE TRIGGER purge_tombstones_no_update
     BEFORE UPDATE ON purge_tombstones
     FOR EACH ROW EXECUTE FUNCTION umc_purge_tombstone_update_guard();
+
+-- purge_ops: THE STATE THE TOMBSTONE GUARD TRUSTS MUST ITSELF BE EARNED.
+--
+-- The guard above authorises a tombstone rewrite whenever ANY purge_ops row for that event
+-- says `finalizing`. That made the tombstone guard circular: the serving role holds UPDATE on
+-- purge_ops, so a stolen credential could simply
+--     UPDATE purge_ops SET state = 'finalizing' WHERE event_id = '<any event>';
+-- and then rewrite that event's permanent tombstone (`actor`, `purged_at`, `counts_json`) —
+-- precisely the forgery the guard exists to prevent, reached by one extra statement.
+--
+-- The transition into `finalizing` is therefore restricted to the documented forward step.
+-- `b2_purge.go` reaches it exactly once, with
+--     UPDATE purge_ops SET state='finalizing' WHERE op_id=? AND state IN ('mapping','finalizing')
+-- after the telemetry and mapping deletions have actually committed, so the legitimate path is
+-- untouched. Reaching `finalizing` now requires walking the purge, which performs the
+-- deletions the purge is authorised to perform anyway; it can no longer be asserted directly.
+--
+-- Only the entry into `finalizing` is constrained. `purging -> mapping` and the terminal
+-- `completed` transition are left alone because the shipped resume path rewrites them from a
+-- persisted op, and constraining them would turn a crash-resume into a permanent failure.
+CREATE OR REPLACE FUNCTION umc_purge_ops_state_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.state <> 'finalizing' THEN
+        RETURN NEW;
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        RAISE EXCEPTION 'a purge cannot START in the finalizing state; it must be reached from mapping'
+            USING ERRCODE = 'restrict_violation';
+    END IF;
+    IF OLD.state NOT IN ('mapping', 'finalizing') THEN
+        RAISE EXCEPTION 'purge_ops may enter finalizing only from mapping (was %)', OLD.state
+            USING ERRCODE = 'restrict_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER purge_ops_state_forward_only
+    BEFORE INSERT OR UPDATE ON purge_ops
+    FOR EACH ROW EXECUTE FUNCTION umc_purge_ops_state_guard();
 
 -- The DELETE guard is ROW-level because the exception is per EVENT: only the rows of an event
 -- that is actually being purged may be deleted, and a statement-level guard cannot see which

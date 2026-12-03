@@ -33,6 +33,23 @@ import (
 
 // SecurityFactReflected implements the recovery observer contract.
 func (s *Store) SecurityFactReflected(ctx context.Context, action, target string) (bool, error) {
+	parsed := ParseSecurityFactTarget(target)
+	if parsed.Precise() {
+		// A v2 target names the exact object, so the question is answerable without
+		// approximating. This branch is what makes a restore provable rather than inferred.
+		switch action {
+		case "key_revoked":
+			if parsed.Key == "" {
+				return false, nil
+			}
+			return s.keyRevokedReflected(ctx, parsed.Node, parsed.Key)
+		case "enroll_token_revoked":
+			if parsed.Token == "" {
+				return false, nil
+			}
+			return s.enrollTokenRevokedReflected(ctx, parsed.Event, parsed.Token)
+		}
+	}
 	switch action {
 	case "node_revoked":
 		// Target is the node id.
