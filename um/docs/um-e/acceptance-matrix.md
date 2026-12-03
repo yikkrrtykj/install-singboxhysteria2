@@ -1,6 +1,6 @@
 # UM-E acceptance matrix — current gate status
 
-**Bound to implementation HEAD `7f2a15cc` (the last commit that changed CODE; gate results observed before it cannot be claimed for it)** (contract 14 §9). Where this page and the acceptance matrix disagree, the matrix wins.
+**Bound to implementation HEAD `77a5fda4` (the last commit that changed CODE; gate results observed before it cannot be claimed for it)** (contract 14 §9). Where this page and the acceptance matrix disagree, the matrix wins.
 
 Recorded at implementation HEAD (see PR #140; the matrix is re-bound at the final
 HEAD). Contract baseline: PR #139 merged as `51ceef37`.
