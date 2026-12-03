@@ -1,5 +1,16 @@
 # E1 capacity — the decision, quantified
 
+> **Historical record: the decision below was taken.** The Owner chose **Option A**
+> — raise the planning basis — rather than move the default cadence to 120 s. The
+> PostgreSQL budget is now **32 GiB active / 64 GiB active+archive** with the 60 s
+> default retained (`docs/um/um-127/15-postgresql-capacity-amendment.md`), and the
+> acceptance run against it is
+> [`e1-post-partition-acceptance.md`](e1-post-partition-acceptance.md).
+>
+> Read the rest of this page as the analysis that produced that choice, not as a
+> current gate: every "FAIL" below is measured against the **withdrawn 5 GiB**
+> basis.
+
 The frozen active planning basis is **5 GiB**. Measured PostgreSQL cost is **1,370.1
 bytes per snapshot row** (payload ≈ 807 B; the rest is tuple header, index and page
 overhead). This document turns that measurement into the exact choices available,

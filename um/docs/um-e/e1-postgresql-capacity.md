@@ -1,5 +1,17 @@
 # UM-E E1 — PostgreSQL capacity measurement (E1 baseline)
 
+> **Historical record, kept unedited below.** This page measures the PostgreSQL cost
+> per row and argues against the **5 GiB** planning basis that was frozen at the time.
+> The Owner has since re-based the PostgreSQL budget to **32 GiB active / 64 GiB
+> active+archive** (`docs/um/um-127/15-postgresql-capacity-amendment.md`), so the
+> "FAIL against 5 GiB" verdicts below are **superseded as a gate** and remain here as
+> the evidence the new basis was derived from. The per-row figures (1,220.9 B and
+> 1,370.1 B) are still the measured numbers; only the basis they were compared to
+> changed.
+>
+> The acceptance run against the amended basis is
+> [`e1-post-partition-acceptance.md`](e1-post-partition-acceptance.md).
+
 Status: **MEASURED SAMPLE + EXPLICIT PROJECTION. NOT A CAPACITY PASS.**
 Recorded: 2026-11-30, local isolated PostgreSQL 17.8 (Windows/amd64, 24 logical CPUs,
 `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`).
