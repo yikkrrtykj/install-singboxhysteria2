@@ -726,16 +726,35 @@ func (s *Store) ApplyTransport(ctx context.Context, nodeID string, attempt proto
 	}
 	op := newTxOperation()
 	var out protocol.Result
+	// conflictErr carries a DECIDED protocol refusal out of the attempt.
+	//
+	// A conflict is not a failed transaction: the attempt committed nothing, the protocol
+	// evaluated the message and reached an outcome, and the caller needs that outcome to answer
+	// the node (stale generation, boot identity mismatch, sequence gap). Returning a zero
+	// Result here would erase the decision the protocol just made — which is a regression the
+	// retry wiring introduced and the B1 transport conformance suite caught. A transaction
+	// FAILURE, by contrast, must still return no Result at all, so the two are kept apart.
+	var conflictErr error
 	err = s.runBoundedWrite(ctx, op, func(ctx context.Context, op txOperation) error {
 		res, err := s.applyTransportOnce(ctx, op, nodeID, a, genValue, seqValue, apply)
+		out = res
 		if err != nil {
+			var conflict *TransportConflictError
+			if errors.As(err, &conflict) {
+				// Decided, not failed: do not retry, but keep the outcome.
+				conflictErr = err
+				return nil
+			}
 			return err
 		}
-		out = res
 		return nil
 	}, func(ctx context.Context) (bool, error) {
 		return s.landedWrite(ctx, nodeID, a)
 	})
+	if conflictErr != nil {
+		// The attempt was decided against the node. Report the outcome AND the reason.
+		return out, conflictErr
+	}
 	if err != nil {
 		// A failed operation never reports a Result: no caller may mistake a
 		// rolled-back or abandoned attempt for a committed success.

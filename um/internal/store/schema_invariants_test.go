@@ -221,6 +221,19 @@ func TestPurgeExceptionAllowsMappingDelete(t *testing.T) {
 		VALUES ($1, $2, 3, $3, $4)`, eventID, windowsNode, RouteTokenAReality, linuxNode); err != nil {
 		t.Fatalf("seed mapping entry v3: %v", err)
 	}
+	// The entry into `finalizing` now requires the CONSUMED confirmation receipt that the
+	// preview→confirm handshake issues (E6.1: anchoring on the op row alone let a serving
+	// credential forge a purge by walking the state machine). This test is about the TRIGGER's
+	// `finalizing` branch, so it seeds the receipt the handshake would have issued, consumed by
+	// this op. That is the same authorisation a real purge presents — omitting it would make
+	// this test assert the absence of a control rather than the trigger's behaviour.
+	if _, err := st.DBForTest().ExecContext(ctx, `
+		INSERT INTO purge_confirmations(confirmation_id, event_id, actor, action,
+		       state_fingerprint, issued_at, expires_at, consumed_at, consumed_by_op_id)
+		VALUES ($1, $2, 'test', 'event_purge', 'fp', $3, $4, $3, $5)`,
+		"5a000000-5555-4555-8555-000000000004", eventID, now, now+900, opID); err != nil {
+		t.Fatalf("seed the consumed purge receipt: %v", err)
+	}
 	if _, err := st.DBForTest().ExecContext(ctx,
 		`UPDATE purge_ops SET state = 'finalizing' WHERE op_id = $1`, opID); err != nil {
 		t.Fatalf("advance purge to finalizing: %v", err)

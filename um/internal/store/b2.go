@@ -1186,16 +1186,28 @@ func (s *Store) ApplyIngest(
 		outResult      protocol.Result
 		outDisposition ReportDisposition
 	)
+	// conflictErr carries a DECIDED protocol refusal out of the attempt, exactly as
+	// ApplyTransport does: a conflict is not a failed transaction, and the caller needs the
+	// outcome to answer the node. A transaction FAILURE still returns no Result at all.
+	var conflictErr error
 	err := s.runBoundedWrite(ctx, op, func(ctx context.Context, op txOperation) error {
 		res, disp, err := s.applyIngestOnce(ctx, op, nodeID, a, precheck, apply)
+		outResult, outDisposition = res, disp
 		if err != nil {
+			var conflict *TransportConflictError
+			if errors.As(err, &conflict) {
+				conflictErr = err
+				return nil
+			}
 			return err
 		}
-		outResult, outDisposition = res, disp
 		return nil
 	}, func(ctx context.Context) (bool, error) {
 		return s.landedWrite(ctx, nodeID, a)
 	})
+	if conflictErr != nil {
+		return outResult, outDisposition, conflictErr
+	}
 	if err != nil {
 		return protocol.Result{}, "", err
 	}
