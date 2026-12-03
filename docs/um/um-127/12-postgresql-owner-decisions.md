@@ -174,3 +174,11 @@ Go and Vue3/TS/Vite/uPlot components stand as recorded.
 5. This record becomes binding on the published baseline only through the normal
    merge process on a reviewed PR. Until then it is an Open/Draft amendment whose
    authority derives from the Owner directive text in §1 — not from being merged.
+## 7. Amendments to this register
+
+| Amendment | Date | Effect |
+| --- | --- | --- |
+| [15-postgresql-capacity-amendment.md](15-postgresql-capacity-amendment.md) | 2026-12-03 | Re-bases the **PostgreSQL planning budget** to 32 GiB active / 64 GiB active+archive, keeps the 60 s default cadence (30 s for high-frequency events) inside the unchanged 30–300 s range, withdraws the 40 GB disk assumption for PostgreSQL, and re-points the historical 24 GB size gate. Retention, dedupe, audit/tombstone retention, node/event quotas, ledger rules and all wire protocols are **unchanged**. |
+
+An amendment recorded here overrides only the specific numbers it names. It does
+not inherit, extend or broaden any approval in §1, and it remains subject to §6.

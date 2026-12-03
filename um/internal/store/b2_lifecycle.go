@@ -31,15 +31,26 @@ const (
 	PurgeTombstoneSeconds         = 180 * 24 * 60 * 60
 	SecurityRetentionSeconds      = 180 * 24 * 60 * 60
 
-	MaxActiveNodesAllEvents   = 150 // 40 GB policy-B hard quota
+	MaxActiveNodesAllEvents   = 150 // frozen policy-B hard quota (unchanged by 15)
 	MaxActiveNodesPerEvent    = 100
 	MaxArchivedEventsWithData = 10
 	MaxEventsCatalog          = 50
 
-	// Overlap planning constants (explicit bytes, not a promise about SQLite disk
-	// size). Active-only planning payload basis is 5 GiB; policy-B worst case is
-	// capped at 2x, i.e. 10 GiB of projected telemetry payload.
-	ActiveOnlyPlanningPayloadBytes int64 = 5 * 1024 * 1024 * 1024
+	// Overlap planning constants (explicit bytes, not a promise about physical
+	// disk size).
+	//
+	// The 5 GiB / 10 GiB pair was written for the SQLite design. PostgreSQL stores
+	// the same logical rows at a measured 1,370.1 B per snapshot row, which projects
+	// to 8.93 GiB at the contract's 60 s planning cadence — 1.79x the old basis.
+	// Owner Decision A of 2026-12-03 re-based the PostgreSQL planning budget to
+	// 32 GiB active / 64 GiB active+archive, keeping the 60 s default cadence and
+	// leaving the 2x multiplier, every retention window and every quota untouched.
+	// Normative: docs/um/um-127/15-postgresql-capacity-amendment.md.
+	//
+	// These are DESIGN BUDGETS. They are not evidence that a deployment stays
+	// inside them: E1 remains NOT PASS until measured at the amended shape.
+	ActiveOnlyPlanningPayloadBytes int64 = 32 * 1024 * 1024 * 1024
+	CombinedPlanningPayloadBytes   int64 = 64 * 1024 * 1024 * 1024
 	OverlapBudgetMultiplier        int64 = 2
 )
 
