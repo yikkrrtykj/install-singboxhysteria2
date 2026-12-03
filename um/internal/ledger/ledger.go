@@ -135,7 +135,24 @@ type Ledger struct {
 	seq     int64
 	head    string
 	records int64
+	// ops remembers the operation identities whose facts this process already made
+	// durable, so a REPLAYED database transaction does not append the same fact
+	// twice. It is deliberately in memory only: persisting it would change the
+	// on-disk record format, and the file is the frozen security artefact. Losing it
+	// on restart degrades to the older head-equality protection in Append, which is
+	// exactly the behaviour that shipped before.
+	ops     map[string]struct{}
+	opOrder []string
 }
+
+// appliedOpWindow bounds the in-memory operation-identity memory.
+//
+// Retries happen within milliseconds of the failure they recover from, so a few
+// thousand identities cover every realistic window. The bound exists so a long-running
+// Center cannot grow this map without limit; evicting the oldest identity only means an
+// ancient replay falls back to head-equality, which is not a correctness risk for a
+// retry that can no longer be in flight.
+const appliedOpWindow = 4096
 
 // Open opens (or creates) the ledger at path and loads its head.
 //
@@ -243,11 +260,16 @@ type AppendInput struct {
 // body, Append returns that record and does not write a duplicate line. This
 // makes a retry after an ambiguous failure safe instead of forking the chain.
 func (l *Ledger) Append(input AppendInput) (Record, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.appendLocked(input)
+}
+
+// appendLocked is Append's body. The caller holds l.mu.
+func (l *Ledger) appendLocked(input AppendInput) (Record, error) {
 	if err := validateInput(input); err != nil {
 		return Record{}, err
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	record := Record{
 		Seq:       l.seq + 1,
 		At:        input.At,
@@ -657,6 +679,42 @@ func sameFactBody(a, b Record) bool {
 		a.DetailSHA == b.DetailSHA
 }
 
+// AppendFactOnce implements the store's idempotent-appender contract.
+//
+// It is AppendFact plus a stable operation identity: if this process has already made a
+// fact durable for opID, the replay is a no-op instead of a second line. That closes the
+// gap the head-equality check cannot close — a concurrent append moving the head between
+// the failed attempt and its replay.
+//
+// The on-disk record is unchanged; opID is never written to the ledger.
+func (l *Ledger) AppendFactOnce(opID string, at int64, kind, subject, detailSHA string) error {
+	if opID == "" {
+		// No identity means no idempotency guarantee; fall back rather than pretend.
+		return l.AppendFact(at, kind, subject, detailSHA)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, done := l.ops[opID]; done {
+		return nil
+	}
+	if err := l.appendFactLocked(at, kind, subject, detailSHA); err != nil {
+		return err
+	}
+	if l.ops == nil {
+		l.ops = make(map[string]struct{}, 64)
+	}
+	l.ops[opID] = struct{}{}
+	l.opOrder = append(l.opOrder, opID)
+	if len(l.opOrder) > appliedOpWindow {
+		evict := len(l.opOrder) - appliedOpWindow
+		for _, old := range l.opOrder[:evict] {
+			delete(l.ops, old)
+		}
+		l.opOrder = append(l.opOrder[:0], l.opOrder[evict:]...)
+	}
+	return nil
+}
+
 // AppendFact implements the store's ledgerAppender contract: it durably appends one
 // security fact and returns only after the record is fsynced. The store calls this
 // INSIDE the mutation transaction but BEFORE the database commit, which is what
@@ -666,6 +724,14 @@ func sameFactBody(a, b Record) bool {
 // actor in its audit trail, and the ledger's job is to prove WHICH facts happened,
 // not to duplicate RBAC attribution.
 func (l *Ledger) AppendFact(at int64, kind, subject, detailSHA string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.appendFactLocked(at, kind, subject, detailSHA)
+}
+
+// appendFactLocked is the shared body of AppendFact and AppendFactOnce. The caller holds
+// l.mu.
+func (l *Ledger) appendFactLocked(at int64, kind, subject, detailSHA string) error {
 	if subject == "" {
 		return fmt.Errorf("ledger: fact %q has no subject", kind)
 	}
@@ -677,7 +743,7 @@ func (l *Ledger) AppendFact(at int64, kind, subject, detailSHA string) error {
 		// interpret.
 		return fmt.Errorf("ledger: store fact kind %q has no external vocabulary mapping", kind)
 	}
-	_, err := l.Append(AppendInput{
+	_, err := l.appendLocked(AppendInput{
 		At:        at,
 		Actor:     "center",
 		Action:    action,

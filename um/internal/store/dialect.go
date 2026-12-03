@@ -53,8 +53,14 @@ func requireBoundedTable(table string) {
 }
 
 // batchDeleteSQL builds the bounded, oldest-first paged delete used by retention
-// and purge. SQLite pages by rowid; PostgreSQL pages by ctid, which is stable for
-// the duration of one statement and needs no primary key on the target table.
+// and purge. SQLite pages by rowid; PostgreSQL pages by (tableoid, ctid).
+//
+// `tableoid` is NOT optional. These tables are now partitioned, and a ctid is only
+// unique WITHIN one physical relation: partition A and partition B both have a row
+// at (0,1). A delete of the form `WHERE ctid IN (SELECT ctid …)` therefore matches
+// rows in every partition that happens to share that ctid — it deleted fresh rows
+// while aiming at expired ones, and the retention tests caught it. Pairing ctid with
+// tableoid makes the page address globally unique again.
 func batchDeleteSQL(d dialect, table, where string, batch int) string {
 	requireBoundedTable(table)
 	if d == dialectPostgres {
@@ -63,7 +69,8 @@ func batchDeleteSQL(d dialect, table, where string, batch int) string {
 		// retention contract) would not hold, and repeated runs could starve a row.
 		// Ordering by ctid is a stable physical order for the duration of one pass.
 		return fmt.Sprintf(
-			`DELETE FROM %[1]s WHERE ctid IN (SELECT ctid FROM %[1]s WHERE %[2]s ORDER BY ctid LIMIT %[3]d)`,
+			`DELETE FROM %[1]s t USING (SELECT tableoid, ctid FROM %[1]s WHERE %[2]s ORDER BY tableoid, ctid LIMIT %[3]d) s
+			  WHERE t.tableoid = s.tableoid AND t.ctid = s.ctid`,
 			table, where, batch)
 	}
 	return fmt.Sprintf(
@@ -76,7 +83,8 @@ func batchDeleteSQL(d dialect, table, where string, batch int) string {
 func boundedDeleteSQL(d dialect, table, where string) string {
 	requireBoundedTable(table)
 	if d == dialectPostgres {
-		return `DELETE FROM ` + table + ` WHERE ctid IN (SELECT ctid FROM ` + table + ` WHERE ` + where + ` LIMIT ?)`
+		return `DELETE FROM ` + table + ` t USING (SELECT tableoid, ctid FROM ` + table + ` WHERE ` + where + ` LIMIT ?) s
+		         WHERE t.tableoid = s.tableoid AND t.ctid = s.ctid`
 	}
 	return `DELETE FROM ` + table + ` WHERE rowid IN (SELECT rowid FROM ` + table + ` WHERE ` + where + ` ORDER BY rowid LIMIT ?)`
 }

@@ -73,6 +73,20 @@ type ledgerAppender interface {
 	AppendFact(at int64, kind, subject, detailSHA string) error
 }
 
+// idempotentLedgerAppender is the OPTIONAL stronger contract: an appender that can
+// recognise a replay of a fact it has already made durable.
+//
+// The store needs this for E2.6. A retried transaction replays its ledger append, and the
+// fact may already be on disk from the attempt that failed after the fsync. `opID` is the
+// stable identity of the logical write, so the appender can answer "already applied"
+// without comparing against the chain head (which a concurrent append could have moved).
+//
+// *ledger.Ledger implements it. An appender that does not is still usable — it simply gets
+// the older, head-equality-only protection.
+type idempotentLedgerAppender interface {
+	AppendFactOnce(opID string, at int64, kind, subject, detailSHA string) error
+}
+
 // LedgerAppender is the EXPORTED form of the appender contract, so a caller outside
 // this package (the Center, and integration tests that need to observe the seam) can
 // supply one. It is identical to the internal interface by construction.

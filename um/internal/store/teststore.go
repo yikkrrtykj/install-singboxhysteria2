@@ -131,6 +131,7 @@ func OpenForTest(tb testing.TB) (st *Store, reopen func() *Store) {
 	if err != nil {
 		tb.Fatalf("open postgres test store: %v", err)
 	}
+	materializeTestPartitions(tb, first)
 	tb.Cleanup(func() { _ = first.Close() })
 	return first, func() *Store {
 		next, err := OpenPostgres(ctx, PGConfig{DSN: scoped, MaxConns: 12, MinIdle: 2})
@@ -147,6 +148,91 @@ func OpenForTestOnly(tb testing.TB) *Store {
 	tb.Helper()
 	st, _ := OpenForTest(tb)
 	return st
+}
+
+// materializeTestPartitions gives the fixtures a home.
+//
+// Production ships a retention-bounded partition window (active 30 d + archive
+// tail 30 d + slack, see PartitionCoverage) because a row older than that cannot
+// legitimately exist: retention deletes it, and a spool replay is bounded to days.
+// Many fixtures, however, drive the store with a frozen historical clock (a fixed
+// `now` in 2023, or an absolute epoch) to make retention arithmetic reproducible.
+// Those rows are legitimate *test* inputs but fall outside the production window.
+//
+// Materialising a wider window here keeps the production boundary honest instead of
+// widening it for everyone: the tests still exercise the real partitioned schema and
+// the real insert path, they simply have partitions for the years their fixtures
+// use. The fail-closed behaviour for a genuinely out-of-window row is asserted
+// separately, on the shipped window, by TestPartitionInsertFailsClosed.
+func materializeTestPartitions(tb testing.TB, st *Store) {
+	tb.Helper()
+	// A deliberately small set of anchors rather than one wide span: partition
+	// creation is not free, and the fixtures only use a handful of clocks. Adding a
+	// span of years here would cost more per test than the assertions it enables.
+	//
+	// This list is the set of months the existing fixtures actually use. A new
+	// fixture with a new clock will fail loudly with SQLSTATE 23514 ("no partition
+	// of relation … found"), which is the correct, diagnosable behaviour: add the
+	// month here rather than widening the window for everyone.
+	anchors := []time.Time{
+		// The zero-epoch edge case: a fixture stores collected_at = 0 to prove it is
+		// never silently rewritten into a bucket key.
+		time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC),
+		// Absolute fixture epochs used across the suites.
+		time.Date(2004, 1, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2005, 3, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2009, 2, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2017, 7, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2020, 9, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC),
+		// The frozen fixture clock 1_700_000_000 (2023-11-14) plus every month its
+		// relative offsets reach: -400 d, -90 d, -40 d, +90 d, +180 d.
+		time.Date(2023, 5, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2023, 8, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2023, 9, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2023, 10, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2023, 11, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2023, 12, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2024, 5, 1, 0, 0, 0, 0, time.UTC),
+		// 1_902_150_000, used by the traffic boundary fixtures.
+		time.Date(2030, 3, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2030, 4, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2030, 5, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2030, 6, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2030, 7, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2033, 5, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2038, 1, 1, 0, 0, 0, 0, time.UTC),
+	}
+
+	seen := map[int64]bool{}
+	ctx := context.Background()
+	tx, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		tb.Fatalf("begin test partition transaction: %v", err)
+	}
+	for _, month := range anchors {
+		m := utcMonthStart(month)
+		if seen[m.Unix()] {
+			continue
+		}
+		seen[m.Unix()] = true
+		for _, table := range partitionedTables {
+			stmt, err := CreatePartitionSQL(table.Name, m)
+			if err != nil {
+				_ = tx.Rollback()
+				tb.Fatalf("build test partition: %v", err)
+			}
+			if _, err := tx.ExecContext(ctx, stmt); err != nil {
+				_ = tx.Rollback()
+				tb.Fatalf("materialize test partition: %v\n%s", err, stmt)
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		tb.Fatalf("commit test partitions: %v", err)
+	}
 }
 
 func testSuffix(tb testing.TB) string {
@@ -234,6 +320,7 @@ func OpenForTestAt(tb testing.TB, key string) *Store {
 	if err != nil {
 		tb.Fatalf("open postgres test store at %q: %v", key, err)
 	}
+	materializeTestPartitions(tb, st)
 	tb.Cleanup(func() { _ = st.Close() })
 	return st
 }

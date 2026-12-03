@@ -503,7 +503,7 @@ func (t *Tx) AbortRotationTx(ctx context.Context, nodeID, nonce string, now int6
 		RotationAborted, nodeID, nonce); err != nil {
 		return fmt.Errorf("store: abort rotation: %w", err)
 	}
-	if _, err := appendLedgerTx(ctx, t.tx, t.store, now, "rotation_aborted", nodeID, ledgerDetailHash(nonce+"|"+r.NewKeyID)); err != nil {
+	if _, err := appendLedgerTx(ctx, t.tx, t.store, now, "rotation_aborted", nodeID, ledgerDetailHash(nonce+"|"+r.NewKeyID), t.op); err != nil {
 		return err
 	}
 	return nil
@@ -513,7 +513,7 @@ func (t *Tx) AbortRotationTx(ctx context.Context, nodeID, nonce string, now int6
 // It must be used instead of Store.AppendLedger while a transaction is open (the
 // store has one SQLite writer connection).
 func (t *Tx) AppendLedger(ctx context.Context, at int64, kind, subject, detailSHA string) error {
-	_, err := appendLedgerTx(ctx, t.tx, t.store, at, kind, subject, detailSHA)
+	_, err := appendLedgerTx(ctx, t.tx, t.store, at, kind, subject, detailSHA, t.op)
 	return err
 }
 
@@ -580,7 +580,7 @@ func (t *Tx) CreateRotationTx(ctx context.Context, r RotationRecord, newPublicKe
 		}
 		return fmt.Errorf("store: create rotation: %w", err)
 	}
-	if _, err := appendLedgerTx(ctx, t.tx, t.store, r.CreatedAt, "rotation_started", r.NodeID, ledgerDetailHash(r.Nonce+"|"+keyID)); err != nil {
+	if _, err := appendLedgerTx(ctx, t.tx, t.store, r.CreatedAt, "rotation_started", r.NodeID, ledgerDetailHash(r.Nonce+"|"+keyID), t.op); err != nil {
 		return err
 	}
 	return nil
@@ -621,7 +621,7 @@ func (t *Tx) ConfirmRotationTx(ctx context.Context, nodeID, nonce string, now in
 	}
 	r.State = RotationConfirmed
 	r.ConfirmedAt = &now
-	if _, err := appendLedgerTx(ctx, t.tx, t.store, now, "rotation_confirmed", nodeID, ledgerDetailHash(nonce+"|"+r.NewKeyID)); err != nil {
+	if _, err := appendLedgerTx(ctx, t.tx, t.store, now, "rotation_confirmed", nodeID, ledgerDetailHash(nonce+"|"+r.NewKeyID), t.op); err != nil {
 		return RotationRecord{}, err
 	}
 	return r, nil
@@ -1088,7 +1088,19 @@ func ledgerDetailHash(value string) string {
 // so the Center can never report a security change the authority did not record.
 // The reverse (ledger written, DB commit fails) is safe: the fact stays pending and
 // the restore gate quarantines.
-func appendLedgerTx(ctx context.Context, tx *sql.Tx, store *Store, at int64, kind, subject, detailSHA string) (string, error) {
+//
+// RETRY SAFETY (E2.6): the optional `ops` argument carries the stable operation
+// identity of the logical write this fact belongs to. A caller inside a retried
+// transaction MUST pass it (`t.op`, or the `op` handed to the attempt closure). When it
+// is supplied, an appender that supports idempotent append recognises a replay of a fact
+// it already made durable and does not write a second line — so replaying a transaction
+// that failed after the ledger fsync cannot fork the authority. Omitting it is only
+// correct for a write that is never retried; the fact is then appended unconditionally.
+func appendLedgerTx(ctx context.Context, tx *sql.Tx, store *Store, at int64, kind, subject, detailSHA string, ops ...txOperation) (string, error) {
+	op := txOperation{ID: newOperationID(), At: at}
+	if len(ops) > 0 {
+		op = ops[0]
+	}
 	prev := ledgerGenesisHash
 	err := tx.QueryRowContext(ctx, `SELECT entry_hash FROM security_ledger ORDER BY seq DESC LIMIT 1`).Scan(&prev)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -1101,11 +1113,25 @@ func appendLedgerTx(ctx context.Context, tx *sql.Tx, store *Store, at int64, kin
 		return "", fmt.Errorf("store: append ledger entry: %w", err)
 	}
 	if store != nil && store.ledgerAppender != nil {
-		if err := store.ledgerAppender.AppendFact(at, kind, subject, detailSHA); err != nil {
+		if err := store.appendIndependentFact(op, at, kind, subject, detailSHA); err != nil {
 			return "", fmt.Errorf("store: append independent security ledger: %w", err)
 		}
 	}
 	return hash, nil
+}
+
+// appendIndependentFact forwards one fact to the independent ledger, using the
+// idempotent entry point when the appender provides one.
+//
+// The production appender (*ledger.Ledger) implements AppendFactOnce, so a replay of an
+// operation whose fact already reached disk is a no-op. A test double that only
+// implements the older contract still works: it gets the plain append, which is what it
+// has always received.
+func (s *Store) appendIndependentFact(op txOperation, at int64, kind, subject, detailSHA string) error {
+	if idem, ok := s.ledgerAppender.(idempotentLedgerAppender); ok {
+		return idem.AppendFactOnce(op.ID, at, kind, subject, detailSHA)
+	}
+	return s.ledgerAppender.AppendFact(at, kind, subject, detailSHA)
 }
 
 // ReportDisposition is the payload-level disposition returned after transport
@@ -1150,6 +1176,42 @@ func (s *Store) ApplyIngest(
 	if _, err := numericToInt64("seq", a.Seq); err != nil {
 		return protocol.Result{}, "", err
 	}
+	op := newTxOperation()
+	var (
+		outResult      protocol.Result
+		outDisposition ReportDisposition
+	)
+	err := s.runBoundedWrite(ctx, op, func(ctx context.Context, op txOperation) error {
+		res, disp, err := s.applyIngestOnce(ctx, op, nodeID, a, precheck, apply)
+		if err != nil {
+			return err
+		}
+		outResult, outDisposition = res, disp
+		return nil
+	}, func(ctx context.Context) (bool, error) {
+		return s.landedWrite(ctx, nodeID, a)
+	})
+	if err != nil {
+		return protocol.Result{}, "", err
+	}
+	return outResult, outDisposition, nil
+}
+
+// applyIngestOnce runs exactly one attempt of ApplyIngest inside its own transaction.
+//
+// It is separated from the retry engine so that a replay re-runs EVERYTHING: the
+// authorization precheck, the configuration read, the protocol evaluation and the
+// payload callback. A replay therefore re-decides authorization and identity against the
+// new transaction rather than inheriting a decision made by the aborted one — which is
+// what contract 13 §7.3 requires and what makes retrying an authenticated write safe.
+func (s *Store) applyIngestOnce(
+	ctx context.Context,
+	op txOperation,
+	nodeID string,
+	a protocol.Attempt,
+	precheck func(*Tx) error,
+	apply func(*Tx) (ReportDisposition, error),
+) (protocol.Result, ReportDisposition, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return protocol.Result{}, "", fmt.Errorf("store: begin ingest transaction: %w", err)
@@ -1160,7 +1222,7 @@ func (s *Store) ApplyIngest(
 			_ = tx.Rollback()
 		}
 	}()
-	t := &Tx{tx: tx, dialect: s.dialect}
+	t := &Tx{tx: tx, dialect: s.dialect, store: s, op: op}
 	if precheck != nil {
 		if err := precheck(t); err != nil {
 			return protocol.Result{}, "", err
@@ -1195,7 +1257,11 @@ func (s *Store) ApplyIngest(
 		if err != nil {
 			return protocol.Result{}, "", err
 		}
-		now := nowUnix()
+		// The write-time clock is the OPERATION's clock, fixed before the first
+		// attempt. Recomputing it per attempt would let a replay stamp the same
+		// security fact with a different timestamp, which the ledger could not
+		// recognise as a repeat and would therefore append twice.
+		now := op.At
 		// Contract 13 §6 fixes the lock order: nodes (2) BEFORE node_boot (3). Take the
 		// nodes row FIRST so this transaction acquires locks in the documented order.
 		//
@@ -1233,7 +1299,7 @@ func (s *Store) ApplyIngest(
 		}
 		if result.AuditGap && current.HighestGen > 0 {
 			if _, err := appendLedgerTx(ctx, tx, s, now, "boot_generation_gap", nodeID,
-				ledgerDetailHash(fmt.Sprintf("%d->%d", current.HighestGen, a.Gen))); err != nil {
+				ledgerDetailHash(fmt.Sprintf("%d->%d", current.HighestGen, a.Gen)), op); err != nil {
 				return protocol.Result{}, "", err
 			}
 		}
@@ -1255,7 +1321,7 @@ func (s *Store) ApplyIngest(
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return protocol.Result{}, "", fmt.Errorf("store: commit ingest transaction: %w", err)
+		return protocol.Result{}, "", fmt.Errorf("store: commit ingest transaction: %w", markAmbiguousCommit(err))
 	}
 	committed = true
 	return result, disposition, nil
@@ -1300,8 +1366,17 @@ func (t *Tx) StoreSnapshotTx(ctx context.Context, rec SnapshotRecord) (ReportDis
 		// including the durable high-water commit — would return 503 instead of the
 		// frozen `duplicate` disposition. With DO NOTHING the statement is a no-op
 		// and the transaction stays usable.
+		//
+		// The conflict target changed with partitioning (migration 2): a unique
+		// constraint on a partitioned table must contain the partition key, so the
+		// target is (node_id, report_id, collected_at) rather than (node_id,
+		// report_id). That still catches a replay of the SAME report (a replay
+		// carries the same collected_at). A reused report_id with a DIFFERENT
+		// collected_at is caught by the global `report_dedupe` row, which is
+		// inserted earlier in this same transaction and is not partitioned — that
+		// is the ADR §12.2 enforcement point, not this constraint.
 		err = t.tx.QueryRowContext(ctx,
-			insertSQL+" ON CONFLICT (node_id, report_id) DO NOTHING RETURNING id",
+			insertSQL+" ON CONFLICT (node_id, report_id, collected_at) DO NOTHING RETURNING id",
 			rec.NodeID, rec.EventID, rec.NodeClass, rec.ReportID, rec.CollectedAt, rec.ReceivedAt,
 			rec.BodySHA256, rec.Payload).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {

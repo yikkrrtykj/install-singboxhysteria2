@@ -1,4 +1,4 @@
-# UM-E — Final status and the one decision that blocks qualification
+# UM-E — Final status: what is proven, and the four gates that are not
 
 **Bound to implementation HEAD `23d4376e` (the last commit that changed CODE; docs-only commits after it add no behaviour change, so the gate results remain bound to it)** (contract 14 §9). Where this page and the acceptance matrix disagree, the matrix wins.
 
@@ -39,13 +39,15 @@ Every item below has a **passing, reproducible gate** recorded in
 | **E5 real Windows GUI client (Clash Verge Rev / Mihomo)** | No real client/GUI available in this environment. The Windows *service* contract (SCM/DPAPI/R1) is covered by `windows-service-r1-lab`; the GUI client is not. | **Environment** |
 | **WAL archiving / PITR** | **RESOLVED — drilled and PASSING.** The earlier "no `pg_basebackup` ⇒ cannot drill" conclusion was **wrong**: `pg_backup_start` / `pg_backup_stop` / `pg_switch_wal` are present, and continuous archiving works with `archive_mode=on`. `um/deploy/lab/pitr_drill.py` performs the full chain on an isolated cluster and **passes**: base backup taken, WAL archived, cluster destroyed uncleanly, backup restored, WAL replayed to a recorded LSN, and the state asserted — **rows inside the backup present, the row written before the target present, and the row written AFTER the target absent**, with the cluster promoted. | **VERIFIED-IN-ISOLATION** |
 | **24-hour soak** | Only 1-hour runs were performed (twice). 24 h was not reached. | **Time budget** |
-| **Partitioning — NORMATIVE and NOT IMPLEMENTED** | Contract `11` §12.1 requires range partitioning by `collected_at` for `snapshots`, `report_metrics`, `report_event_reports`, `report_events`, `traffic_observation_reports` and `traffic_observations`. The shipped schema has **no partitioned table**. An earlier revision of this document called this "an optional physical optimisation" — that was **wrong**: §12.2 is the rule that partitioning may never be the sole enforcer of global identity; §12.1 states which tables ARE partitioned. The work is real: `snapshots.id` must gain `collected_at` in its PK, the two FKs to it become unenforceable and must be downgraded to transaction + periodic integrity query (§12.2 consequence 2), retention must use DROP/DETACH PARTITION with the §12.3 guard, and the migration tool plus the test suite assume the current shape. **The DESIGN is now proven** by `um/deploy/lab/partitioning_design_drill.py` on a scratch schema: partitioned parent with `(id, collected_at)` PK, monthly partitions, the §12.3 drop guard refusing a live partition, `DROP` removing exactly that month's rows, the integrity query that replaces the dropped FK detecting a dangling reference, and §12.2 global identity enforced on `report_dedupe`. **What remains is enabling it for the shipped schema** — still real work, not a flag. | **NOT IMPLEMENTED (normative deviation; design proven)** |
+| **Partitioning — NORMATIVE, NOW IMPLEMENTED** | **IMPLEMENTED + VERIFIED-IN-ISOLATION.** Migration 2 converts `snapshots`, `report_metrics`, `report_event_reports`, `report_events`, `traffic_observation_reports` and `traffic_observations` to monthly UTC range partitions on `collected_at`, for a fresh database and for a populated one through the same statements. The three FKs partitioning makes unenforceable are dropped and replaced by the recorded downgrade (`14` §3.3) plus `PartitionIntegrityQuery`, which has its own detector test. A missing partition **fails closed** (SQLSTATE 23514, nothing stored, no DEFAULT partition to absorb it). The §13.2 drop guard refuses a partition that still holds a row inside the window, an archived event inside its `T+30 d` tail, or an event with a purge in flight, and every permitted drop writes an `admin_audit` row and a `retention_runs` row. DDL is migrator-only (`cmd/um-pg-maintain`); the runtime cannot create or drop a partition. Eight gates pass on PostgreSQL 17.8 — see `um/docs/um-e/partitioning.md`. |
 | **CLI tests (`cmd/um-center/{admin,auth}_cli_test.go`, `cmd/um-agent/status_test.go`) on PostgreSQL** | Attempted and **reverted deliberately**. The CLI itself is already engine-aware (`store.Open` dispatches on the DSN), so the production path IS covered elsewhere. Porting the *tests* needs the assertion side and the CLI process to open the **same** PostgreSQL schema: the test harness isolates each test in a private schema (`OpenForTestAt`), while the CLI connects with a plain DSN and therefore lands in the default `search_path`. Making them agree requires passing a schema-scoped DSN (or a `search_path` option) into the CLI — a real change to the CLI's test surface, not a one-line port. The CLI behaviour it asserts (bootstrap/recovery/key-init/master-key mismatch) is already exercised on PostgreSQL through `internal/web` and `internal/store`. Recorded so this is not re-attempted blindly. |
 | **Host install / upgrade / rollback drill; off-host backup custody** | No production host and no remote destination are authorised (PRODUCTION HOLD; no paid/remote resource). | **Owner boundary** |
 
-## The one decision that blocks qualification
+## The capacity decision — RESOLVED by Owner amendment
 
-**The frozen 5 GiB active planning basis does not fit measured PostgreSQL cost.**
+**The frozen 5 GiB active planning basis did not fit measured PostgreSQL cost, and
+the Owner re-based it on 2026-12-03.** The analysis below is kept because it is the
+evidence the decision rests on; the resolution is recorded after it.
 
 - Measured: **1,370.1 bytes per snapshot row** (payload ≈ 807 B, so ≈ 45 % is per-row
   overhead), projecting to **8.27 GiB** for `snapshots` alone at the contract's 60 s
@@ -55,7 +57,7 @@ Every item below has a **passing, reproducible gate** recorded in
 - **Cadence is the only lever that closes the gap**: at **300 s** the same table
   projects to **≈1.65 GiB**, comfortably inside 5 GiB.
 
-The options are therefore genuinely narrow, and now **quantified per cadence** in
+The options were therefore genuinely narrow, and **quantified per cadence** in
 `e1-capacity-decision.md`:
 
 | Cadence | Total projection | vs 5 GiB |
@@ -72,8 +74,20 @@ The options are therefore genuinely narrow, and now **quantified per cadence** i
    passes the existing 5 GiB basis with headroom. **Recommended: 120 s.**
 3. Option C — re-scope payload/retention (weakens a contract; not recommended).
 
-All three require the Owner. **The contract basis was NOT relaxed by this work** — it
-is reported as failing instead, with the arithmetic exposed.
+**Resolution (Owner Decision A, 2026-12-03).** The Owner rejected forcing the
+default cadence to 120 s merely to fit a number written for SQLite, and amended the
+PostgreSQL planning budget to **32 GiB active / 64 GiB active+archive**, with 60 s
+default, 30 s for high-frequency events, the 30–300 s legal range unchanged, 150
+global / 100 per-event nodes unchanged, 30 d active + `T+30 d` policy-B tail
+unchanged. The amendment is
+`docs/um/um-127/15-postgresql-capacity-amendment.md`; it also withdraws the 40 GB
+disk assumption for PostgreSQL (it cannot hold 64 GiB plus two local backups),
+re-points the historical 24 GB SQLite→PG trigger, and fixes the capacity accounting
+basis so a later E1 run is checkable.
+
+**This is a budget, not a result.** E1 remains **NOT PASS** until measured on the
+partitioned schema at the amended shape (§6 of the amendment). A constant change is
+not a capacity claim, and no PR may describe it as one.
 
 ## Boundary state (unchanged)
 
@@ -100,17 +114,31 @@ the correct one.
 
 What remains open:
 
-- **E1 is a measured FAIL of an approved basis** — an Owner decision (both resolutions
-  are measured: 120 s ⇒ 3.68 GiB, 300 s ⇒ 1.48 GiB, and both are inside the contract's
-  allowed 30–300 s range);
-- **real Windows GUI client** — not available in this environment;
-- **24 h soak** — in progress at the time of writing (1 h ×2 already pass); its result is
-  recorded in the evidence pack once complete, not inferred here;
+- **E1 capacity is a budget, not a measurement.** The basis is amended (32/64 GiB,
+  60 s default) but **no run exists at the amended shape on the partitioned schema**.
+  Until §6 of `15-postgresql-capacity-amendment.md` is executed, E1 is
+  `BASIS AMENDED / NOT MEASURED`.
+- **E2.6 — production transaction retry: NOT MET.** `WithTx` has a bounded
+  40001/40P01 loop, but it is **not** wired into `ApplyIngest` / `ApplyTransport`,
+  and there is no stable operation identity, no ambiguous-commit resolution and no
+  fault injection on the real path. This is unchanged by this round.
+- **E5.7 — security-ledger replay: NOT MET.** Quarantine still refuses an unsafe
+  restore, but there is still no callable, executable, verifiable fact replay with a
+  versioned fact schema. Unchanged by this round.
+- **E2 — disk-pressure enforcement: PARTIAL.** Measurement, alarms and the computed
+  decision ladder exist; the **actual controlled degradation** the ladder implies is
+  not implemented. Unchanged by this round.
+- **E6.1 — role/forensic integrity: PARTIAL.** The forensic guards and the role
+  matrix are implemented and CI-gated, but the specific adversarial re-verification
+  the Owner asked for (a real `umc_runtime` session trying to set the retention
+  cutoff itself, forge the purge-finalizing state, and delete unexpired audit rows)
+  has **not** been run as a dedicated gate. Unchanged by this round.
+- **real Windows GUI client** — not available in this environment.
+- **24 h soak** — only 1 h ×2 pass; the 24 h run has not been completed.
 - **off-host backup custody, host deployment drill, full privacy audit** — need
-  authorised resources;
-- **partitioning** — a NORMATIVE requirement of contract `11` §12.1 that is **NOT**
-  implemented (see the row above for the concrete blockers). This is the largest
-  remaining engineering deviation.
+  authorised resources.
 
-The work therefore stops at `UM-E GOAL BLOCKED / OWNER DECISION REQUIRED` on the
-capacity basis.
+The work therefore stops at **`UM-E MERGE BLOCKED / REMAINING TECHNICAL GATES
+DOCUMENTED`**: capacity and partitioning are closed, and four named technical gates
+(E2.6, E5.7, E2-disk, E6.1) remain open. They are listed here rather than absorbed
+into an "external environment" excuse, because they are internal engineering work.

@@ -237,6 +237,10 @@ type Tx struct {
 	// reach process-wide facilities — above all the INDEPENDENT security ledger,
 	// which must be appended (and fsynced) BEFORE the database commit.
 	store *Store
+	// op is the stable identity of the logical write this transaction belongs to.
+	// A replayed attempt carries the SAME op, so an append that already reached the
+	// independent ledger is recognised instead of being duplicated. See txretry.go.
+	op txOperation
 }
 
 // WithTx runs fn inside one SQLite transaction. On any error the transaction is
@@ -246,39 +250,26 @@ type Tx struct {
 // contractTransactionAttempts bounds the retry of a transaction that failed with a
 // retryable serialization/deadlock error (contract `14` E2.6: "bounded retry").
 //
-// SCOPE, stated precisely so it cannot be over-read: this is used by `WithTx`. The
-// production INGEST paths (`ApplyIngest`, `ApplyTransport`) open their own transactions and
-// have NO retry, because they append facts to the INDEPENDENT LEDGER and that append is
-// fsynced outside the database transaction — a retried transaction would append the same
-// fact twice. Contract `13` §7.3 requires a ledger re-read before retrying a security
-// mutation, which is not implemented. Contract gate E2.6 is therefore NOT MET; see the
-// acceptance matrix. Wiring this helper into ingest without that re-read would be a
-// correctness regression, not a fix.
+// SCOPE: this bound applies to `WithTx` AND to the two production write paths,
+// `ApplyIngest` and `ApplyTransport`. All three run through `runBoundedWrite` (txretry.go),
+// which is what makes replaying an ingest safe: the operation carries a stable identity
+// and write-time clock, the independent ledger append recognises a replay of a fact it
+// already fsynced, and an ambiguous commit is resolved against authoritative state instead
+// of being retried blindly.
 const contractTransactionAttempts = 3
 
 func (s *Store) WithTx(ctx context.Context, fn func(*Tx) error) error {
-	var lastErr error
-	for attempt := 1; attempt <= contractTransactionAttempts; attempt++ {
-		err := s.withTxOnce(ctx, fn)
-		if err == nil {
-			return nil
-		}
-		if !isRetryableTransactionError(err) {
-			return err
-		}
-		lastErr = err
-		if attempt == contractTransactionAttempts {
-			break
-		}
-		// Bounded backoff: a retried deadlock needs the other transaction to finish.
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("store: transaction retry abandoned: %w", ctx.Err())
-		case <-time.After(time.Duration(attempt) * 10 * time.Millisecond):
-		}
-	}
-	return fmt.Errorf("store: transaction failed after %d attempts (bounded retry, "+
-		"contract 14 E2.6): %w", contractTransactionAttempts, lastErr)
+	op := newTxOperation()
+	return s.runBoundedWrite(ctx, op, func(ctx context.Context, op txOperation) error {
+		return s.withTxOnce(ctx, op, fn)
+	}, s.landedCheckNone)
+}
+
+// landedCheckNone is the verifier for a generic transaction: there is no per-operation
+// state to look for, so an ambiguous commit cannot be resolved and the engine surfaces it
+// rather than guessing.
+func (s *Store) landedCheckNone(context.Context) (bool, error) {
+	return false, errors.New("store: no authoritative witness for this transaction")
 }
 
 // withTxOnce runs exactly one attempt.
@@ -287,7 +278,7 @@ func (s *Store) WithTx(ctx context.Context, fn func(*Tx) error) error {
 // validation inside it — including the boot high-water check — runs again on the new
 // transaction. A retry can never "skip ahead" of a high-water decision made by the
 // aborted attempt, because that attempt's work was rolled back.
-func (s *Store) withTxOnce(ctx context.Context, fn func(*Tx) error) error {
+func (s *Store) withTxOnce(ctx context.Context, op txOperation, fn func(*Tx) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: begin transaction: %w", err)
@@ -298,11 +289,11 @@ func (s *Store) withTxOnce(ctx context.Context, fn func(*Tx) error) error {
 			_ = tx.Rollback()
 		}
 	}()
-	if err := fn(&Tx{tx: tx, dialect: s.dialect, store: s}); err != nil {
+	if err := fn(&Tx{tx: tx, dialect: s.dialect, store: s, op: op}); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("store: commit transaction: %w", err)
+		return fmt.Errorf("store: commit transaction: %w", markAmbiguousCommit(err))
 	}
 	committed = true
 	return nil
@@ -730,6 +721,31 @@ func (s *Store) ApplyTransport(ctx context.Context, nodeID string, attempt proto
 		return protocol.Result{}, err
 	}
 
+	op := newTxOperation()
+	var out protocol.Result
+	err = s.runBoundedWrite(ctx, op, func(ctx context.Context, op txOperation) error {
+		res, err := s.applyTransportOnce(ctx, op, nodeID, a, genValue, seqValue, apply)
+		if err != nil {
+			return err
+		}
+		out = res
+		return nil
+	}, func(ctx context.Context) (bool, error) {
+		return s.landedWrite(ctx, nodeID, a)
+	})
+	if err != nil {
+		// A failed operation never reports a Result: no caller may mistake a
+		// rolled-back or abandoned attempt for a committed success.
+		return protocol.Result{}, err
+	}
+	return out, nil
+}
+
+// applyTransportOnce runs exactly one attempt of ApplyTransport inside its own
+// transaction. It is separated from the retry engine so that a replay re-runs the
+// whole attempt — including the high-water read and the protocol evaluation — rather
+// than resuming from a decision made by the aborted attempt.
+func (s *Store) applyTransportOnce(ctx context.Context, op txOperation, nodeID string, a protocol.Attempt, genValue, seqValue int64, apply func(*Tx) error) (protocol.Result, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return protocol.Result{}, fmt.Errorf("store: begin transport transaction: %w", err)
@@ -805,7 +821,7 @@ func (s *Store) ApplyTransport(ctx context.Context, nodeID string, attempt proto
 			return protocol.Result{}, fmt.Errorf("store: update node last seen: %w", err)
 		}
 		if apply != nil {
-			if err := apply(&Tx{tx: tx, dialect: s.dialect, store: s}); err != nil {
+			if err := apply(&Tx{tx: tx, dialect: s.dialect, store: s, op: op}); err != nil {
 				// Deferred rollback reverts the high-water writes above. Return
 				// a zero Result: no caller may mistake this for a committed
 				// success or emit an ACK.
@@ -813,7 +829,7 @@ func (s *Store) ApplyTransport(ctx context.Context, nodeID string, attempt proto
 			}
 		}
 		if err := tx.Commit(); err != nil {
-			return protocol.Result{}, fmt.Errorf("store: commit transport transaction: %w", err)
+			return protocol.Result{}, fmt.Errorf("store: commit transport transaction: %w", markAmbiguousCommit(err))
 		}
 		committed = true
 		return result, nil

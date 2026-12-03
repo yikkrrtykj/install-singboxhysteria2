@@ -53,12 +53,19 @@ import (
 // reads. PostgreSQL never replays SQLite migrations: it materialises the target
 // schema directly and records the correspondence in
 // docs/um/um-127/14-postgresql-migration-and-acceptance-matrix.md.
-const PostgresSchemaVersion = 1
+// 2 = the six telemetry tables become monthly range partitions (ADR §12.1),
+// with the three unenforceable foreign keys downgraded to a transaction plus
+// `PartitionIntegrityQuery` (ADR §12.2 consequence 2).
+const PostgresSchemaVersion = 2
 
-// expectedCenterTableCount is the number of base tables the shipped PostgreSQL schema creates.
-// It is asserted by the migration tests; naming it here lets the "unversioned schema" refusal
-// report how far the database is from a complete schema instead of telling the operator to
-// bless whatever happens to be there.
+// expectedCenterTableCount is the number of non-partition base tables the shipped
+// PostgreSQL schema creates. It is asserted by the migration tests; naming it here
+// lets the "unversioned schema" refusal report how far the database is from a
+// complete schema instead of telling the operator to bless whatever happens to be
+// there.
+//
+// Leaf partitions are excluded deliberately: their count grows with the calendar,
+// so counting them would turn a schema-completeness check into a clock.
 //
 // Verify with:
 //
@@ -351,7 +358,8 @@ func (s *Store) applyPostgresMigrations(ctx context.Context) error {
 			_ = s.db.QueryRowContext(ctx, `
 				SELECT count(*) FROM pg_class c
 				JOIN pg_namespace n ON n.oid = c.relnamespace
-				WHERE n.nspname = 'public' AND c.relkind = 'r'`).Scan(&tableCount)
+				WHERE n.nspname = 'public' AND c.relkind = 'r'
+				  AND NOT EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = c.oid)`).Scan(&tableCount)
 			return fmt.Errorf("store: this database HAS the Center schema but no "+
 				"`pg_schema_migrations` version record (%d table(s) present, %d expected); "+
 				"refusing to re-run migrations over populated tables AND refusing to guess "+
@@ -397,7 +405,7 @@ func (s *Store) applyPostgresMigrations(ctx context.Context) error {
 		return fmt.Errorf("store: postgres schema version %d is newer than supported version %d", current, PostgresSchemaVersion)
 	}
 	for version := current + 1; version <= PostgresSchemaVersion; version++ {
-		statements, err := postgresMigrationStatements(version)
+		statements, err := s.postgresMigrationStatementsFor(ctx, version)
 		if err != nil {
 			return err
 		}
@@ -428,7 +436,20 @@ func postgresMigrationDescription(version int) string {
 	if version == 1 {
 		return "center schema generated from SQLite v17"
 	}
+	if version == 2 {
+		return "monthly range partitioning for the six telemetry tables (ADR §12.1)"
+	}
 	return fmt.Sprintf("postgres migration %d", version)
+}
+
+// postgresMigrationStatementsFor dispatches one schema version. Version 1 is the
+// embedded static schema; version 2 needs the database's own data range to decide
+// which partitions to create, so it is built from a live query rather than a file.
+func (s *Store) postgresMigrationStatementsFor(ctx context.Context, version int) ([]string, error) {
+	if version == 2 {
+		return s.postgresPartitionMigrationStatements(ctx, time.Now())
+	}
+	return postgresMigrationStatements(version)
 }
 
 // postgresMigrationStatements returns the statements for one schema version.

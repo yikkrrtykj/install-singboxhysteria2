@@ -50,6 +50,31 @@ type migrationTable struct {
 	// digestColumns is the subset used for canonical content digests. Binary and
 	// JSON payload columns are included as raw bytes so nothing is normalised.
 	digestColumns []string
+	// derived lists target-only columns whose value is computed from the source row.
+	// They are inserted but excluded from the digest, because the destination
+	// verification re-reads only the source columns.
+	derived []derivedColumn
+}
+
+// derivedColumn is a target-only column produced by a SQL expression evaluated on
+// the SOURCE database, so the value is computed from the same row being copied.
+type derivedColumn struct {
+	name string
+	expr string
+}
+
+// derivedColumnsFor is the one place that knows a PostgreSQL column has no SQLite
+// counterpart.
+//
+// `traffic_observations.collected_at` exists only on PostgreSQL, where it is the
+// partition key (migration 2). It is not new information: it is the parent
+// report's collected_at, denormalised so the child row can be routed. The source
+// v17 schema still has the parent column, so the expression evaluates there.
+var derivedColumnsFor = map[string][]derivedColumn{
+	"traffic_observations": {{
+		name: "collected_at",
+		expr: `(SELECT r.collected_at FROM traffic_observation_reports r WHERE r.report_row_id = traffic_observations.report_row_id)`,
+	}},
 }
 
 // tableOrder is the FK-safe copy order. Global dedupe/identity tables come after
@@ -167,7 +192,10 @@ func Run(source, dest, receiptPath, verifyReceipt string, batch int, dryRun, res
 		if err != nil {
 			return err
 		}
-		plan = append(plan, migrationTable{name: table, columns: columns, digestColumns: columns})
+		plan = append(plan, migrationTable{
+			name: table, columns: columns, digestColumns: columns,
+			derived: derivedColumnsFor[table],
+		})
 	}
 
 	if verifyReceipt != "" {
@@ -258,7 +286,7 @@ func Run(source, dest, receiptPath, verifyReceipt string, batch int, dryRun, res
 	// Canonical verification: re-read both sides and compare per-table digests.
 	for i := range receipt.Tables {
 		table := receipt.Tables[i]
-		dstDigest, dstRows, err := destinationDigest(ctx, dst, table.Name, sampleRows)
+		dstDigest, dstRows, err := destinationDigest(ctx, dst, planEntry(plan, table.Name), sampleRows)
 		if err != nil {
 			return fmt.Errorf("verify %s: %w", table.Name, err)
 		}
@@ -406,16 +434,24 @@ func tableRowCount(ctx context.Context, db *sql.DB, query string) (int64, error)
 // bounded batches, preserving explicit identity values when the table uses one.
 func copyTable(ctx context.Context, src, dst *sql.DB, table migrationTable, batch int, identityColumn string) (int64, string, error) {
 	columns := table.columns
-	quoted := make([]string, len(columns))
-	for i, c := range columns {
-		quoted[i] = `"` + c + `"`
+	selectParts := make([]string, 0, len(columns)+len(table.derived))
+	insertParts := make([]string, 0, len(columns)+len(table.derived))
+	for _, c := range columns {
+		selectParts = append(selectParts, `"`+c+`"`)
+		insertParts = append(insertParts, `"`+c+`"`)
 	}
-	selectList := strings.Join(quoted, ", ")
+	for _, d := range table.derived {
+		selectParts = append(selectParts, d.expr+` AS "`+d.name+`"`)
+		insertParts = append(insertParts, `"`+d.name+`"`)
+	}
+	selectList := strings.Join(selectParts, ", ")
+	insertColumns := strings.Join(insertParts, ", ")
+	columnCount := len(columns) + len(table.derived)
 	identity := ""
 	if identityColumn != "" {
 		identity = ` OVERRIDING SYSTEM VALUE`
 	}
-	insertPrefix := `INSERT INTO "` + table.name + `" (` + selectList + `)` + identity + ` VALUES `
+	insertPrefix := `INSERT INTO "` + table.name + `" (` + insertColumns + `)` + identity + ` VALUES `
 	var (
 		total int64
 		// acc is a commutative per-row accumulator (see rowAccumulator): the source
@@ -430,7 +466,7 @@ func copyTable(ctx context.Context, src, dst *sql.DB, table migrationTable, batc
 		if err != nil {
 			return total, "", fmt.Errorf("read batch: %w", err)
 		}
-		count, err := copyBatch(ctx, dst, insertPrefix, len(columns), rows, acc)
+		count, err := copyBatch(ctx, dst, insertPrefix, columnCount, len(columns), rows, acc)
 		rows.Close()
 		if err != nil {
 			return total, "", err
@@ -450,7 +486,7 @@ func copyTable(ctx context.Context, src, dst *sql.DB, table migrationTable, batc
 // Rows are accumulated until either the source batch is exhausted or the next
 // row would exceed PostgreSQL's 65535 bind-parameter limit; each accumulated
 // group is inserted with one multi-row VALUES statement.
-func copyBatch(ctx context.Context, dst *sql.DB, insertPrefix string, columnCount int, rows *sql.Rows,
+func copyBatch(ctx context.Context, dst *sql.DB, insertPrefix string, columnCount, digestWidth int, rows *sql.Rows,
 	acc *rowAccumulator) (int64, error) {
 
 	tx, err := dst.BeginTx(ctx, nil)
@@ -502,7 +538,7 @@ func copyBatch(ctx context.Context, dst *sql.DB, insertPrefix string, columnCoun
 		// Fold this row's canonical encoding into the multiset accumulator as ONE
 		// unit, then reset for the next row.
 		rowBuf.Reset()
-		for _, value := range values {
+		for _, value := range values[:digestWidth] {
 			writeDigestValue(&rowBuf, value)
 		}
 		if _, err := acc.Write(rowBuf.Bytes()); err != nil {
@@ -564,9 +600,22 @@ func resyncIdentity(ctx context.Context, dst *sql.DB, table, column string) erro
 	return nil
 }
 
+// planEntry finds the copy plan for a table name. A receipt or verification loop
+// that only carries the name still needs the source column order and the derived
+// column list.
+func planEntry(plan []migrationTable, name string) migrationTable {
+	for _, t := range plan {
+		if t.name == name {
+			return t
+		}
+	}
+	return migrationTable{name: name}
+}
+
 // destinationDigest recomputes the canonical digest straight from PostgreSQL so a
 // silent conversion change (type rounding, truncation, encoding) is detected.
-func destinationDigest(ctx context.Context, dst *sql.DB, table string, _ int) (string, int64, error) {
+func destinationDigest(ctx context.Context, dst *sql.DB, mt migrationTable, _ int) (string, int64, error) {
+	table := mt.name
 	var rows int64
 	if err := dst.QueryRowContext(ctx, `SELECT COUNT(*) FROM "`+table+`"`).Scan(&rows); err != nil {
 		return "", 0, err
@@ -574,7 +623,15 @@ func destinationDigest(ctx context.Context, dst *sql.DB, table string, _ int) (s
 	// The WHOLE table is digested, not a sample: a sample cannot prove equivalence
 	// and its row order is not guaranteed, so it could neither detect a corrupted
 	// row outside the sample nor compare equal against the source.
-	result, err := dst.QueryContext(ctx, `SELECT * FROM "`+table+`"`)
+	// The column list is explicit and in SOURCE order, not `SELECT *`: a
+	// target-only column (traffic_observations.collected_at) sits in the middle of
+	// the PostgreSQL table, and `SELECT *` would order the values differently from
+	// the source digest even when the data is identical.
+	quotedCols := make([]string, len(mt.digestColumns))
+	for i, c := range mt.digestColumns {
+		quotedCols[i] = `"` + c + `"`
+	}
+	result, err := dst.QueryContext(ctx, `SELECT `+strings.Join(quotedCols, ", ")+` FROM "`+table+`"`)
 	if err != nil {
 		return "", rows, err
 	}
@@ -583,6 +640,7 @@ func destinationDigest(ctx context.Context, dst *sql.DB, table string, _ int) (s
 	if err != nil {
 		return "", rows, err
 	}
+	digestWidth := len(columns)
 	acc := newRowAccumulator()
 	var rowBuf bytes.Buffer
 	for result.Next() {
@@ -595,7 +653,7 @@ func destinationDigest(ctx context.Context, dst *sql.DB, table string, _ int) (s
 			return "", rows, err
 		}
 		rowBuf.Reset()
-		for _, value := range values {
+		for _, value := range values[:digestWidth] {
 			writeDigestValue(&rowBuf, value)
 		}
 		if _, err := acc.Write(rowBuf.Bytes()); err != nil {
@@ -651,7 +709,7 @@ func verifyOnly(ctx context.Context, src *sql.DB, dest, receiptPath string, plan
 		// canonical content digest and compare it with the receipt; the singleton state
 		// tables are replaced rather than copied, so they are exempt.
 		if want.VerifiedDigest != "" && !isReplacedTable(table.name) {
-			dstDigest, _, err := destinationDigest(ctx, dst, table.name, 0)
+			dstDigest, _, err := destinationDigest(ctx, dst, planEntry(plan, table.name), 0)
 			if err != nil {
 				return fmt.Errorf("verify %s digest: %w", table.name, err)
 			}

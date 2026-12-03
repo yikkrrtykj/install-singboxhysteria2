@@ -49,6 +49,49 @@ const (
 	EventArchived = "archived"
 )
 
+// telemetryDeleteOrder is the one order in which event telemetry may be deleted.
+//
+// Children before parents. Partitioning removed the ON DELETE CASCADE from
+// traffic_observations to traffic_observation_reports (ADR §12.2 consequence 2),
+// so the child table must be cleared explicitly instead of relying on the
+// database to sweep it. `snapshots` is last among the report tables because
+// node_latest and traffic_observation_reports still reference its ids by value.
+//
+// Keeping this in one place matters: retention, the archive-tail sweep and purge
+// all delete the same seven tables, and a divergence between them is exactly how
+// an orphan is created.
+var telemetryDeleteOrder = []string{
+	"traffic_observations",
+	"traffic_observation_buckets",
+	"traffic_observation_reports",
+	"report_events",
+	"report_event_reports",
+	"report_metrics",
+	"snapshots",
+}
+
+// sqliteTelemetryDeleteOrder omits traffic_observations: the SQLite v17 schema
+// keeps the real `ON DELETE CASCADE` foreign key and has no `collected_at`
+// column on that table, so the children disappear with their parent report.
+// Deleting them by `collected_at` there would not compile against the schema.
+var sqliteTelemetryDeleteOrder = []string{
+	"traffic_observation_buckets",
+	"traffic_observation_reports",
+	"report_events",
+	"report_event_reports",
+	"report_metrics",
+	"snapshots",
+}
+
+// telemetryDeleteOrderFor returns the deletion order that matches the engine's
+// actual schema. The end state is identical; only the mechanism differs.
+func telemetryDeleteOrderFor(d dialect) []string {
+	if d == dialectPostgres {
+		return telemetryDeleteOrder
+	}
+	return sqliteTelemetryDeleteOrder
+}
+
 var (
 	ErrEventUnknown      = errors.New("store: event unknown")
 	ErrEventArchived     = errors.New("store: event archived")
@@ -716,7 +759,7 @@ func (s *Store) RunRetentionB2PolicyB(ctx context.Context, now int64) (map[strin
 				e.id, e.id, cutoff); err != nil {
 				return fail("active_event_latest", err)
 			}
-			for _, table := range []string{"traffic_observation_buckets", "traffic_observation_reports", "snapshots", "report_metrics", "report_events", "report_event_reports"} {
+			for _, table := range telemetryDeleteOrderFor(s.dialect) {
 				if n, err := deleteBatched(ctx, s.db, s.dialect, hook, table, "event_id=? AND collected_at < ?", e.id, cutoff); err != nil {
 					return fail("active_event:"+table, err)
 				} else {
@@ -732,7 +775,7 @@ func (s *Store) RunRetentionB2PolicyB(ctx context.Context, now int64) (map[strin
 			if _, err := s.db.ExecContext(ctx, `DELETE FROM node_latest WHERE event_id=?`, e.id); err != nil {
 				return fail("archived_event_latest", err)
 			}
-			for _, table := range []string{"traffic_observation_buckets", "traffic_observation_reports", "snapshots", "report_metrics", "report_events", "report_event_reports"} {
+			for _, table := range telemetryDeleteOrderFor(s.dialect) {
 				if n, err := deleteBatched(ctx, s.db, s.dialect, hook, table, "event_id=?", e.id); err != nil {
 					return fail("archived_event:"+table, err)
 				} else {
@@ -753,7 +796,7 @@ func (s *Store) RunRetentionB2PolicyB(ctx context.Context, now int64) (map[strin
 			e.id, e.id, cutoff); err != nil {
 			return fail("archive_tail_latest", err)
 		}
-		for _, table := range []string{"traffic_observation_buckets", "traffic_observation_reports", "snapshots", "report_metrics", "report_events", "report_event_reports"} {
+		for _, table := range telemetryDeleteOrderFor(s.dialect) {
 			if n, err := deleteBatched(ctx, s.db, s.dialect, hook, table, "event_id=? AND collected_at < ?", e.id, cutoff); err != nil {
 				return fail("archive_tail:"+table, err)
 			} else {
