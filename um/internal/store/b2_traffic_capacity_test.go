@@ -12,7 +12,7 @@ package store
 //   3. Full SQLite database file + WAL + SHM (pre/post WAL checkpoint);
 //   4. Policy-B active + archive overlap (2x active basis).
 //
-// IMPORTANT: Keeping traffic tables below 5 GiB is NOT a whole-Center
+// IMPORTANT: Keeping traffic tables inside the active planning basis is NOT a whole-Center
 // capacity acceptance PASS. Full production capacity and backup/restore
 // acceptance remains UM-E.
 
@@ -169,9 +169,10 @@ func TestUMTLTrafficCapacityMeasurement(t *testing.T) {
 				float64(projectedCombinedActive)/(1024*1024*1024),
 				float64(projectedOverlap2xCombined)/(1024*1024*1024))
 
-			// Stable-epoch traffic tables (including all indexes!) must stay well below 5 GiB.
+			// Stable-epoch traffic tables (including all indexes!) must stay inside the amended
+			// active planning basis (32 GiB per 15-postgresql-capacity-amendment.md).
 			if sc.epochsPerBucket == 1 && projectedTrafficWithIndexes > ActiveOnlyPlanningPayloadBytes {
-				t.Fatalf("stable-epoch traffic tables+indexes exceed 5 GiB basis: %d", projectedTrafficWithIndexes)
+				t.Fatalf("stable-epoch traffic tables+indexes exceed the active planning basis (%d B): %d", ActiveOnlyPlanningPayloadBytes, projectedTrafficWithIndexes)
 			}
 		})
 	}

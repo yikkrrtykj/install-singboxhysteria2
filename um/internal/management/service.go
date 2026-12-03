@@ -880,10 +880,11 @@ func (s *Service) Capacity(ctx context.Context, p Principal) (CapacityView, erro
 		"archive_tail_seconds":          store.PolicyBArchiveTailSeconds,
 		"retention_batch_rows":          store.RetentionBatchRows,
 		"active_only_planning_bytes":    store.ActiveOnlyPlanningPayloadBytes,
+		"combined_planning_bytes":       store.CombinedPlanningPayloadBytes,
 		"overlap_budget_multiplier":     store.OverlapBudgetMultiplier,
 	}
 	return CapacityView{Counts: counts, Quotas: quotas,
-		PlanningBasis: "planning payload estimate; not a SQLite disk hard limit"}, nil
+		PlanningBasis: "planning budget in bytes; not a physical disk limit and not a measured capacity claim"}, nil
 }
 
 func (s *Service) RunRetention(ctx context.Context, p Principal) (map[string]int64, error) {
