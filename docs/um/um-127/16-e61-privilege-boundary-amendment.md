@@ -1,4 +1,4 @@
-# UM-127 15 — E6.1 privilege boundary amendment
+# UM-127 16 — E6.1 privilege boundary amendment
 
 - Status: **AMENDMENT to [11](11-postgresql-architecture-adr.md) §10.1 and §10.5**, authorised
   by the Owner decision of 2026-12-03 (`OWNER DECISION — UM-E FINAL THREE-GATE CLOSURE` §2,
