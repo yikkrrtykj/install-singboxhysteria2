@@ -38,6 +38,9 @@ type Service struct {
 	// diskPressure is the measured disk-pressure decision provider (E2). It is nil in tests and
 	// on the SQLite compatibility path, which is reported as `unknown` with a controlled
 	// protection state — never as `normal`, because "not measured" is not an all-clear.
+	//
+	// This package is platform-scoped (see the build tag on disk_pressure.go and
+	// system_status.go): the disk ladder is defined only where a filesystem can be measured.
 	diskPressure func() DiskPressure
 }
 
@@ -61,24 +64,6 @@ func (s *Service) QuarantineStatus() QuarantineState {
 		return QuarantineState{State: "released", Reasons: []string{"no_restore_detected"}, IngestEnabled: true}
 	}
 	return s.quarantine()
-}
-
-// SetDiskPressureProvider wires the MEASURED disk-pressure decision into the service.
-//
-// The Center calls this at startup with the same monitor the store's enforcement reads, so the
-// System page and the ingest gate cannot disagree about the volume. A service with no provider
-// reports `unknown`, which is honest: it has no measurement to report.
-func (s *Service) SetDiskPressureProvider(provider func() DiskPressure) {
-	s.diskPressure = provider
-}
-
-// DiskPressureStatus returns the decision to report. With no provider wired the answer is the
-// unmeasured state, not `normal` — the absence of a measurement is not evidence of free space.
-func (s *Service) DiskPressureStatus() DiskPressure {
-	if s.diskPressure == nil {
-		return UnmeasurableDiskPressure()
-	}
-	return s.diskPressure()
 }
 
 func NewService(st *store.Store) (*Service, error) {

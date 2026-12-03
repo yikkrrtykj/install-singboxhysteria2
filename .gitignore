@@ -20,6 +20,10 @@ sc-bin/
 /um/um-lab-service.exe
 /um/um-center
 /um/um-center.exe
+/um/um-pg-migrate
+/um/um-pg-migrate.exe
+/um/um-pg-maintain
+/um/um-pg-maintain.exe
 /um/coverage.out
 /um/cover
 /um/$cov
