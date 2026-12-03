@@ -569,6 +569,29 @@ func (s *Store) postgresMigrationStatementsFor(ctx context.Context, version int)
 	if version == 3 {
 		return postgresMigrationStatements(3)
 	}
+	if version == 5 {
+		// Migration 5 exists so an EXISTING database — one that already ran migrations 1-4
+		// and therefore already carries the old blanket grant — actually loses it. Its body
+		// is the privilege matrix, so it must ask the SAME question the re-apply asks: does
+		// this database have the two serving roles at all?
+		//
+		// A database without them (a developer cluster, a lab that never ran roles.sql) has
+		// nothing to revoke from, and emitting the matrix there aborts the migration on the
+		// first GRANT. The version is still recorded, because "the privilege model has been
+		// installed where it applies" is the true statement; the re-apply after this same
+		// run reaches the identical conclusion.
+		haveRuntime, _, err := roleMatrixPresence(ctx, s.db)
+		if err != nil {
+			return nil, err
+		}
+		if !haveRuntime {
+			log.Printf("store: postgres migration 5: umc_runtime/umc_security are not " +
+				"provisioned, so the privilege matrix has nothing to grant to; recording the " +
+				"version and continuing. Run um/deploy/postgres/roles.sql to provision them")
+			return nil, nil
+		}
+		return postgresMigrationStatements(5)
+	}
 	return postgresMigrationStatements(version)
 }
 

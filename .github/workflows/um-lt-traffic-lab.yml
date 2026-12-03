@@ -113,6 +113,15 @@ jobs:
         run: |
           set -euo pipefail
           "$UM_PG_BIN_DIR/psql" "$UM_E_LAB_POSTGRES_DSN" -tAc 'select version()'
+          # E6.1: this database deliberately has NO Center roles (umc_runtime /
+          # umc_security). A single-role database is a legitimate shape — a developer
+          # cluster, or this lab — and migration 5 must record its version and move on
+          # instead of aborting on a GRANT to a role that does not exist. That is the
+          # regression this job caught, so the roles are deliberately NOT created here.
+          # The provisioned path is gated separately in um-go.yml
+          # (TestMigratorAppliesTheGrantMatrix) against a cluster that has them.
+          test "$("$UM_PG_BIN_DIR/psql" "$UM_E_LAB_POSTGRES_DSN" -tAc \
+            "SELECT to_regrole('umc_runtime') IS NULL AND to_regrole('umc_security') IS NULL")" = "t"
 
       - name: download the pinned sing-box
         shell: bash

@@ -364,4 +364,17 @@ func TestMigratorAppliesTheGrantMatrix(t *testing.T) {
 		}
 	}
 	t.Logf("the migrator installed the privilege matrix at schema version %d", version)
+
+	// The guard in migration 5 asks the database whether the roles exist. On a PROVISIONED
+	// database that question must answer yes and must still emit the whole matrix — a guard
+	// that quietly skipped here would turn migration 5 into a no-op on exactly the databases
+	// it exists for.
+	body, err := st.postgresMigrationStatementsFor(ctx, 5)
+	if err != nil {
+		t.Fatalf("migration 5 statements on a provisioned database: %v", err)
+	}
+	if want := grantMatrixSQL(); len(body) != len(want) {
+		t.Fatalf("migration 5 emitted %d statement(s), the matrix has %d: the role guard "+
+			"skipped a provisioned database", len(body), len(want))
+	}
 }

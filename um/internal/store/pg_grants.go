@@ -294,28 +294,43 @@ const SecurityRoleName = "umc_security"
 // split is only a boundary if the two credentials are not readable together.
 const SecurityDSNEnv = "UM_CENTER_PG_SECURITY_DSN"
 
+// roleMatrixPresence reports whether the two serving roles exist.
+//
+// Provisioning is all-or-nothing. If neither role exists this is a single-role database
+// (a developer cluster, a lab that has not run roles.sql, or the SQLite-compat test path),
+// and there is nothing to grant to. If exactly ONE exists the deployment is half-provisioned,
+// which is a misconfiguration: fail rather than guess which half the operator meant.
+//
+// Both call sites use it — the migration-5 body and the re-apply after every migration run —
+// because they are the same decision. An earlier revision guarded only the re-apply, so a
+// database without the roles migrated to version 5 and then died on the first GRANT with
+// `role "umc_runtime" does not exist`. CI caught it in the traffic lab.
+func roleMatrixPresence(ctx context.Context, db *sql.DB) (haveRuntime, haveSecurity bool, err error) {
+	if err := db.QueryRowContext(ctx,
+		`SELECT to_regrole('umc_runtime') IS NOT NULL, to_regrole('umc_security') IS NOT NULL`).
+		Scan(&haveRuntime, &haveSecurity); err != nil {
+		return false, false, fmt.Errorf("store: inspect roles for the grant matrix: %w", err)
+	}
+	if haveRuntime != haveSecurity {
+		return haveRuntime, haveSecurity, fmt.Errorf(
+			"store: the role matrix is half provisioned (umc_runtime=%t umc_security=%t); "+
+				"run um/deploy/postgres/roles.sql, which creates both", haveRuntime, haveSecurity)
+	}
+	return haveRuntime, haveSecurity, nil
+}
+
 // applyGrantMatrix installs the matrix.
 //
 // It is called at the end of a migration run, as the schema owner. It is deliberately NOT
 // called on every Center start: the serving role holds no DDL privilege, so it could not, and
 // a grant that silently no-ops is worse than one that is never attempted.
 func applyGrantMatrix(ctx context.Context, db *sql.DB) error {
-	// Provisioning is all-or-nothing. If neither role exists this is a single-role database
-	// (a developer cluster or the SQLite-compat test path), and there is nothing to grant to.
-	// If exactly ONE exists the deployment is half-provisioned, which is a misconfiguration:
-	// fail rather than guess which half the operator meant.
-	var haveRuntime, haveSecurity bool
-	if err := db.QueryRowContext(ctx,
-		`SELECT to_regrole('umc_runtime') IS NOT NULL, to_regrole('umc_security') IS NOT NULL`).
-		Scan(&haveRuntime, &haveSecurity); err != nil {
-		return fmt.Errorf("store: inspect roles for the grant matrix: %w", err)
+	haveRuntime, _, err := roleMatrixPresence(ctx, db)
+	if err != nil {
+		return err
 	}
-	if !haveRuntime && !haveSecurity {
+	if !haveRuntime {
 		return nil
-	}
-	if !haveRuntime || !haveSecurity {
-		return fmt.Errorf("store: the role matrix is half provisioned (umc_runtime=%t umc_security=%t); "+
-			"run um/deploy/postgres/roles.sql, which creates both", haveRuntime, haveSecurity)
 	}
 	for _, stmt := range grantMatrixSQL() {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
