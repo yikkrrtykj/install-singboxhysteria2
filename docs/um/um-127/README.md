@@ -98,16 +98,24 @@ authorization is implied.
 | [12-postgresql-owner-decisions.md](12-postgresql-owner-decisions.md) | Owner-decision register: the 2026-11-29 directive recorded **verbatim in bullet form** (status APPROVED), the exact scope it changes, the explicit **NOT approved** list (production quota increase, retention shortening, cadence change, bigger server purchase, real off-host destination, PG HA, real R1, production deployment), and the prior decisions that remain **PENDING** (Q-RET, Q-SIZE, Q-HOST, Q-BACKUP, Q-LEDGER, Q-HA, OD-P5, OD-P7) |
 | [13-postgresql-storage-and-transaction-semantics.md](13-postgresql-storage-and-transaction-semantics.md) | Storage/transaction contract: type mapping (`BIGINT` for wire integers; `BIGINT` epoch seconds canonical, `TIMESTAMPTZ` only for non-contract operator metadata; `BYTEA` for signed payload bytes; `JSONB` projections only and never signed-payload identity), `NULL` vs zero, immutable history tables, trigger/enforcement strategy for append-only route mappings, the exact transaction boundaries and lock ordering, idempotence protocol, retry/timeouts/cancellation, ambiguous-commit recovery, pool sizing and workload isolation, maintenance policy (`VACUUM FULL` only in an approved window), disk-pressure behaviour mapping |
 | [14-postgresql-migration-and-acceptance-matrix.md](14-postgresql-migration-and-acceptance-matrix.md) | SQLite schema v17 → PostgreSQL mapping (one row per SQLite table: destination/partitioning/key changes/NULL and type notes/retention class), the migration tool CLI contract, canonical verification (row counts, PK/FK/unique re-validation, timestamp/NULL/byte/JSON equivalence, security-state equivalence incl. revoked keys/nodes, wipe/high-water non-regression, credential epoch, TOTP, recovery codes, sessions, RBAC, ledger, mapping history), rollback classes (before/after new writes), and the **E0–E7** acceptance matrix with requirement / evidence type / gate status (`IMPLEMENTED` / `VERIFIED-IN-ISOLATION` / `OWNER-DECISION-REQUIRED` / `NOT-RUN`) plus the rule that **no gate may be marked PASS without bound evidence at the exact final HEAD** |
+| [15-postgresql-capacity-amendment.md](15-postgresql-capacity-amendment.md) | **Dated Owner amendment (2026-12-03)** re-basing the **PostgreSQL planning budget** to 32 GiB active / 64 GiB active+archive, with the 60 s default cadence retained (30 s for high-frequency events) inside the unchanged 30–300 s range. Records the measurement the basis rests on, fixes ONE capacity-accounting basis (what the 32/64 GiB do and do not count), withdraws the 40 GB disk assumption for PostgreSQL and replaces it with a 160 GiB-class budget, re-points the historical 24 GB and 80 %-of-budget gates, and states that **amending a constant is not an E1 pass**. It changes no retention window, dedupe window, quota, ledger rule or wire protocol |
 
-**Scope statement:** these four documents amend **only the Center database
+**Scope statement:** these documents amend **only the Center database
 runtime** (engine, data path, storage/transaction semantics, migration, backup
-mechanism, roles). They do **not** amend, weaken, re-interpret or re-version the
-frozen wire protocol revisions rev-5 / rev-6 / rev-7 (`docs/um/um-a/04-node-protocol-v1*.md`),
+mechanism, roles, and — through `15` — the PostgreSQL planning byte budget). They
+do **not** amend, weaken, re-interpret or re-version the frozen wire protocol
+revisions rev-5 / rev-6 / rev-7 (`docs/um/um-a/04-node-protocol-v1*.md`),
 `docs/um/contracts/**`, `docs/um/um-lt-*.md`, or any UM-D feature; no frozen file
 under those paths is edited by this amendment. Durability, report identity,
 dedupe, high-water, ACK-after-commit, RBAC/auth/TOTP/session/CSRF, purge
-confirmation, retention values, quotas and the **5 GiB active / 10 GiB overlap**
-planning basis all remain in force unchanged.
+confirmation, retention values and quotas all remain in force unchanged.
+
+**The planning byte basis is the one number these documents DO change**, and only
+through `15`: the frozen `05` text still says **5 GiB active / 10 GiB overlap**,
+and `15` is the authoritative PostgreSQL override (**32 GiB / 64 GiB**, multiplier
+unchanged at 2×). The frozen document keeps its text; the override is dated,
+scoped and separate, which is the same discipline `11` §4 used. Everything else
+listed in the preceding paragraph is untouched.
 
 **Known defect recorded here:** `docs/um/um-a/02-technology-selection-adr.md` L120
 already assigns the identifier `ADR-UM-005` to *Deployment: systemd on the center
