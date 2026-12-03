@@ -177,3 +177,29 @@ awaiting an Owner decision), E1 measurement at the amended shape, the completed 
 soak, and the genuine external-environment items. They are listed here rather than
 absorbed into an "external environment" excuse, because the first three are internal
 engineering work.
+
+### Why CI being green does not change this verdict
+
+At `16116a7f` every workflow on the commit is `success` (11 of 11) and PR #140 reports
+`mergeStateStatus: CLEAN`. That is a statement about the code being *buildable and
+consistently tested*, not about the gates being *satisfied*. The three internal items that
+block are each a **capability that does not yet exist**, and no amount of green CI creates
+one:
+
+- **E6.1** — a control whose authorisation evidence lives in rows the serving role may write
+  cannot resist that role. That is an architectural statement, proven by reproduction, and it
+  needs an Owner decision on where the credential lives (`forensic-authorisation.md` §2.4).
+- **E2 disk 80 %/90 %** — only the emergency rung refuses work; the partial rungs need a
+  decision on whether lossy coarsening of stored data is acceptable.
+- **E1** — the 32/64 GiB basis is a budget. It has not been measured at the amended shape.
+
+Merging would therefore mean merging code whose own documentation says three gates are open.
+The §7 authorisation was conditional on the gates being met, so it is not exercised here —
+merge is **not** performed, and the reason is a gate state, not a CI state.
+
+The round did close real work, and it is worth stating what changed relative to the previous
+checkpoint: two production defects found by CI (`TableSizes` reporting 0 bytes for every
+partition component; the backup manifest omitting all six partitioned tables from the
+restore-verification record), one test-infrastructure defect, and a corrected set of published
+capacity figures. Those went from *wrong and unnoticed* to *wrong and noticed, then fixed*, which
+is the only direction available once a schema change has shipped.
