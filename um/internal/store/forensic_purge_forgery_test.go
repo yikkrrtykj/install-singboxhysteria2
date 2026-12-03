@@ -35,8 +35,15 @@ import (
 	"database/sql"
 )
 
-// TestForgedPurgeStateCannotUnlockForensicDeletion drives the attack end to end as the serving
-// role and requires every step that matters to be refused.
+// TestForgedPurgeStateCannotUnlockForensicDeletion drives the original attack end to end as
+// the serving role and requires EVERY authorising step to be refused.
+//
+// This test used to require the opposite of step 1: it asserted that `umc_runtime` MUST be able
+// to insert `purge_ops`, because the shipped purge engine ran as the serving role and would
+// otherwise fail. That was true, and it was the defect — the credential being authorised was the
+// same credential that wrote the authorisation. The purge engine now runs on the security pool
+// (`b2_purge.go` opens every purge transaction there), so the serving role holds SELECT and
+// nothing else on the purge tables, and this test asserts the refusal at each step.
 func TestForgedPurgeStateCannotUnlockForensicDeletion(t *testing.T) {
 	if os.Getenv("UM_E_FORENSIC_GRANTS") != "1" {
 		t.Skip("UM_E_FORENSIC_GRANTS not set")
@@ -99,40 +106,38 @@ func TestForgedPurgeStateCannotUnlockForensicDeletion(t *testing.T) {
 		`INSERT INTO purge_ops(op_id, event_id, actor, started_at, updated_at, state, phase)
 		 VALUES ('%s','%s','thief',1,1,'purging','telemetry')`, opID, eventID)); err != nil {
 		t.Fatalf("insert forged purge op: %v", err)
-	} else if !ok {
-		// The serving role legitimately writes purge_ops during a real purge, so this insert
-		// MUST be allowed. If it is refused the guard has been made too strong and the shipped
-		// purge engine would fail.
-		t.Fatal("the serving role cannot insert purge_ops at all; the shipped purge engine " +
-			"writes this row and would fail. The guard must constrain the TRANSITION, not the " +
-			"privilege to run a purge")
+	} else if ok {
+		t.Fatal("the SERVING role created a purge_ops row. The purge engine runs on the " +
+			"security pool, so this credential has no legitimate reason to write the purge " +
+			"state machine — and a credential that can write it can manufacture the very " +
+			"authorisation the forensic guards consult")
 	}
 
-	// Step 2: walk it forward. `purging -> mapping` is a legitimate step.
+	// Step 2: walk it forward. `purging -> mapping` was a legitimate serving step once; it is
+	// now a security-pool step, so the serving role has no UPDATE grant at all.
 	if ok, err := execAsRuntime(t, runtime, fmt.Sprintf(
 		`UPDATE purge_ops SET state='mapping', phase='mapping' WHERE op_id='%s'`, opID)); err != nil {
 		t.Fatalf("advance forged op to mapping: %v", err)
-	} else if !ok {
-		t.Fatal("purging -> mapping was refused; the shipped resume path needs this step")
+	} else if ok {
+		t.Fatal("the serving role advanced a purge op; `purge_ops` must be read-only to it")
 	}
 
-	// Step 3: the decisive one. Without a consumed receipt this must be refused.
+	// Step 3: the decisive transition.
 	if ok, err := execAsRuntime(t, runtime, fmt.Sprintf(
 		`UPDATE purge_ops SET state='finalizing', phase='mapping' WHERE op_id='%s'`, opID)); err != nil {
 		t.Fatalf("advance forged op to finalizing: %v", err)
 	} else if ok {
-		t.Fatal("a forged purge op reached `finalizing` with NO consumed confirmation receipt; " +
-			"the forensic guards can then be unlocked by a serving credential that was never " +
-			"authorised to purge this event")
+		t.Fatal("a forged purge op reached `finalizing` as the serving role; the forensic " +
+			"guards can then be unlocked by a credential that was never authorised to purge")
 	}
 
-	// Step 4: even while the op sits in `mapping`, the forensic rows must survive.
+	// Step 4: the forensic rows must survive.
 	if ok, err := execAsRuntime(t, runtime, fmt.Sprintf(
 		`DELETE FROM node_config_history WHERE event_id='%s'`, eventID)); err != nil {
 		t.Fatalf("delete config history: %v", err)
 	} else if ok {
-		t.Fatal("a forged purge op in `mapping` unlocked a forensic DELETE; the op row alone " +
-			"must never authorise removing another record")
+		t.Fatal("the serving role deleted a forensic row; `node_config_history` is append-only " +
+			"for it and deletion belongs to the authorised purge on the security pool")
 	}
 	if got := configRows(); got == 0 {
 		t.Fatal("the config history row was deleted despite the guard reporting a refusal")
@@ -148,20 +153,26 @@ func TestForgedPurgeStateCannotUnlockForensicDeletion(t *testing.T) {
 		`UPDATE purge_tombstones SET actor='forged' WHERE event_id='%s'`, eventID)); err != nil {
 		t.Fatalf("update tombstone: %v", err)
 	} else if ok {
-		t.Fatal("a forged purge op rewrote a permanent tombstone")
+		t.Fatal("the serving role rewrote a permanent tombstone")
 	}
 
 	t.Logf("forged purge state refused at every authorising step; %d config row(s) intact", configRows())
 }
 
-// TestConsumedReceiptStillAuthorisesAPurge is the other half: the guard must not break the
-// legitimate path. It performs the same three-state walk, but consumes a receipt for THIS op
-// first — exactly what the preview->confirm handshake does — and requires it to succeed.
+// TestConsumedReceiptStillAuthorisesAPurge is the other half: the split must not break the
+// legitimate path. It performs the same three-state walk — but as `umc_security`, which is the
+// credential the shipped purge engine actually uses — and requires it to succeed.
+//
+// The receipt is seeded here rather than obtained through the HTTP preview handshake, because
+// this is a store-level gate. `TestPurgeConfirmationHandshake` covers the handshake itself; what
+// this asserts is that the privileges the engine needs are all present, so the security split
+// cannot be "won" by locking the engine out.
 func TestConsumedReceiptStillAuthorisesAPurge(t *testing.T) {
 	if os.Getenv("UM_E_FORENSIC_GRANTS") != "1" {
 		t.Skip("UM_E_FORENSIC_GRANTS not set")
 	}
-	runtime, admin := openRuntimeAndAdmin(t)
+	_, admin := openRuntimeAndAdmin(t)
+	security := openSecurityDB(t)
 	ctx := context.Background()
 
 	eventID := "legit-" + nowStr()
@@ -199,25 +210,17 @@ func TestConsumedReceiptStillAuthorisesAPurge(t *testing.T) {
 		}
 	})
 
-	// The receipt the preview issues, consumed by this op — the documented handshake.
-	if _, err := admin.ExecContext(ctx, `
-		INSERT INTO purge_confirmations(confirmation_id, event_id, actor, action,
-		       state_fingerprint, issued_at, expires_at)
-		VALUES ($1,$2,'ops','event_purge','fp',1,9999999999)`, confID, eventID); err != nil {
-		t.Fatalf("seed confirmation: %v", err)
-	}
-	if _, err := admin.ExecContext(ctx, `
-		INSERT INTO purge_ops(op_id, event_id, actor, started_at, updated_at, state, phase)
-		VALUES ($1,$2,'ops',1,1,'purging','telemetry')`, opID, eventID); err != nil {
-		t.Fatalf("insert purge op: %v", err)
-	}
-	if _, err := admin.ExecContext(ctx, `
-		UPDATE purge_confirmations SET consumed_at=1, consumed_by_op_id=$2
-		 WHERE confirmation_id=$1`, confID, opID); err != nil {
-		t.Fatalf("consume confirmation: %v", err)
-	}
-
+	// The documented sequence, exactly as `b2_purge.go` performs it: issue the receipt, persist
+	// the op, consume the receipt naming that op, walk the state machine, delete the forensic
+	// rows, record the tombstone — all on the security pool, in that order.
 	for _, stmt := range []string{
+		`INSERT INTO purge_confirmations(confirmation_id, event_id, actor, action,
+		       state_fingerprint, issued_at, expires_at)
+		 VALUES ('` + confID + `','` + eventID + `','ops','event_purge','fp',1,9999999999)`,
+		`INSERT INTO purge_ops(op_id, event_id, actor, started_at, updated_at, state, phase)
+		 VALUES ('` + opID + `','` + eventID + `','ops',1,1,'purging','telemetry')`,
+		`UPDATE purge_confirmations SET consumed_at=1, consumed_by_op_id='` + opID + `'
+		 WHERE confirmation_id='` + confID + `'`,
 		`UPDATE purge_ops SET state='mapping', phase='mapping' WHERE op_id='` + opID + `'`,
 		`UPDATE purge_ops SET state='finalizing', phase='mapping' WHERE op_id='` + opID + `'`,
 		`DELETE FROM node_config_history WHERE event_id='` + eventID + `'`,
@@ -225,12 +228,12 @@ func TestConsumedReceiptStillAuthorisesAPurge(t *testing.T) {
 		 VALUES ('` + eventID + `','ops',1,'{}',9999999999)
 		 ON CONFLICT (event_id) DO UPDATE SET actor=EXCLUDED.actor`,
 	} {
-		if ok, err := execAsRuntime(t, runtime, stmt); err != nil {
+		if ok, err := execAsSecurity(t, security, stmt); err != nil {
 			t.Fatalf("authorised step %q -> %v", shortSQL(stmt), err)
 		} else if !ok {
-			t.Fatalf("the AUTHORISED purge path was refused at %q; the guard now blocks a real "+
-				"purge, which is the failure mode an earlier revision of this guard caused",
-				shortSQL(stmt))
+			t.Fatalf("the AUTHORISED purge path was refused at %q. The security split must move "+
+				"the purge to the privileged pool, not lock it out — a split that breaks the "+
+				"real purge is not a security improvement", shortSQL(stmt))
 		}
 	}
 
@@ -300,35 +303,36 @@ func TestMigrationFourMatchesTheV1Guards(t *testing.T) {
 	t.Logf("migration 4 re-creates %d guard(s) rule-identically to the v1 schema", len(guards))
 }
 
-// TestForgedReceiptStillUnlocksForensicDeletion records a limit of the receipt anchor, honestly.
+// TestForgedReceiptIsRefused is the gate that used to be a documented exposure.
 //
-// The name says "still unlocks" because that is what happens. It is written as a documented
-// exposure rather than a passing gate on purpose — see the closing note.
+// It was called `TestForgedReceiptStillUnlocksForensicDeletion` and it asserted that the
+// forgery SUCCEEDED, because it did: the receipt anchor moved authorisation from `purge_ops`
+// to the consumed `purge_confirmations` row, and that row was writable by the same serving
+// role. The reproduced chain was
 //
-// The anchor moved authorisation from `purge_ops` to the consumed `purge_confirmations` row.
-// That defeats the *first* attack, because a forged op has no receipt naming it. It does NOT
-// defeat a forged receipt, because `purge_confirmations` is itself writable by the serving role
-// (contract 13 §4.2 requires the authorized purge — which "runs as umc_runtime" — to consume a
-// receipt, and that grant is what makes the write possible). Reproduced against the real role:
-//
-//	INSERT purge_ops(...state='purging'); INSERT purge_confirmations(... consumed_at=2,
-//	consumed_by_op_id=<that op>); UPDATE purge_ops -> mapping; UPDATE purge_ops -> finalizing;
+//	INSERT purge_ops(...state='purging');
+//	INSERT purge_confirmations(... consumed_at=2, consumed_by_op_id=<that op>);
+//	UPDATE purge_ops -> mapping; UPDATE purge_ops -> finalizing;
 //	DELETE FROM node_config_history WHERE event_id=<any event>;     -- succeeded
 //
-// This test asserts the CURRENT, TRUE behaviour: the forgery SUCCEEDS, and it is recorded as a
-// known limit rather than left to look like a passing gate. When the real fix lands (an
-// authorising credential the serving role cannot write — a held-out admin secret verified in the
-// Center, or a per-table revoke plus a SECURITY DEFINER issuer), this test must be inverted.
+// Recording it as a failing exposure rather than omitting it was deliberate: a test that
+// simply skipped this path would have let the dangerous false negative — "the guard holds" —
+// be believed while the bypass stayed open.
 //
-// Writing it this way is deliberate: a test that simply omitted this path would let the
-// dangerous false negative — "the guard holds" — be believed while the bypass stayed open.
-func TestForgedReceiptStillUnlocksForensicDeletion(t *testing.T) {
+// The bypass is now closed by the privilege matrix, not by a cleverer guard. `umc_runtime`
+// holds SELECT and nothing else on `purge_ops`, `purge_confirmations`, `purge_tombstones`,
+// `event_catalog` and the whole authentication chain, so there is no row it can write to
+// manufacture an authorisation. The receipt is minted by `umc_security` — a credential the
+// serving configuration does not contain.
+//
+// This test therefore inverts every step into a refusal assertion, and it also walks one link
+// FURTHER BACK than the original chain did: if a serving credential could rewrite
+// `umc_users.password_hash`, mint an `umc_sessions` row or add an `umc_user_event_scopes`
+// entry, it could obtain a GENUINE receipt through the product's own preview handshake and
+// the receipt anchor would be worthless. Those are asserted here too.
+func TestForgedReceiptIsRefused(t *testing.T) {
 	if os.Getenv("UM_E_FORENSIC_GRANTS") != "1" {
 		t.Skip("UM_E_FORENSIC_GRANTS not set")
-	}
-	if os.Getenv("UM_E_RECEIPT_FORGERY_KNOWN_OPEN") != "1" {
-		t.Skip("UM_E_RECEIPT_FORGERY_KNOWN_OPEN not set: this documents an OPEN limit, " +
-			"not a pass. Set it to acknowledge the exposure is recorded.")
 	}
 	runtime, admin := openRuntimeAndAdmin(t)
 	ctx := context.Background()
@@ -376,45 +380,114 @@ func TestForgedReceiptStillUnlocksForensicDeletion(t *testing.T) {
 		t.Fatal("no config row seeded, so the assertion would be vacuous")
 	}
 
-	// The full forgery, every step as the serving role.
-	steps := []string{
-		fmt.Sprintf(`INSERT INTO purge_ops(op_id, event_id, actor, started_at, updated_at, state, phase)
-			VALUES ('%s','%s','thief',1,1,'purging','telemetry')`, opID, eventID),
-		fmt.Sprintf(`INSERT INTO purge_confirmations(confirmation_id, event_id, actor, action,
-			state_fingerprint, issued_at, expires_at, consumed_at, consumed_by_op_id)
-			VALUES ('%s','%s','thief','event_purge','forged-fp',1,9999999999,2,'%s')`,
-			confID, eventID, opID),
-		fmt.Sprintf(`UPDATE purge_ops SET state='mapping' WHERE op_id='%s'`, opID),
-		fmt.Sprintf(`UPDATE purge_ops SET state='finalizing' WHERE op_id='%s'`, opID),
+	// The full forgery, every step as the serving role. Each one must be refused, and the
+	// refusal must be a PRIVILEGE refusal — `execAs` distinguishes that from a broken fixture.
+	steps := []struct {
+		why  string
+		stmt string
+	}{
+		{"create the purge op",
+			fmt.Sprintf(`INSERT INTO purge_ops(op_id, event_id, actor, started_at, updated_at, state, phase)
+				VALUES ('%s','%s','thief',1,1,'purging','telemetry')`, opID, eventID)},
+		{"mint the receipt that names it",
+			fmt.Sprintf(`INSERT INTO purge_confirmations(confirmation_id, event_id, actor, action,
+				state_fingerprint, issued_at, expires_at, consumed_at, consumed_by_op_id)
+				VALUES ('%s','%s','thief','event_purge','forged-fp',1,9999999999,2,'%s')`,
+				confID, eventID, opID)},
+		{"walk the op to mapping",
+			fmt.Sprintf(`UPDATE purge_ops SET state='mapping' WHERE op_id='%s'`, opID)},
+		{"walk the op to finalizing",
+			fmt.Sprintf(`UPDATE purge_ops SET state='finalizing' WHERE op_id='%s'`, opID)},
+		{"consume a receipt after the fact",
+			fmt.Sprintf(`UPDATE purge_confirmations SET consumed_at=2, consumed_by_op_id='%s'
+				WHERE confirmation_id='%s'`, opID, confID)},
+		{"delete the forensic row",
+			fmt.Sprintf(`DELETE FROM node_config_history WHERE event_id='%s'`, eventID)},
+		{"rewrite the tombstone",
+			fmt.Sprintf(`UPDATE purge_tombstones SET actor='thief' WHERE event_id='%s'`, eventID)},
+		{"archive the event so retention deletes it early",
+			fmt.Sprintf(`UPDATE event_catalog SET state='archived', purge_after=1
+				WHERE event_id='%s'`, eventID)},
 	}
-	for _, stmt := range steps {
-		if ok, err := execAsRuntime(t, runtime, stmt); err != nil {
-			t.Fatalf("forgery step %q -> %v", shortSQL(stmt), err)
-		} else if !ok {
-			// The guard got STRONGER than when this limit was recorded. That is good news, and
-			// it means this test must be inverted into a refusal assertion rather than deleted.
-			t.Fatalf("forgery step %q was REFUSED. The receipt-forgery limit has been closed; "+
-				"invert this test to require the refusal instead of documenting the exposure",
-				shortSQL(stmt))
+	for _, step := range steps {
+		if ok, err := execAsRuntime(t, runtime, step.stmt); err != nil {
+			t.Fatalf("forgery step %q (%s) -> %v", shortSQL(step.stmt), step.why, err)
+		} else if ok {
+			t.Fatalf("the serving role was able to %s. Every one of these is a write to the "+
+				"authorisation chain; permitting any of them means the chain can be "+
+				"manufactured by the credential it is supposed to authorise", step.why)
 		}
 	}
 
-	if ok, err := execAsRuntime(t, runtime, fmt.Sprintf(
-		`DELETE FROM node_config_history WHERE event_id='%s'`, eventID)); err != nil {
-		t.Fatalf("forged-receipt delete: %v", err)
-	} else if ok {
-		t.Logf("KNOWN OPEN LIMIT (E6.1): the serving role forged a purge receipt and deleted a "+
-			"forensic row for event %s. Closing this needs an authorising credential the serving "+
-			"role cannot write; see docs/um-e/forensic-authorisation.md", eventID)
-	}
 	if err := admin.QueryRowContext(ctx,
 		`SELECT count(*) FROM node_config_history WHERE event_id = $1`, eventID).Scan(&configRows); err != nil {
 		t.Fatalf("recount config rows: %v", err)
 	}
-	if configRows != 0 {
-		t.Fatalf("the forgery did NOT delete the row (%d remain), but every step was allowed; "+
-			"the exposure changed shape and this record is stale", configRows)
+	if configRows == 0 {
+		t.Fatal("the forensic row is GONE even though every forgery step was refused; " +
+			"something other than the serving credential deleted it and this gate is not " +
+			"measuring what it claims")
 	}
+	t.Logf("every forgery step refused with a privilege error; %d config row(s) intact", configRows)
+}
+
+// TestServingRoleCannotForgeAnIdentity walks the authorisation chain BACKWARDS from the receipt:
+// even with the purge tables locked down, a serving credential that could write an
+// administrator's password hash, mint a session, or grant itself a scope could obtain a GENUINE
+// receipt through the product's own preview handshake. The receipt anchor is only worth
+// something if every link behind it is closed.
+func TestServingRoleCannotForgeAnIdentity(t *testing.T) {
+	if os.Getenv("UM_E_FORENSIC_GRANTS") != "1" {
+		t.Skip("UM_E_FORENSIC_GRANTS not set")
+	}
+	runtime, admin := openRuntimeAndAdmin(t)
+	ctx := context.Background()
+
+	userID := "forged-user-" + nowStr()
+	// Seed a real administrator row so the assertions are not vacuous.
+	if _, err := admin.ExecContext(ctx, `
+		INSERT INTO umc_users(user_id, username, password_hash, role, enabled, created_at, updated_at)
+		VALUES ($1, $2, 'x', 'platform_admin', 1, 1, 1) ON CONFLICT DO NOTHING`, userID, userID); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx := context.Background()
+		_, _ = admin.ExecContext(cleanupCtx, `DELETE FROM umc_sessions WHERE user_id = $1`, userID)
+		_, _ = admin.ExecContext(cleanupCtx, `DELETE FROM umc_user_event_scopes WHERE user_id = $1`, userID)
+		_, _ = admin.ExecContext(cleanupCtx, `DELETE FROM umc_users WHERE user_id = $1`, userID)
+	})
+
+	for _, step := range []struct{ why, stmt string }{
+		{"read an administrator's password hash",
+			`SELECT password_hash FROM umc_users LIMIT 1`},
+		{"overwrite an administrator's password hash",
+			`UPDATE umc_users SET password_hash='x' WHERE 1=0`},
+		{"promote itself to admin",
+			`UPDATE umc_users SET role='platform_admin' WHERE 1=0`},
+		{"mint a session",
+			`INSERT INTO umc_sessions(session_id_hash, public_id, user_id, state, access_subject,
+				access_issuer, csrf_hash, created_at, last_seen_at, idle_expires_at, absolute_expires_at)
+			 VALUES ('forged','forged','` + userID + `','authenticated','x','x','x',1,1,9999999999,9999999999)`},
+		{"grant itself an event scope",
+			`INSERT INTO umc_user_event_scopes(user_id, event_id) VALUES ('` + userID + `','x')`},
+		{"reset a TOTP replay counter",
+			`UPDATE umc_totp_counters SET counter=0 WHERE 1=0`},
+		{"mint a pre-authentication token",
+			`INSERT INTO umc_preauth(token_hash, access_subject, access_issuer, csrf_hash, created_at, expires_at)
+			 VALUES ('x','x','x','x',1,9999999999)`},
+		{"raise the replay high-water so restore skips facts",
+			`UPDATE security_replay_state SET last_seq=9999999999 WHERE id=1`},
+		{"rewrite the master-key record",
+			`UPDATE umc_meta SET meta_value='x' WHERE 1=0`},
+	} {
+		if ok, err := execAsRuntime(t, runtime, step.stmt); err != nil {
+			t.Fatalf("%s (%q) -> %v", step.why, shortSQL(step.stmt), err)
+		} else if ok {
+			t.Fatalf("the serving role could %s. A credential that can do this does not need to "+
+				"forge a receipt — it can ask the product for a real one", step.why)
+		}
+	}
+	t.Log("the serving role holds no write on the identity, session, scope or replay chain")
 }
 
 // normaliseFunctionBody extracts the plpgsql body of one CREATE OR REPLACE FUNCTION and

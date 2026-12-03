@@ -162,26 +162,25 @@ func (s *Service) SystemStatus(ctx context.Context, p Principal) (SystemStatus, 
 		}
 	}
 
-	// Disk pressure: the ladder needs a used/total pair. The used side comes from the
-	// measured database size; the total is OPERATOR CONFIGURATION because PostgreSQL
-	// cannot report filesystem free space.
+	// Disk pressure: report the MEASURED decision.
 	//
-	// CRITICAL: when the database probe fails there IS no measurement. Passing a zero
-	// used-side into the ladder would compute a comfortable percentage and report
-	// `normal` — a false all-clear during exactly the incident where the operator needs
-	// the truth. An unmeasurable used side must surface as `unknown`, never `normal`.
-	if status.Database == nil {
-		status.DiskPressure = UnmeasurableDiskPressure()
-		// An unmeasurable disk state cannot justify a confident class either.
-		if status.DiskPressure.Alarm != "" {
-			status.Alarms = append(status.Alarms, status.DiskPressure.Alarm)
-		}
-	} else {
-		status.DiskPressure = EvaluateDiskPressure(
-			status.Database.DatabaseSizeBytes, volumeTotalFromEnv(), SystemThresholds)
-		if status.DiskPressure.Alarm != "" {
-			status.Alarms = append(status.Alarms, status.DiskPressure.Alarm)
-		}
+	// The used side is no longer `pg_database_size` over an operator-supplied constant. That ratio
+	// ignored the WAL, the backup target and the temporary workspace sharing the volume, so it
+	// could report a comfortable percentage while the filesystem was full. The Center installs a
+	// real filesystem monitor (store.DiskSpaceMonitor) and this page reports its decision, so the
+	// number the operator reads is the number the ingest gate acted on.
+	//
+	// With no provider wired there IS no measurement. That is reported as `unknown` with the
+	// controlled-protection flag set — never as `normal`, because a zero used-side would compute
+	// a comfortable percentage during exactly the incident where the operator needs the truth.
+	status.DiskPressure = s.DiskPressureStatus()
+	if status.DiskPressure.Alarm != "" {
+		status.Alarms = append(status.Alarms, status.DiskPressure.Alarm)
+	}
+	// A degraded Center must never look healthy. The class already says so, but the alarm list is
+	// what an operator's dashboard filters on, so it carries the state too.
+	if status.DiskPressure.DegradedMode {
+		status.Alarms = append(status.Alarms, "disk_degraded_mode")
 	}
 
 	// WAL archive health. A stalled archiver is a PITR capability loss, so it gets its own

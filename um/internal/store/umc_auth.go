@@ -185,7 +185,7 @@ const authUserColumns = `user_id,username,password_hash,role,enabled,totp_secret
 	totp_enrolled_at,totp_last_counter,totp_failed_attempts,created_at,updated_at,disabled_at,last_login_at,totp_locked_until,auth_epoch`
 
 func (s *Store) authUserEventIDs(ctx context.Context, userID string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT event_id FROM umc_user_event_scopes WHERE user_id=? ORDER BY event_id`, userID)
+	rows, err := s.sec().QueryContext(ctx, `SELECT event_id FROM umc_user_event_scopes WHERE user_id=? ORDER BY event_id`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -224,11 +224,11 @@ func (s *Store) GetAuthUserByUsername(ctx context.Context, username string) (Aut
 	if err != nil {
 		return AuthUser{}, err
 	}
-	return s.loadAuthUser(ctx, s.db, `username=?`, u)
+	return s.loadAuthUser(ctx, s.sec(), `username=?`, u)
 }
 
 func (s *Store) GetAuthUserByID(ctx context.Context, userID string) (AuthUser, error) {
-	return s.loadAuthUser(ctx, s.db, `user_id=?`, userID)
+	return s.loadAuthUser(ctx, s.sec(), `user_id=?`, userID)
 }
 
 // BootstrapAuthUser atomically creates the one initial platform_admin. It fails
@@ -245,7 +245,7 @@ func (s *Store) BootstrapAuthUser(ctx context.Context, username, passwordHash st
 	if err != nil {
 		return AuthUser{}, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return AuthUser{}, err
 	}
@@ -303,7 +303,7 @@ func (s *Store) CreateAuthUser(ctx context.Context, input AuthUserInput) (AuthUs
 	if strings.TrimSpace(input.PasswordHash) == "" {
 		return AuthUser{}, invalidArgument("password", "must not be empty")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return AuthUser{}, err
 	}
@@ -363,7 +363,7 @@ func (s *Store) enabledPlatformAdminCount(ctx context.Context, q interface {
 // SetAuthUserEnabled disables/enables an account and revokes all its sessions on
 // disable. The last enabled platform_admin cannot be disabled.
 func (s *Store) SetAuthUserEnabled(ctx context.Context, userID string, enabled bool, now int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -425,7 +425,7 @@ func (s *Store) SetAuthUserRoleAndScopes(ctx context.Context, userID, role strin
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -478,7 +478,7 @@ func (s *Store) SetAuthUserPassword(ctx context.Context, userID, passwordHash st
 	if strings.TrimSpace(passwordHash) == "" {
 		return invalidArgument("password", "must not be empty")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -506,7 +506,7 @@ func (s *Store) SetAuthUserTOTP(ctx context.Context, userID string, secret []byt
 	if len(secret) == 0 || keyVersion < 1 {
 		return invalidArgument("totp", "invalid sealed secret")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -533,14 +533,14 @@ func (s *Store) SetAuthUserTOTP(ctx context.Context, userID string, secret []byt
 
 // MarkAuthLogin records a successful login time.
 func (s *Store) MarkAuthLogin(ctx context.Context, userID string, now int64) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE umc_users SET last_login_at=?,updated_at=? WHERE user_id=?`, now, now, userID)
+	_, err := s.sec().ExecContext(ctx, `UPDATE umc_users SET last_login_at=?,updated_at=? WHERE user_id=?`, now, now, userID)
 	return err
 }
 
 // ConsumeTOTPCounter atomically records a TOTP time-step. A duplicate counter
 // (replay/restart/clock rollback) is rejected before any session is issued.
 func (s *Store) ConsumeTOTPCounter(ctx context.Context, userID string, counter int64, now int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -575,7 +575,7 @@ func (s *Store) ConsumeTOTPCounter(ctx context.Context, userID string, counter i
 // Recovery codes -------------------------------------------------------------
 
 func (s *Store) ReplaceRecoveryCodes(ctx context.Context, userID string, hashes []string, now int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -605,7 +605,7 @@ func (s *Store) ReplaceRecoveryCodes(ctx context.Context, userID string, hashes 
 // indistinguishable to the caller (ErrAuthRecoveryUsed); the caller should still
 // revoke sessions and require TOTP re-enrollment after success.
 func (s *Store) ConsumeRecoveryCode(ctx context.Context, userID, hash string, now int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -642,7 +642,7 @@ func (s *Store) ConsumeRecoveryCode(ctx context.Context, userID, hash string, no
 }
 
 func (s *Store) CountRecoveryCodes(ctx context.Context, userID string) (total, unused int64, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(CASE WHEN used_at IS NULL THEN 1 ELSE 0 END),0)
+	err = s.sec().QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(CASE WHEN used_at IS NULL THEN 1 ELSE 0 END),0)
 		FROM umc_recovery_codes WHERE user_id=?`, userID).Scan(&total, &unused)
 	return
 }
@@ -650,7 +650,7 @@ func (s *Store) CountRecoveryCodes(ctx context.Context, userID string) (total, u
 // Sessions -------------------------------------------------------------------
 
 func (s *Store) CreatePreauth(ctx context.Context, p AuthPreauth) error {
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.sec().ExecContext(ctx,
 		`INSERT INTO umc_preauth(token_hash,access_subject,access_issuer,csrf_hash,created_at,expires_at)
 		 VALUES(?,?,?,?,?,?)`, p.TokenHash, p.AccessSubject, p.AccessIssuer, p.CSRFHash, p.CreatedAt, p.ExpiresAt)
 	return err
@@ -658,7 +658,7 @@ func (s *Store) CreatePreauth(ctx context.Context, p AuthPreauth) error {
 
 func (s *Store) GetPreauth(ctx context.Context, tokenHash string) (AuthPreauth, error) {
 	var p AuthPreauth
-	err := s.db.QueryRowContext(ctx,
+	err := s.sec().QueryRowContext(ctx,
 		`SELECT token_hash,access_subject,access_issuer,csrf_hash,created_at,expires_at FROM umc_preauth WHERE token_hash=?`,
 		tokenHash).Scan(&p.TokenHash, &p.AccessSubject, &p.AccessIssuer, &p.CSRFHash, &p.CreatedAt, &p.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -668,7 +668,7 @@ func (s *Store) GetPreauth(ctx context.Context, tokenHash string) (AuthPreauth, 
 }
 
 func (s *Store) DeletePreauth(ctx context.Context, tokenHash string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM umc_preauth WHERE token_hash=?`, tokenHash)
+	_, err := s.sec().ExecContext(ctx, `DELETE FROM umc_preauth WHERE token_hash=?`, tokenHash)
 	return err
 }
 
@@ -684,7 +684,7 @@ func (s *Store) CreateSession(ctx context.Context, sess AuthSession) error {
 	if sess.PendingCreatedAt != nil {
 		pendingAt = *sess.PendingCreatedAt
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -750,7 +750,7 @@ func (s *Store) GetSession(ctx context.Context, idHash string) (AuthSession, err
 	var sess AuthSession
 	var pending []byte
 	var pendingAt, revoked sql.NullInt64
-	err := s.db.QueryRowContext(ctx,
+	err := s.sec().QueryRowContext(ctx,
 		`SELECT session_id_hash,public_id,user_id,state,access_subject,access_issuer,csrf_hash,pending_secret,pending_created_at,created_at,last_seen_at,idle_expires_at,absolute_expires_at,revoked_at,auth_epoch
 		 FROM umc_sessions WHERE session_id_hash=?`, idHash).
 		Scan(&sess.IDHash, &sess.PublicID, &sess.UserID, &sess.State, &sess.AccessSubject, &sess.AccessIssuer, &sess.CSRFHash,
@@ -768,14 +768,14 @@ func (s *Store) GetSession(ctx context.Context, idHash string) (AuthSession, err
 }
 
 func (s *Store) TouchSession(ctx context.Context, idHash string, now, idleExpires int64) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE umc_sessions SET last_seen_at=?,idle_expires_at=? WHERE session_id_hash=? AND revoked_at IS NULL`,
+	_, err := s.sec().ExecContext(ctx, `UPDATE umc_sessions SET last_seen_at=?,idle_expires_at=? WHERE session_id_hash=? AND revoked_at IS NULL`,
 		now, idleExpires, idHash)
 	return err
 }
 
 func (s *Store) GetSessionByPublicID(ctx context.Context, publicID string) (AuthSession, error) {
 	var idHash string
-	if err := s.db.QueryRowContext(ctx, `SELECT session_id_hash FROM umc_sessions WHERE public_id=?`, publicID).Scan(&idHash); err != nil {
+	if err := s.sec().QueryRowContext(ctx, `SELECT session_id_hash FROM umc_sessions WHERE public_id=?`, publicID).Scan(&idHash); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return AuthSession{}, ErrAuthSessionUnknown
 		}
@@ -785,7 +785,7 @@ func (s *Store) GetSessionByPublicID(ctx context.Context, publicID string) (Auth
 }
 
 func (s *Store) RevokeSessionByPublicID(ctx context.Context, publicID string, now int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -804,7 +804,7 @@ func (s *Store) RevokeSessionByPublicID(ctx context.Context, publicID string, no
 }
 
 func (s *Store) RevokeSession(ctx context.Context, idHash string, now int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -823,7 +823,7 @@ func (s *Store) RevokeSession(ctx context.Context, idHash string, now int64) err
 }
 
 func (s *Store) RevokeUserSessions(ctx context.Context, userID string, now int64) (int64, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -847,7 +847,7 @@ func (s *Store) RotateSession(ctx context.Context, oldHash string, next AuthSess
 	if next.PublicID == "" {
 		return invalidArgument("session_public_id", "must not be empty")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -911,7 +911,7 @@ func (s *Store) CompleteTOTPLogin(ctx context.Context, userID string, expectedEp
 	if next.AuthEpoch != expectedEpoch {
 		return ErrAuthStale
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -979,7 +979,7 @@ func (s *Store) CompleteTOTPLogin(ctx context.Context, userID string, expectedEp
 }
 
 func (s *Store) ListUserSessions(ctx context.Context, userID string) ([]AuthSession, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.sec().QueryContext(ctx,
 		`SELECT session_id_hash,public_id,user_id,state,access_subject,access_issuer,csrf_hash,created_at,last_seen_at,idle_expires_at,absolute_expires_at,revoked_at,auth_epoch
 		 FROM umc_sessions WHERE user_id=? ORDER BY created_at DESC LIMIT 100`, userID)
 	if err != nil {
@@ -1001,7 +1001,7 @@ func (s *Store) ListUserSessions(ctx context.Context, userID string) ([]AuthSess
 }
 
 func (s *Store) ListAuthUsers(ctx context.Context) ([]AuthUser, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+authUserColumns+` FROM umc_users ORDER BY username LIMIT 200`)
+	rows, err := s.sec().QueryContext(ctx, `SELECT `+authUserColumns+` FROM umc_users ORDER BY username LIMIT 200`)
 	if err != nil {
 		return nil, err
 	}
@@ -1050,7 +1050,7 @@ func (s *Store) CleanupAuthState(ctx context.Context, now int64) (map[string]int
 			} else {
 				args = []any{spec.arg, RetentionBatchRows}
 			}
-			res, err := s.db.ExecContext(ctx, q, args...)
+			res, err := s.sec().ExecContext(ctx, q, args...)
 			if err != nil {
 				return deleted, err
 			}
@@ -1076,7 +1076,7 @@ func (s *Store) ResetAuthUserForLocalRecovery(ctx context.Context, userID, passw
 	if strings.TrimSpace(passwordHash) == "" {
 		return invalidArgument("password", "must not be empty")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -1113,7 +1113,7 @@ func (s *Store) RecordAuthAudit(ctx context.Context, actor, role, action, target
 // UM-C security-state change. detailHash must already be a SHA-256 of non-secret
 // bounded context (never a password/TOTP/recovery/session token).
 func (s *Store) RecordAuthLedger(ctx context.Context, kind, subject, detailHash string, now int64) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -1176,7 +1176,7 @@ func appendAuthMutationTx(ctx context.Context, tx *sql.Tx, store *Store, now int
 // returns the lockout deadline (0 when not locked). This is persistent so a
 // process restart does not reset online guessing protection.
 func (s *Store) RecordTOTPFailure(ctx context.Context, userID string, now, threshold, lockSeconds int64) (int64, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -1228,7 +1228,7 @@ func (s *Store) RecordTOTPFailure(ctx context.Context, userID string, now, thres
 
 // ClearTOTPFailures resets the failure count after a successful TOTP.
 func (s *Store) ClearTOTPFailures(ctx context.Context, userID string, now int64) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE umc_users SET totp_failed_attempts=0,totp_locked_until=NULL,updated_at=? WHERE user_id=?`, now, userID)
+	_, err := s.sec().ExecContext(ctx, `UPDATE umc_users SET totp_failed_attempts=0,totp_locked_until=NULL,updated_at=? WHERE user_id=?`, now, userID)
 	return err
 }
 
@@ -1241,7 +1241,7 @@ func (s *Store) CompleteTOTPSetup(ctx context.Context, userID string, expectedEp
 	if len(secret) == 0 || keyVersion < 1 || next.PublicID == "" {
 		return invalidArgument("totp_setup", "invalid arguments")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -1342,7 +1342,7 @@ func (s *Store) ConsumeRecoveryCodeAndStartSetup(ctx context.Context, userID str
 	if len(sealedSecret) == 0 || next.PublicID == "" || next.AuthEpoch != expectedEpoch+1 {
 		return invalidArgument("recovery_setup", "invalid arguments")
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -1409,7 +1409,7 @@ var ErrAuthMetaNotFound = errors.New("store: auth metadata not found")
 
 func (s *Store) GetAuthMeta(ctx context.Context, key string) ([]byte, error) {
 	var value []byte
-	if err := s.db.QueryRowContext(ctx, `SELECT meta_value FROM umc_meta WHERE meta_key=?`, key).Scan(&value); err != nil {
+	if err := s.sec().QueryRowContext(ctx, `SELECT meta_value FROM umc_meta WHERE meta_key=?`, key).Scan(&value); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrAuthMetaNotFound
 		}
@@ -1419,7 +1419,7 @@ func (s *Store) GetAuthMeta(ctx context.Context, key string) ([]byte, error) {
 }
 
 func (s *Store) SetAuthMetaIfAbsent(ctx context.Context, key string, value []byte, now int64) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO umc_meta(meta_key,meta_value,updated_at) VALUES(?,?,?) ON CONFLICT(meta_key) DO NOTHING`,
+	res, err := s.sec().ExecContext(ctx, `INSERT INTO umc_meta(meta_key,meta_value,updated_at) VALUES(?,?,?) ON CONFLICT(meta_key) DO NOTHING`,
 		key, value, now)
 	if err != nil {
 		return false, err
@@ -1435,7 +1435,7 @@ type AuthTOTPSecretRow struct {
 }
 
 func (s *Store) ListEncryptedTOTPSecrets(ctx context.Context) ([]AuthTOTPSecretRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT user_id,totp_secret,totp_key_version FROM umc_users WHERE totp_secret IS NOT NULL`)
+	rows, err := s.sec().QueryContext(ctx, `SELECT user_id,totp_secret,totp_key_version FROM umc_users WHERE totp_secret IS NOT NULL`)
 	if err != nil {
 		return nil, err
 	}
@@ -1453,7 +1453,7 @@ func (s *Store) ListEncryptedTOTPSecrets(ctx context.Context) ([]AuthTOTPSecretR
 
 func (s *Store) CountAuthUsers(ctx context.Context) (int64, error) {
 	var n int64
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM umc_users`).Scan(&n); err != nil {
+	if err := s.sec().QueryRowContext(ctx, `SELECT COUNT(*) FROM umc_users`).Scan(&n); err != nil {
 		return 0, err
 	}
 	return n, nil

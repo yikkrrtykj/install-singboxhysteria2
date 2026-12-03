@@ -79,73 +79,107 @@ Migration 4 re-creates the three guards and a test asserts the upgraded bodies a
 *rule-identical* to a fresh v1 install (`TestMigrationFourMatchesTheV1Guards`), so a fresh database
 and an upgraded one cannot enforce different rules.
 
-### 2.2 What is still open — the receipt forgery
+### 2.2 What was open until E6.1 — the receipt forgery, and how it closed
 
-`purge_confirmations` is **writable by the serving role**. Contract `13` §4.2 requires the
-authorized purge, which "runs as `umc_runtime`", to consume a receipt — so the role needs INSERT
-and UPDATE on that table. That same grant lets a stolen serving credential **manufacture the
-receipt instead of consuming one**, and the anchor then holds vacuously:
+`purge_confirmations` **was** writable by the serving role. Contract `13` §4.2 requires the
+authorised purge, which "runs as `umc_runtime`", to consume a receipt — so the role needed INSERT
+and UPDATE on that table. That same grant let a stolen serving credential **manufacture the
+receipt instead of consuming one**, and the anchor then held vacuously:
 
 ```sql
 BEGIN;
 INSERT INTO purge_ops(... state='purging' ...);
 INSERT INTO purge_confirmations(... consumed_at=2, consumed_by_op_id=<that op> ...);
 UPDATE purge_ops SET state='mapping';
-UPDATE purge_ops SET state='finalizing';                    -- ALLOWED
-DELETE FROM node_config_history WHERE event_id='<any>';     -- ALLOWED, 1 row deleted
+UPDATE purge_ops SET state='finalizing';                    -- was ALLOWED
+DELETE FROM node_config_history WHERE event_id='<any>';     -- was ALLOWED, 1 row deleted
 COMMIT;
 ```
 
-**Reproduced against the live role** in this round. It is pinned by
-`TestForgedReceiptStillUnlocksForensicDeletion`, which *fails loudly* if the guard is ever
-strengthened — so the exposure cannot be quietly forgotten and cannot be mistaken for a pass.
+Reproduced against the live role. It was pinned by a test that *failed loudly* if the guard was
+ever strengthened, so the exposure could not be quietly forgotten and could not be mistaken for a
+pass.
 
-### 2.3 Why "just revoke the grant" is not the fix
+**It is now CLOSED, by the Owner's decision A (2026-12-03): a separate privileged operations
+credential, not a cleverer in-database token.** The Center holds two login roles — `umc_runtime`
+for serving and `umc_security` for the operations that write the authorisation chain — and the
+per-table privilege matrix in `um/internal/store/pg_grants.go` gives the serving role **no write
+at all** on `purge_ops`, `purge_confirmations`, `purge_tombstones`, `event_catalog`,
+`umc_users`, the session/preauth/scope tables or `security_replay_state`. The purge engine runs
+on the security pool. The test that used to record the exposure is now
+`TestForgedReceiptIsRefused`, and it requires a privilege refusal at every step.
 
-`REVOKE INSERT, UPDATE ON purge_confirmations FROM umc_runtime` breaks the shipped purge: the
-engine consumes its receipt in the same transaction that persists the op, as the serving role. A
-revoke moves the failure from "an attacker can forge" to "the operator cannot purge", and an
-earlier revision of `roles.sql` made exactly that class of mistake (a default-privilege deny that
-left the serving role unable to UPDATE `capacity_state`, `node_latest` or `report_dedupe`).
+The contract amendment is [um-127/16](../um/um-127/16-e61-privilege-boundary-amendment.md); it
+states the threat model, the credential carriers and the deployment order, and it does **not**
+claim to defend against a compromised Center process, host root or a superuser.
 
-Nor is the same-database credential store a way out: `umc_users.password_hash` is equally writable
-by the serving role, so an attacker holding that credential can overwrite a platform admin's hash
-and obtain a *genuine* receipt through the UI. **Any authorisation whose evidence lives in rows the
-serving role may write is forgeable by that role.** This is the general statement of the exposure,
-and it is why §2.4 does not propose another in-database token.
+### 2.3 Why "just revoke the grant" was not the fix on its own
 
-### 2.4 What closing it actually requires (Owner decision)
+`REVOKE INSERT, UPDATE ON purge_confirmations FROM umc_runtime` **by itself** breaks the shipped
+purge: the engine consumed its receipt in the same transaction that persists the op, as the
+serving role. A revoke alone moves the failure from "an attacker can forge" to "the operator
+cannot purge", and an earlier revision of `roles.sql` made exactly that class of mistake (a
+default-privilege deny that left the serving role unable to UPDATE `capacity_state`,
+`node_latest` or `report_dedupe`).
 
-| Option | What it means | Cost |
+The revoke is therefore correct **only together with** moving the consuming code onto a
+credential that is allowed to write. That is what E6.1 does: `b2_purge.go` opens every purge
+transaction on `s.sec()`, `b4_purge_auth.go` issues and consumes receipts there, and the
+behavioural gate `TestConsumedReceiptStillAuthorisesAPurge` proves the authorised path still
+works on the security pool while `TestForgedReceiptIsRefused` proves the serving credential
+cannot.
+
+Nor is a same-database credential store a way out: `umc_users.password_hash` **was** equally
+writable by the serving role, so an attacker holding that credential could overwrite a platform
+admin's hash and obtain a *genuine* receipt through the UI. That link is closed too — the
+serving role holds **no** privilege on `umc_users`, `umc_sessions`, `umc_preauth`,
+`umc_recovery_codes`, `umc_totp_counters`, `umc_user_event_scopes` or `umc_meta`, asserted by
+`TestServingRoleCannotForgeAnIdentity`. The general statement still stands and is why the fix is
+structural: **any authorisation whose evidence lives in rows the serving role may write is
+forgeable by that role.**
+
+### 2.4 The options that were on the table
+
+| Option | What it means | Outcome |
 | --- | --- | --- |
-| **A. Held-out admin secret** | The Center verifies a purge confirmation against a secret it holds outside the database (env/KMS/file with restricted ACL), not a row. The serving role cannot write it because it is not in the database. | A new secret to provision, rotate and back up; purge needs it at confirm time. |
-| **B. `SECURITY DEFINER` issuer + revoke** | Revoke DML on `purge_confirmations` from `umc_runtime`; issue/consume receipts only through a `SECURITY DEFINER` function owned by the migrator, which the runtime may EXECUTE but not write around. | Grant/model change; the engine must call the function, and the function becomes part of the frozen surface. |
-| **C. Accept as a known limit** | Document that a stolen serving credential can forge a purge, and rely on audit + the tombstone being detectable. | No code change; the exposure stays. |
+| **A. Held-out admin secret** | The Center verifies a purge confirmation against a secret it holds outside the database (env/KMS/file with restricted ACL), not a row. | **Not needed.** The receipt still lives in the database, but only the security credential can write it, which is the property the option was reaching for. |
+| **B. `SECURITY DEFINER` issuer + revoke** | Revoke DML on `purge_confirmations` from `umc_runtime`; issue/consume receipts only through a `SECURITY DEFINER` function owned by the migrator. | **Not used**, and the Owner directive preferred not to introduce `SECURITY DEFINER` by default. A separate credential achieves the same isolation without adding a privileged function to the frozen surface. |
+| **C. Accept as a known limit** | Document that a stolen serving credential can forge a purge. | **Rejected by the Owner**: "不接受已知 forged receipt 风险". |
+| **D. Privilege split (chosen)** | A second login role `umc_security`, held outside the serving configuration; a per-table privilege matrix; the purge engine and the authentication path routed onto it. | **Implemented and gated.** No wire change, no new background service, no superuser at runtime. |
 
-None of these is implemented this round, because all three change an authorisation model that is
-outside the approved scope. **This is a recorded deviation requiring an Owner decision, not a
-completed gate.**
+### 2.5 What the split does not cover
+
+Stated here so it is not over-read, and repeated in the amendment:
+
+1. `umc_runtime` keeps INSERT on `security_ledger` and `admin_audit` — ingest appends those
+   inside its own transaction, and the durable-ACK ordering requires the ledger fsync before that
+   commit. Appending a fact authorises nothing; UPDATE and DELETE stay denied, and the
+   independent ledger remains the authority across a restore.
+2. Retention runs as `umc_security`, because it prunes `purge_confirmations`,
+   `purge_tombstones` and `admin_audit` and writes `event_catalog.data_purged_at`.
+3. An attacker who controls the whole Center process holds both credentials by construction.
+   This is not defended against, and no claim is made that it is.
 
 ## 3. What the Center keeps doing regardless
 
-- Every purge is audited (`admin_audit`), so a forged purge leaves a row — it is *detectable*,
-  not silent.
-- `purge_tombstones` is a permanent record; a forged purge writes a tombstone naming the actor it
-  claimed, which a reviewer can cross-check against `admin_audit`.
-- The runtime cannot `TRUNCATE` anything, so it cannot erase the evidence wholesale.
-- The runtime cannot drop or alter the guards: it holds no DDL.
+- Every purge is audited (`admin_audit`), so a purge leaves a row — it is *detectable*.
+- `purge_tombstones` is a permanent record naming the actor it claimed, which a reviewer can
+  cross-check against `admin_audit`.
+- Neither serving role can `TRUNCATE` anything, so the evidence cannot be erased wholesale.
+- Neither serving role can drop or alter the guards: neither holds DDL.
+- `umc_runtime` cannot `SET ROLE umc_security`: they are not members of each other.
 
-These reduce the *blast radius* of a forged purge. They do not prevent it.
+These were the blast-radius limits while the exposure was open. They are now defence in depth.
 
 ## 4. Honest summary for the acceptance matrix
 
 | Gate | State |
 | --- | --- |
 | Retention-cutoff GUC is not trusted | **CLOSED** — clamped server-side, proven |
-| Forged `purge_ops` cannot unlock forensic deletion | **CLOSED** — proven against the real role |
-| Forged `purge_confirmations` cannot unlock forensic deletion | **OPEN** — reproduced, pinned by a test that documents it |
-| Fresh install and upgraded install enforce the same guards | **CLOSED** — `TestMigrationFourMatchesTheV1Guards` |
-| Authorised purge still works end to end | **CLOSED** — `TestConsumedReceiptStillAuthorisesAPurge` |
-
-**E6.1 therefore remains PARTIAL.** The two closed rows are real and proven. The open row is not
-an external-environment item and must not be filed as one.
+| Forged `purge_ops` cannot unlock forensic deletion | **CLOSED** — `TestForgedPurgeStateCannotUnlockForensicDeletion` |
+| Forged `purge_confirmations` cannot unlock forensic deletion | **CLOSED** — `TestForgedReceiptIsRefused` (was OPEN, then a recorded exposure; now a refusal gate) |
+| A serving credential cannot forge an identity, session, scope or replay high-water | **CLOSED** — `TestServingRoleCannotForgeAnIdentity` |
+| Fresh install and upgraded install enforce the same guards | **CLOSED** — `TestMigrationFourMatchesTheV1Guards`, plus the matrix re-applied on every migration run |
+| Fresh install and upgraded install end with the SAME privileges | **CLOSED** — `TestGrantMatrixCoversEveryTable`, `TestGrantMatrixIsApplied`, `TestMigratorAppliesTheGrantMatrix` |
+| Authorised purge still works end to end | **CLOSED** — `TestConsumedReceiptStillAuthorisesAPurge`, `TestSplitPoolsServeTheWholeProduct` |
+| Serving still works end to end through the split pools | **CLOSED** — `TestSplitPoolsServeTheWholeProduct` |

@@ -6,7 +6,10 @@ package store
 //
 // The SQLite basis (5 GiB active / 10 GiB overlap, rev-5 ≈13.5 GiB worst case,
 // rev-7 1.40 GiB stable / 3.10 GiB churn, combined ≈16.6 GiB) is a PLANNING
-// model, not a measurement. PostgreSQL stores the same logical rows with
+// model, not a measurement — and it is SUPERSEDED for PostgreSQL by the dated
+// amendment `docs/um/um-127/15-postgresql-capacity-amendment.md` (32 GiB active /
+// 64 GiB combined). It is kept in this comment only because the numbers below
+// were taken while it was still the basis; do not read them against it. PostgreSQL stores the same logical rows with
 // different physical overhead (24-byte tuple headers, page fill factor, TOAST,
 // WAL, index bloat), so the number must be measured, not extrapolated.
 //

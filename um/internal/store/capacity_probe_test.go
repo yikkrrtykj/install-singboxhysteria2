@@ -6,7 +6,10 @@ package store
 //
 // The measured snapshot cost is ~1370 B/row for an ~807 B payload, projecting to
 // 8.27 GiB at the 60 s planning cadence for 150 nodes over 30 days — above the
-// frozen 5 GiB active basis.
+// then-current 5 GiB active basis. That basis has since been re-based to 32 GiB by
+// `docs/um/um-127/15-postgresql-capacity-amendment.md`; the probe is retained as the
+// record of WHY the basis moved, and its verdict below is stated against 5 GiB
+// because that is the comparison it was run to answer.
 //
 // This experiment answers the ONLY question that matters for the Owner decision:
 // are there storage changes that CLOSE the gap without weakening the contract
@@ -206,7 +209,9 @@ func TestPostgresCapacityOptimisationProbe(t *testing.T) {
 	baselineProjection := monthRows * baselinePerRow / (1 << 30)
 	bestProjection := monthRows * bestPerRow / (1 << 30)
 	t.Logf("")
-	t.Logf("DECISION INPUT: baseline %.2f GiB -> best measured %.2f GiB (5 GiB basis)",
+	t.Logf("DECISION INPUT: baseline %.2f GiB -> best measured %.2f GiB (against the 5 GiB "+
+		"basis this probe was written to test; the PostgreSQL basis is now 32 GiB, see "+
+		"docs/um/um-127/15-postgresql-capacity-amendment.md)",
 		baselineProjection, bestProjection)
 	if bestProjection <= 5.0 {
 		t.Logf("RESULT: storage changes alone CLOSE the gap at 60 s cadence.")

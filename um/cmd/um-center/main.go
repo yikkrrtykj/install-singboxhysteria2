@@ -173,37 +173,70 @@ func run() error {
 	if *ingestAddr == "" || *adminAddr == "" {
 		return errors.New("-ingest and -admin are required (or UM_CENTER_INGEST_ADDR / UM_CENTER_ADMIN_ADDR)")
 	}
-	// DISK PRESSURE ENFORCEMENT (contract 05, ladder 70/80/90/95 %).
+	// DISK PRESSURE ENFORCEMENT (E2; contract 05, ladder 70/80/90/95 %).
 	//
 	// The ladder is only an enforcement if the serving path consults it, so the Center installs
-	// the gate here, wired to the SAME numerator and denominator the System page reports. Two
-	// independent computations would let the dashboard say "emergency" while ingest kept
-	// accepting data.
+	// the decision source here, and the System page reports the SAME source. Two independent
+	// computations would let the dashboard say "emergency" while ingest kept accepting data.
 	//
-	// The gate is re-evaluated per write, not once at startup: pressure is a property of the
-	// volume NOW, and a Center that cached a healthy reading at boot would keep writing into a
-	// full disk for as long as it ran.
+	// MEASUREMENT IS REAL. The used side comes from the filesystem the configured paths live on
+	// (`statfs` Bavail on Unix, GetDiskFreeSpaceEx on Windows), deduplicated by volume, not from
+	// `pg_database_size` over an operator-supplied constant. The database's bytes say nothing
+	// about the WAL, the ledger, the backup target or the temporary workspace sharing the volume,
+	// so that ratio could report a comfortable percentage while the filesystem was full.
 	//
-	// With no configured volume (`UM_CENTER_VOLUME_TOTAL_BYTES`) the class is `unknown`, which
-	// admits writes and is visibly NOT an all-clear. Guessing a denominator is not acceptable:
-	// too small and the Center refuses traffic it could serve, too large and it never refuses.
-	if management.VolumeTotalBytes() > 0 {
-		st.SetIngestGate(func() store.PressureClass {
-			health, herr := st.PGHealth(context.Background())
-			if herr != nil || health.DatabaseSize <= 0 {
-				// The used side cannot be measured, so the ladder cannot be evaluated. This is
-				// NOT `normal`: admit the write, but never claim an all-clear.
-				return store.PressureUnknown
-			}
-			decision := management.EvaluateDiskPressure(
-				health.DatabaseSize, management.VolumeTotalBytes(), management.SystemThresholds)
-			return store.PressureClass(decision.Class)
-		})
-		log.Printf("um-center: disk pressure gate armed (volume=%d bytes)",
-			management.VolumeTotalBytes())
+	// A CENTER WITH NO CONFIGURED PATHS DOES NOT START. Owner decision B forbids running a
+	// production Center with disk-pressure protection silently absent, and the previous behaviour
+	// — log a warning and carry on — is exactly that. The escape hatch is explicit and loud, and
+	// exists only for the SQLite compatibility path and the process-level tests.
+	// diskPressureMonitor, when non-nil, is the measured source the System page reports. It is
+	// declared here because the gate is armed before the management service is constructed.
+	var diskPressureMonitor *store.DiskSpaceMonitor
+	diskPaths := management.DiskPressurePathsFromEnv(os.Getenv("UM_CENTER_DISK_PATHS"))
+	if len(diskPaths) == 0 {
+		if !management.DiskPressureUnconfiguredAllowsStart() {
+			return errors.New("refusing to serve: UM_CENTER_DISK_PATHS is not set, so disk " +
+				"pressure cannot be measured and the 70/80/90/95 ladder cannot be enforced. " +
+				"Set it to the comma-separated paths whose volume the Center must protect " +
+				"(the PostgreSQL data directory, the WAL directory, the security ledger, the " +
+				"backup target and the maintenance workspace), or set " +
+				"UM_CENTER_ALLOW_UNPROTECTED_DISK=1 to run with NO disk protection — which is " +
+				"not a healthy configuration and is reported as `unknown`")
+		}
+		log.Printf("um-center: DISK PRESSURE UNPROTECTED: UM_CENTER_ALLOW_UNPROTECTED_DISK is " +
+			"set and UM_CENTER_DISK_PATHS is empty, so the 70/80/90/95 ladder is NOT enforced. " +
+			"This configuration cannot detect a filling volume")
 	} else {
-		log.Printf("um-center: disk pressure gate NOT armed: no UM_CENTER_VOLUME_TOTAL_BYTES, " +
-			"so the 95%% emergency rung cannot be evaluated (this is NOT a healthy reading)")
+		interval := time.Duration(management.DiskSampleIntervalFromEnv(
+			os.Getenv("UM_CENTER_DISK_SAMPLE_SECONDS"))) * time.Second
+		monitor := store.NewDiskSpaceMonitor(diskPaths, interval,
+			management.DiskPressureThresholds())
+		monitorCtx, cancelMonitor := context.WithCancel(context.Background())
+		defer cancelMonitor()
+		// Sample once BEFORE serving, so the first request is judged on a real reading rather
+		// than on a zero value that would look like an empty disk.
+		snapshot := monitor.Sample()
+		for _, volume := range snapshot.Volumes {
+			log.Printf("um-center: disk volume %s (%s): %d of %d bytes available (%d%% used)",
+				volume.ID, strings.Join(volume.Paths, ","),
+				volume.AvailableBytes, volume.TotalBytes, volume.UsedPercent())
+		}
+		for _, failure := range snapshot.Failures {
+			log.Printf("um-center: disk measurement FAILED for %s; the ladder treats an "+
+				"unmeasurable volume as `unknown`, not as healthy", failure)
+		}
+		monitor.Start(monitorCtx)
+		st.SetDiskPolicySource(monitor.Policy)
+		decision := monitor.Policy()
+		log.Printf("um-center: disk pressure gate armed: class=%s used=%d%% "+
+			"binding_volume=%q hysteresis=%d points",
+			decision.Class, decision.UsedPercent, decision.BindingVolumeID,
+			monitor.Thresholds().Hysteresis)
+		if decision.Unmeasured {
+			log.Printf("um-center: disk pressure is UNMEASURED: %s", decision.Reason)
+		}
+		// Hand the same monitor to the System page. The page must never compute a second answer.
+		diskPressureMonitor = monitor
 	}
 
 	var mgmtSvc *management.Service
@@ -222,6 +255,15 @@ func run() error {
 				IngestEnabled: quarantine.IngestEnabled,
 			}
 		})
+		// Report the MEASURED disk decision on the System page. With no monitor (an explicitly
+		// unprotected deployment) the provider is left unset, which reports `unknown` — never
+		// `normal`.
+		if diskPressureMonitor != nil {
+			monitor := diskPressureMonitor
+			mgmtSvc.SetDiskPressureProvider(func() management.DiskPressure {
+				return management.DiskPressureFromPolicy(monitor.Policy())
+			})
+		}
 	}
 	cfg := center.Config{
 		IngestAddr: *ingestAddr, AdminAddr: *adminAddr,
@@ -355,11 +397,27 @@ func run() error {
 	defer stop()
 	// Bounded maintenance: rotate expirations and policy-B retention. The sweep
 	// itself is repeatable, bounded and never deletes node_boot.
+	//
+	// E2: under disk pressure the due retention is run PROMPTLY instead of waiting for the hourly
+	// tick. That is the whole content of the 80 % rung — reclaim what has ALREADY expired — and
+	// it is the only sense in which pressure makes retention more eager. It never shortens a
+	// window: the sweep prunes exactly what the contract says has expired, on the same clock.
 	maintCtx, cancelMaint := context.WithCancel(context.Background())
 	defer cancelMaint()
 	go func() {
 		ticker := time.NewTicker(time.Hour)
 		defer ticker.Stop()
+		// The pressure check is a cheap read of the cached sample, not a filesystem call, so a
+		// one-minute tick costs nothing.
+		pressureTicker := time.NewTicker(time.Minute)
+		defer pressureTicker.Stop()
+		lastRetention := time.Now()
+		runRetention := func() {
+			lastRetention = time.Now()
+			if _, err := st.RunRetentionB2(maintCtx, time.Now().Unix()); err != nil {
+				log.Printf("um-center maintenance: retention: %v", err)
+			}
+		}
 		for {
 			select {
 			case <-maintCtx.Done():
@@ -368,12 +426,25 @@ func run() error {
 				if _, err := st.AbortExpiredRotations(maintCtx, time.Now().Unix()); err != nil {
 					log.Printf("um-center maintenance: abort rotations: %v", err)
 				}
-				if _, err := st.RunRetentionB2(maintCtx, time.Now().Unix()); err != nil {
-					log.Printf("um-center maintenance: retention: %v", err)
-				}
+				runRetention()
 				if _, err := st.CleanupAuthState(maintCtx, time.Now().Unix()); err != nil {
 					log.Printf("um-center maintenance: auth cleanup: %v", err)
 				}
+			case <-pressureTicker.C:
+				policy := st.DiskPolicy()
+				if !policy.RunDueRetention {
+					continue
+				}
+				// Five minutes is the floor: running the sweep on every tick would make a full
+				// disk into a busy loop of delete transactions competing with the writes that are
+				// still being admitted.
+				if time.Since(lastRetention) < 5*time.Minute {
+					continue
+				}
+				log.Printf("um-center maintenance: running due retention early under disk "+
+					"pressure (class=%s used=%d%%); this prunes only what has already expired",
+					policy.Class, policy.UsedPercent)
+				runRetention()
 			}
 		}
 	}()

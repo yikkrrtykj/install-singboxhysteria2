@@ -140,24 +140,34 @@ What remains open:
   node or every token of an event — no longer applies. Proven by a real
   `pg_dump` → mutations → `pg_restore` → quarantine → replay drill in which revoked
   credentials stay revoked and **sibling keys/tokens are not touched**.
-- **E2 — disk-pressure enforcement: PARTIAL (changed this round).** The **emergency
-  rung is now enforced**: both ingest paths refuse (retryable, no false ACK, nothing
-  written, nothing appended to the ledger) when the volume hits the emergency
-  threshold, and the Center arms the gate from its own measurement at startup. The
-  **80 % and 90 % rungs remain an open deviation** — both are lossy transformations of
-  already-stored data that this round was not authorised to make, so they are reported
-  as unimplemented rather than approximated. See `docs/um-e/disk-pressure.md`.
-- **E6.1 — role/forensic integrity: PARTIAL, with one OPEN exposure.** The
-  adversarial re-verification the Owner asked for **has now been run** against a real
-  `umc_runtime` session: a caller-declared retention cutoff (a plain custom GUC) is
-  **clamped server-side** so it can only narrow the window, and a forged `purge_ops`
-  walk — including the legal `purging→mapping→finalizing` path — is **refused** because
-  authorisation is now anchored to a consumed `purge_confirmations` receipt naming that
-  op. **However**, `purge_confirmations` is itself writable by the serving role, so a
-  forged **receipt** still unlocks deletion; that path was reproduced, is pinned by a
-  test that fails if the guard is strengthened, and needs an Owner decision on an
-  authorisation credential held outside the database
-  (`docs/um-e/forensic-authorisation.md`). It is **not** an external-environment item.
+- **E2 — disk-pressure enforcement: CLOSED (E2 amendment).** The ladder is now measured,
+  non-destructive and wired to four real call paths. **Measurement** is the filesystem
+  (`statfs` `Bavail` / `GetDiskFreeSpaceEx` `freeBytesAvailableToCaller`), deduplicated by
+  volume, sampled on a bounded interval — not `pg_database_size` over a configured constant,
+  which ignored the WAL, ledger, backup target and maintenance workspace that share the volume.
+  **The 80 % and 90 % rungs are no longer an open deviation**: the old behaviours
+  (`degrade_granularity`, `stop_client_summaries`, `emergency_latest_only`) were *removed*, not
+  deferred, because they destroyed already-collected data and left no trace that they had.
+  Replaced with: due retention runs promptly, optional large reads and the payload-byte estimate
+  pause (reported as paused, never as empty), enrolment and archiving are refused, and at 95 %
+  ingest is refused retryably before any transaction opens. Hysteresis (3 points) prevents
+  flapping at a boundary. An unmeasurable volume is `unknown` with a controlled protection state
+  and an alarm — never `normal`, and never an outage. A Center with no configured paths refuses
+  to start. See `docs/um/um-127/17-e2-disk-pressure-amendment.md`.
+- **E6.1 — role/forensic integrity: CLOSED (E6.1 amendment).** The exposure recorded here was
+  that `purge_confirmations` was writable by the serving role, so a forged receipt unlocked
+  forensic deletion. Protecting the receipt alone would not have closed it: the same credential
+  could rewrite `umc_users.password_hash`, mint a session or add a scope and obtain a *genuine*
+  receipt through the product's own handshake. The authorisation chain is now closed end to end
+  by a **separate database role** (`umc_security`) with its own credentials, held outside the
+  database, used only by the security operations that decide deletion. `umc_runtime` holds a
+  per-table, per-operation privilege matrix instead of blanket DML; the two roles are not members
+  of each other, so `SET ROLE` cannot collapse the boundary. The reproduced attack chain is now a
+  **real-refusal regression gate** (`TestForgedReceiptIsRefused`,
+  `TestForgedPurgeStateCannotUnlockForensicDeletion`, `TestServingRoleCannotForgeAnIdentity`),
+  and legitimate preview → confirmation → durable purge, retention and the whole product still
+  work on the split pools (`TestSplitPoolsServeTheWholeProduct`). See
+  `docs/um/um-127/16-e61-privilege-boundary-amendment.md`.
 - **real Windows GUI client** — not available in this environment.
 - **24 h soak** — the 24 h run was attempted and **interrupted by the host after ~19 h**
   (≈14 GB / ≈28.53 M rows, crash recovery succeeded). Recorded honestly as

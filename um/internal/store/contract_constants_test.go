@@ -93,16 +93,32 @@ func TestFrozenQuotaConstants(t *testing.T) {
 }
 
 // TestFrozenPlanningBasis pins the capacity planning basis and the overlap cap.
+//
+// The basis is the POSTGRESQL basis from the dated Owner amendment
+// `docs/um/um-127/15-postgresql-capacity-amendment.md` (2026-12-03): 32 GiB active, 64 GiB
+// active+archive, multiplier unchanged at 2. The frozen `05` text still says 5 GiB / 10 GiB — that
+// is the SQLite-era figure, and the amendment is its PostgreSQL override. Pinning 5 GiB here after
+// the amendment would make this test assert a number the product no longer budgets against, which
+// is worse than not pinning it at all.
 func TestFrozenPlanningBasis(t *testing.T) {
 	const gib = int64(1024 * 1024 * 1024)
-	if ActiveOnlyPlanningPayloadBytes != 5*gib {
-		t.Fatalf("ActiveOnlyPlanningPayloadBytes = %d, want 5 GiB "+
-			"(basis: 05 §4 quota table + B2 clarification C3; restated in "+
-			"docs/um/um-lt-capacity.md and the UM-E owner decision)",
+	if ActiveOnlyPlanningPayloadBytes != 32*gib {
+		t.Fatalf("ActiveOnlyPlanningPayloadBytes = %d, want 32 GiB "+
+			"(basis: docs/um/um-127/15-postgresql-capacity-amendment.md §1)",
 			ActiveOnlyPlanningPayloadBytes)
 	}
+	if CombinedPlanningPayloadBytes != 64*gib {
+		t.Fatalf("CombinedPlanningPayloadBytes = %d, want 64 GiB (basis: 15 §1)",
+			CombinedPlanningPayloadBytes)
+	}
 	if OverlapBudgetMultiplier != 2 {
-		t.Fatalf("OverlapBudgetMultiplier = %d, want 2 (05 §1: overlap <= 2x active-only)",
-			OverlapBudgetMultiplier)
+		t.Fatalf("OverlapBudgetMultiplier = %d, want 2 (05 §1: overlap <= 2x active-only); the "+
+			"amendment re-based the active figure only", OverlapBudgetMultiplier)
+	}
+	// The combined cap must stay DERIVED from the active cap and the frozen multiplier. A second
+	// independent constant is a second thing that can drift away from the formula the overlap
+	// guard actually applies.
+	if got, want := CombinedPlanningPayloadBytes, OverlapBudgetMultiplier*ActiveOnlyPlanningPayloadBytes; got != want {
+		t.Fatalf("CombinedPlanningPayloadBytes = %d, want %d (2x the active basis)", got, want)
 	}
 }

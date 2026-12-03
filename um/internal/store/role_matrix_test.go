@@ -35,7 +35,7 @@ import (
 )
 
 type rolePasswords struct {
-	runtime, migrator, backup, restore, readonlyOps string
+	runtime, security, migrator, backup, restore, readonlyOps string
 }
 
 func parseRolePasswords(t *testing.T) rolePasswords {
@@ -51,6 +51,8 @@ func parseRolePasswords(t *testing.T) rolePasswords {
 		switch key {
 		case "runtime":
 			out.runtime = value
+		case "security":
+			out.security = value
 		case "migrator":
 			out.migrator = value
 		case "backup":
@@ -63,6 +65,13 @@ func parseRolePasswords(t *testing.T) rolePasswords {
 	}
 	if out.runtime == "" || out.migrator == "" || out.backup == "" || out.restore == "" {
 		t.Fatalf("UM_E_ROLE_PASSWORDS must provide runtime, migrator, backup and restore")
+	}
+	// E6.1: the privileged operations role is part of the matrix now, not an optional extra.
+	// A deployment without it is a single-credential deployment, and the whole point of this
+	// gate is to refuse to call that provisioned.
+	if out.security == "" {
+		t.Fatalf("UM_E_ROLE_PASSWORDS must provide `security` (the umc_security credential); " +
+			"without it the Center has one credential and can authorise itself")
 	}
 	return out
 }
@@ -136,6 +145,7 @@ func TestRoleMatrixIsEnforced(t *testing.T) {
 	rendered := string(raw)
 	for placeholder, value := range map[string]string{
 		":'umc_runtime_password'":      "'" + passwords.runtime + "'",
+		":'umc_security_password'":     "'" + passwords.security + "'",
 		":'umc_migrator_password'":     "'" + passwords.migrator + "'",
 		":'umc_backup_password'":       "'" + passwords.backup + "'",
 		":'umc_restore_password'":      "'" + passwords.restore + "'",
@@ -174,6 +184,13 @@ func TestRoleMatrixIsEnforced(t *testing.T) {
 		`GRANT SELECT, INSERT, UPDATE, DELETE ON role_matrix_probe TO umc_runtime`); err != nil {
 		t.Fatalf("grant on probe table: %v", err)
 	}
+	// The security role is granted the same probe table so the test can distinguish "cannot
+	// write because the boundary says so" from "cannot write because it has no privileges at
+	// all" — the second would make every assertion below vacuous.
+	if _, err := admin.ExecContext(ctx,
+		`GRANT SELECT, INSERT, UPDATE, DELETE ON role_matrix_probe TO umc_security`); err != nil {
+		t.Fatalf("grant probe table to umc_security: %v", err)
+	}
 	if _, err := admin.ExecContext(ctx,
 		`REVOKE TRUNCATE ON role_matrix_probe FROM umc_runtime`); err != nil {
 		t.Fatalf("revoke truncate on probe table: %v", err)
@@ -211,6 +228,45 @@ func TestRoleMatrixIsEnforced(t *testing.T) {
 		t.Fatal("umc_runtime read a server file; file-access roles must be denied")
 	}
 	t.Log("umc_runtime: DML allowed, DDL/TRUNCATE/file read denied")
+
+	// ---- 2b. umc_security: the privileged operations role ------------------
+	//
+	// Two properties matter, and neither can be inferred from the other roles:
+	//   * it must be able to do what the serving role cannot (write the authorisation chain),
+	//     or the split is a rename rather than a boundary;
+	//   * it must NOT be reachable FROM the serving role. `SET ROLE` is the cheap escalation,
+	//     and it only works through membership.
+	security := openAs(t, roleDSN(baseDSN, "umc_security", passwords.security))
+	defer security.Close()
+	if !canExec(t, security, `INSERT INTO role_matrix_probe(note) VALUES ('security-ok')`) {
+		t.Fatal("umc_security could NOT write a table the serving role can also write; the " +
+			"privileged role must be a superset of the serving role on shared tables, or every " +
+			"operation moved onto it would start failing")
+	}
+	if canExec(t, security, `TRUNCATE role_matrix_probe`) {
+		t.Fatal("umc_security was able to TRUNCATE; TRUNCATE erases a forensic table without " +
+			"touching a row-level guard, so no serving role may hold it")
+	}
+	if canExec(t, security, `CREATE TABLE role_matrix_security_ddl(x int)`) {
+		t.Fatal("umc_security was able to CREATE TABLE; it is privileged in what it may WRITE, " +
+			"not in what it may ADMINISTER")
+	}
+	var rtIsSec, secIsRt bool
+	if err := admin.QueryRowContext(ctx,
+		`SELECT pg_has_role('umc_runtime','umc_security','member'),
+		        pg_has_role('umc_security','umc_runtime','member')`).
+		Scan(&rtIsSec, &secIsRt); err != nil {
+		t.Fatalf("inspect role membership: %v", err)
+	}
+	if rtIsSec || secIsRt {
+		t.Fatalf("the two serving roles are members of each other (runtime->security=%t "+
+			"security->runtime=%t); `SET ROLE` would collapse the boundary", rtIsSec, secIsRt)
+	}
+	if canExec(t, runtime, `SET ROLE umc_security`) {
+		t.Fatal("umc_runtime could SET ROLE umc_security; the serving credential can then " +
+			"assume the privileged one and the split means nothing")
+	}
+	t.Log("umc_security: writes what serving writes, cannot TRUNCATE/DDL, unreachable from runtime")
 
 	// ---- 3. umc_migrator: DDL yes, and it is NOT the runtime login ---------
 	migrator := openAs(t, roleDSN(baseDSN, "umc_migrator", passwords.migrator))

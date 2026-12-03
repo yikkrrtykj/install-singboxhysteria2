@@ -151,7 +151,11 @@ func notReplayable(format string, args ...any) error {
 func (s *Store) replayOneFact(ctx context.Context, fact SecurityReplayFact) (bool, error) {
 	parsed := ParseSecurityFactTarget(fact.Target)
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	// E6.1: replay re-asserts security facts, and its effects include `umc_users`,
+	// `event_catalog` and the `security_replay_state` high-water — three tables the serving
+	// role may not write. It runs on the security pool, which is also the only pool whose
+	// credential could have produced the original fact.
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("store: begin replay transaction: %w", err)
 	}

@@ -132,6 +132,9 @@ func TestCapstoneRestoreQuarantineAgainstRealPostgres(t *testing.T) {
 		"UM_CENTER_INGEST_ADDR":           "127.0.0.1:0",
 		"UM_CENTER_ADMIN_ADDR":            "127.0.0.1:0",
 		"UM_CENTER_REQUIRE_QUARANTINE":    "1",
+		// E2: a real measurement path, so the Center's startup disk gate is satisfied the same
+		// way a deployment satisfies it.
+		"UM_CENTER_DISK_PATHS": t.TempDir(),
 	})
 
 	// ---- step 4: the gate must refuse, FOR THE RIGHT REASON ---------------

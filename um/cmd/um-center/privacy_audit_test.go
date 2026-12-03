@@ -44,7 +44,11 @@ func buildCenter(t *testing.T) string {
 func runCenter(t *testing.T, bin string, env []string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command(bin, args...)
-	cmd.Env = append(os.Environ(), env...)
+	// E2: the Center refuses to start without a disk-pressure measurement. Every case here is
+	// about what the binary PRINTS, so give it a real temporary volume rather than the
+	// unprotected escape hatch — a test that opts out of the gate would not notice if the gate
+	// broke startup entirely.
+	cmd.Env = append(append(os.Environ(), env...), "UM_CENTER_DISK_PATHS="+t.TempDir())
 	out, _ := cmd.CombinedOutput()
 	return string(out)
 }

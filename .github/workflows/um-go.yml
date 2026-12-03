@@ -237,8 +237,16 @@ jobs:
           UM_E_FORENSIC_GRANTS: '1'
           UM_E_SUPERUSER_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/um_roles?sslmode=disable
           UM_RUNTIME_DSN: postgres://umc_runtime:ci_rt_pw@127.0.0.1:5432/um_roles?sslmode=disable
-          UM_E_ROLE_PASSWORDS: runtime=ci_rt_pw;migrator=ci_mg_pw;backup=ci_bk_pw;restore=ci_rs_pw;readonly_ops=ci_ro_pw
+          # E6.1: the SECOND credential. The Center holds both; the boundary is what each one
+          # can do ON ITS OWN. A gate that only provisions `umc_runtime` cannot tell the split
+          # apart from a single-role deployment.
+          UM_E_SECURITY_DSN: postgres://umc_security:ci_sec_pw@127.0.0.1:5432/um_roles?sslmode=disable
+          UM_E_MIGRATOR_DSN: postgres://umc_migrator:ci_mg_pw@127.0.0.1:5432/um_roles?sslmode=disable
+          UM_E_ROLE_PASSWORDS: runtime=ci_rt_pw;security=ci_sec_pw;migrator=ci_mg_pw;backup=ci_bk_pw;restore=ci_rs_pw;readonly_ops=ci_ro_pw
           UM_E_ROLE_MATRIX: '1'
+          UM_E_GRANT_MATRIX: '1'
+          UM_E_APPLY_MATRIX: '1'
+          UM_E_SPLIT_POOLS: '1'
         run: |
           set -euo pipefail
           export PGPASSWORD=um_ci_password
@@ -250,7 +258,8 @@ jobs:
           SCHEMA="$GITHUB_WORKSPACE/um/internal/store/schema_postgres.sql"
           # 2. roles.sql FIRST, on an EMPTY database (the documented step 1).
           psql -h 127.0.0.1 -U um_ci -d um_roles -v ON_ERROR_STOP=1 -q \
-            -v umc_runtime_password=ci_rt_pw -v umc_migrator_password=ci_mg_pw \
+            -v umc_runtime_password=ci_rt_pw -v umc_security_password=ci_sec_pw \
+            -v umc_migrator_password=ci_mg_pw \
             -v umc_backup_password=ci_bk_pw -v umc_restore_password=ci_rs_pw \
             -v umc_readonly_ops_password=ci_ro_pw -v app_schema=public -f "$ROLES"
           echo "roles.sql ran clean on an EMPTY database"
@@ -262,21 +271,50 @@ jobs:
             -c "INSERT INTO pg_schema_migrations(version,applied_at,description) VALUES (1,1,'ci') ON CONFLICT DO NOTHING;"
           # 4. re-run roles.sql so the forensic triggers attach to the now-existing tables.
           psql -h 127.0.0.1 -U um_ci -d um_roles -v ON_ERROR_STOP=1 -q \
-            -v umc_runtime_password=ci_rt_pw -v umc_migrator_password=ci_mg_pw \
+            -v umc_runtime_password=ci_rt_pw -v umc_security_password=ci_sec_pw \
+            -v umc_migrator_password=ci_mg_pw \
             -v umc_backup_password=ci_bk_pw -v umc_restore_password=ci_rs_pw \
             -v umc_readonly_ops_password=ci_ro_pw -v app_schema=public -f "$ROLES"
-          # Non-vacuity guard: the serving role MUST have real DML, otherwise every deny
-          # assertion below is satisfied by a role that can do nothing at all.
+          # 4b. E6.1: APPLY THE PRIVILEGE MATRIX, through the real migration path.
+          #
+          # roles.sql deliberately grants NO table privileges any more: the per-table matrix in
+          # `pg_grants.go` is the single source of truth, and it is installed by the migrator
+          # (migration 5, re-applied after every later migration). Without this step the serving
+          # role would have nothing at all, which is the fail-closed default working as designed
+          # — and would also make every deny assertion below pass for the wrong reason.
+          UM_E_MIGRATOR_DSN="postgres://umc_migrator:ci_mg_pw@127.0.0.1:5432/um_roles?sslmode=disable" \
+            bash "$RUNNER_TEMP/run_gate.sh" 'TestMigratorAppliesTheGrantMatrix' ./internal/store
+          # Non-vacuity guard AND the boundary itself, in one query. The old version of this
+          # check required `runtime UPDATE >= 30 tables`, which the matrix deliberately makes
+          # impossible: the serving role no longer updates the purge, lifecycle or identity
+          # tables at all. Asserting a big number would now either force the grants back open or
+          # be quietly lowered until it proved nothing.
           CENSUS=$(psql -h 127.0.0.1 -U um_ci -d um_roles -tAc "
             SELECT count(*) FILTER (WHERE has_table_privilege('umc_runtime', c.oid,'UPDATE'))::text
-                ||'/'||count(*)::text
+                ||'/'||count(*) FILTER (WHERE has_table_privilege('umc_runtime', c.oid,'INSERT')
+                                        OR has_table_privilege('umc_runtime', c.oid,'UPDATE')
+                                        OR has_table_privilege('umc_runtime', c.oid,'DELETE'))::text
             FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
             WHERE n.nspname='public' AND c.relkind='r'")
-          echo "runtime UPDATE grants: $CENSUS tables"
-          test "${CENSUS%%/*}" -ge 30 || { echo "GATE FAILED: the serving role can UPDATE only $CENSUS tables; the deployment would not serve"; exit 1; }
-          # 5+6. behavioural assertions as the real serving role.
+          echo "runtime UPDATE / write grants: $CENSUS tables"
+          test "${CENSUS%%/*}" -ge 10 || { echo "GATE FAILED: the serving role can UPDATE only $CENSUS; the deployment would not serve"; exit 1; }
+          test "${CENSUS##*/}" -ge 20 || { echo "GATE FAILED: the serving role can write only $CENSUS; the deployment would not serve"; exit 1; }
+          # The authorisation chain must be UNWRITABLE by the serving role. This is the property
+          # the whole gate exists for, so it is asserted on the shipped tables by name rather
+          # than inferred from a count.
+          CHAIN=$(psql -h 127.0.0.1 -U um_ci -d um_roles -tAc "
+            SELECT count(*) FROM unnest(ARRAY['umc_users','umc_sessions','umc_preauth',
+                       'umc_recovery_codes','umc_totp_counters','umc_user_event_scopes','umc_meta',
+                       'purge_ops','purge_confirmations','purge_tombstones','event_catalog',
+                       'security_replay_state','event_graveyard']) t(name)
+            WHERE has_table_privilege('umc_runtime', t.name, 'INSERT')
+               OR has_table_privilege('umc_runtime', t.name, 'UPDATE')
+               OR has_table_privilege('umc_runtime', t.name, 'DELETE')")
+          echo "runtime write grants on the authorisation chain: $CHAIN (must be 0)"
+          test "$CHAIN" -eq 0 || { echo "GATE FAILED: the serving role can write $CHAIN authorisation table(s); a stolen serving credential could manufacture its own authorisation"; exit 1; }
+          # 5+6. behavioural assertions as the real serving role, and as the security role.
           bash "$RUNNER_TEMP/run_gate.sh" \
-            'TestServingRoleCanStillMutateOrdinaryTables|TestForensicAbsoluteRelationsRefuseUpdateAndDelete|TestAdminAuditKeepsItsRetentionDeleteButRefusesUpdate' \
+            'TestServingRoleCanStillMutateOrdinaryTables|TestForensicAbsoluteRelationsRefuseUpdateAndDelete|TestAdminAuditKeepsItsRetentionDeleteButRefusesUpdate|TestForgedPurgeStateCannotUnlockForensicDeletion|TestForgedReceiptIsRefused|TestServingRoleCannotForgeAnIdentity|TestConsumedReceiptStillAuthorisesAPurge|TestSplitPoolsServeTheWholeProduct|TestGrantMatrixIsApplied' \
             ./internal/store
           # NOTE ON TEST SELECTION: this gate runs against ONE shared `public` schema, so tests
           # that assert exact global row counts (e.g. "event_purged audit rows == 1") are NOT

@@ -36,6 +36,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"log"
 	"regexp"
 	"strconv"
 	"strings"
@@ -60,7 +61,7 @@ import (
 // fact replay (contract gate E5.7). It is PostgreSQL-only on purpose: replay exists to
 // reconcile a RESTORED PRODUCTION database against the independent ledger, and the
 // SQLite schema stays frozen at v17 as the offline migration source.
-const PostgresSchemaVersion = 4
+const PostgresSchemaVersion = 5
 
 // expectedCenterTableCount is the number of non-partition base tables the shipped
 // PostgreSQL schema creates. It is asserted by the migration tests; naming it here
@@ -92,6 +93,17 @@ type PGConfig struct {
 	// DSN is the operator-supplied connection string. Credentials must come from
 	// the environment or a protected file, never from a command line or the repo.
 	DSN string
+	// SecurityDSN is the SECOND pool's connection string, carrying the privileged
+	// operations role (`umc_security`). It is empty for a single-role database — a
+	// developer cluster, the SQLite compatibility path, or a test schema owned by one
+	// superuser — and then the security pool collapses onto DSN.
+	//
+	// It exists because one credential must not be able to authorise itself. See
+	// `pg_grants.go`: the serving role holds no write on the authorisation chain, so the
+	// operations that legitimately write it need a different credential. In production the
+	// two DSNs must NOT be delivered from the same place; the deployment contract names a
+	// systemd credential or a protected file for this one.
+	SecurityDSN string
 	// MaxConns bounds concurrent database work. Ingest, management, auth,
 	// monitoring and maintenance share it, so it is deliberately small.
 	MaxConns int
@@ -185,6 +197,37 @@ func OpenPostgres(ctx context.Context, cfg PGConfig) (*Store, error) {
 	store := &Store{
 		db: db, path: "", dialect: dialectPostgres, pgConfig: cfg, pgDSN: cfg.DSN,
 	}
+	// E6.1: the security pool. When the operator supplies a second credential, the
+	// operations that write the authorisation chain run on it; the serving pool keeps only
+	// what a serving path needs. When it is absent, `secDB` stays nil and `s.sec()` falls
+	// back to the serving pool — which is correct for a single-role database and is
+	// precisely the configuration the role-matrix gate proves is NOT in use in production.
+	if secDSN := strings.TrimSpace(cfg.SecurityDSN); secDSN != "" {
+		secConnConfig, err := pgx.ParseConfig(secDSN)
+		if err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("store: parse postgres security dsn: %w", err)
+		}
+		// Same session policy as the serving pool: the security operations must run with
+		// the same statement/lock bounds, or a purge could outlive its own timeout.
+		for k, v := range connConfig.RuntimeParams {
+			secConnConfig.RuntimeParams[k] = v
+		}
+		secConnConfig.RuntimeParams["application_name"] = cfg.ApplicationName + "-security"
+		secDB := sql.OpenDB(rewriteConnector{base: stdlib.GetConnector(*secConnConfig)})
+		// Deliberately SMALL. The security pool carries authentication and purge work, not
+		// ingest: a handful of connections is enough, and a small ceiling means a runaway
+		// security path cannot starve ingest of connections.
+		secMax := cfg.MaxConns / 3
+		if secMax < 2 {
+			secMax = 2
+		}
+		secDB.SetMaxOpenConns(secMax)
+		secDB.SetMaxIdleConns(secMax)
+		secDB.SetConnMaxLifetime(cfg.ConnMaxLifetime)
+		secDB.SetConnMaxIdleTime(cfg.ConnMaxLifetime / 2)
+		store.secDB = secDB
+	}
 	// Bound the whole startup (connect + durability check + schema) so a broken
 	// database cannot hang the service indefinitely.
 	startCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -195,16 +238,36 @@ func OpenPostgres(ctx context.Context, cfg PGConfig) (*Store, error) {
 	defer cancelPing()
 	if err := db.PingContext(pingCtx); err != nil {
 		_ = db.Close()
+		if store.secDB != nil {
+			_ = store.secDB.Close()
+		}
 		return nil, fmt.Errorf("store: connect postgres: %w", err)
+	}
+	if store.secDB != nil {
+		// A security DSN that does not connect is a hard startup failure, not a silent
+		// fallback to the serving role: falling back would restore exactly the
+		// self-authorising configuration this split exists to remove, and it would do so
+		// invisibly.
+		if err := store.secDB.PingContext(pingCtx); err != nil {
+			_ = db.Close()
+			_ = store.secDB.Close()
+			return nil, fmt.Errorf("store: connect postgres security pool (%s): %w", SecurityDSNEnv, err)
+		}
 	}
 	durability, err := store.verifyPostgresDurability(startCtx)
 	if err != nil {
 		_ = db.Close()
+		if store.secDB != nil {
+			_ = store.secDB.Close()
+		}
 		return nil, err
 	}
 	store.pgDurability = durability
 	if err := store.applyPostgresMigrations(startCtx); err != nil {
 		_ = db.Close()
+		if store.secDB != nil {
+			_ = store.secDB.Close()
+		}
 		return nil, err
 	}
 	return store, nil
@@ -441,7 +504,40 @@ func (s *Store) applyPostgresMigrations(ctx context.Context) error {
 			return fmt.Errorf("store: commit postgres migration %d: %w", version, err)
 		}
 	}
+	// E6.1: the explicit privilege matrix is re-applied after EVERY migration run, not only
+	// by migration 5.
+	//
+	// Migration 5 installs it once. Re-applying it here means a FUTURE migration that adds a
+	// table cannot inherit the old blanket grant: the new table is not in the matrix, so this
+	// pass revokes everything from both roles on it, and serving fails closed until the table
+	// is classified. That is the only way "protect tables added later" can be a property of
+	// the code rather than a note in a document.
+	//
+	// It runs outside the per-version transaction because it is idempotent and because it
+	// must also run when NO version was pending (an already-current database whose grants
+	// drifted). When the connecting role cannot grant, it is skipped with the reason — the
+	// serving role legitimately cannot, and the deployment applies it as the migrator.
+	if err := applyGrantMatrix(ctx, s.db); err != nil {
+		if isPermissionDenied(err) {
+			log.Printf("store: grant matrix not applied (%v); the migrator role applies it "+
+				"during provisioning. Serving continues with the privileges already in place", err)
+			return nil
+		}
+		return err
+	}
 	return nil
+}
+
+// isPermissionDenied reports PostgreSQL SQLSTATE 42501, which is how a role that may not
+// GRANT surfaces the refusal.
+func isPermissionDenied(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "42501") ||
+		strings.Contains(message, "permission denied") ||
+		strings.Contains(message, "must be owner of")
 }
 
 func postgresMigrationDescription(version int) string {
@@ -456,6 +552,9 @@ func postgresMigrationDescription(version int) string {
 	}
 	if version == 4 {
 		return "purge guards require a consumed confirmation receipt, not a forgeable purge state (E6.1)"
+	}
+	if version == 5 {
+		return "explicit privilege matrix: the serving role holds no write on the authorisation chain (E6.1)"
 	}
 	return fmt.Sprintf("postgres migration %d", version)
 }
@@ -506,6 +605,18 @@ func postgresMigrationStatements(version int) ([]string, error) {
 			return nil, errors.New("store: postgres migration 4 is empty")
 		}
 		return statements, nil
+	}
+	if version == 5 {
+		// E6.1: the explicit privilege matrix. Emitted from `pg_grants.go` rather than a
+		// hand-written file so the SQL and the Go list cannot drift; the matrix is also
+		// re-applied after every later migration (see applyPostgresMigrations).
+		//
+		// Migration 5 deliberately has NO other effect. It exists so that an EXISTING
+		// database — one that already ran migrations 1-4 and therefore already carries the
+		// old blanket grant — actually gets the new privileges. A code change alone would
+		// leave every deployed database over-granted, which is exactly the class of defect
+		// this gate kept finding.
+		return grantMatrixSQL(), nil
 	}
 	if version != 1 {
 		return nil, fmt.Errorf("store: unknown postgres migration version %d", version)

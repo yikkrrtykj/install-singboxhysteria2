@@ -84,7 +84,11 @@ func (s *Store) IssuePurgeConfirmation(ctx context.Context, eventID, actor, expe
 	if err != nil {
 		return PurgeConfirmation{}, err
 	}
-	fingerprint, err := purgeStateFingerprint(ctx, s.db, eventID)
+	// E6.1: the receipt is an authorisation artefact, so both the fingerprint read and the
+	// insert run on the security pool. Reading it with the serving credential would have
+	// left a window in which the lifecycle state the receipt is bound to was observed by one
+	// role and written by another.
+	fingerprint, err := purgeStateFingerprint(ctx, s.sec(), eventID)
 	if err != nil {
 		if errors.Is(err, ErrEventUnknown) {
 			if graveyard, gerr := s.EventGraveyardExists(ctx, eventID); gerr != nil {
@@ -111,7 +115,7 @@ func (s *Store) IssuePurgeConfirmation(ctx context.Context, eventID, actor, expe
 		IssuedAt:         now,
 		ExpiresAt:        now + PurgeConfirmationTTLSeconds,
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return PurgeConfirmation{}, fmt.Errorf("store: begin purge confirmation: %w", err)
 	}
@@ -208,11 +212,16 @@ func consumePurgeConfirmationTx(ctx context.Context, tx *sql.Tx, eventID, actor,
 // That was the demonstrated bypass.
 //
 // WHAT THIS DOES NOT PROVE: it is not a second authentication factor. The receipt lives in the
-// same database and the same role writes it here by design. Someone holding the serving
-// credential AND running the real engine entry point can still purge; that is precisely what
-// the serving credential is allowed to do through the product's own API. The guard's job is to
-// stop the authorisation from being MANUFACTURED out of thin air, not to make the engine
-// distrust itself.
+// same database, and it is written here by the security role in the same transaction as the
+// op. Someone holding the SECURITY credential can still purge; that is precisely what the
+// privileged operations credential is for. The guard's job is to stop the authorisation from
+// being MANUFACTURED out of thin air by a credential that should not be able to authorise
+// anything, not to make the engine distrust itself.
+//
+// E6.1: this function is only reachable from a transaction on the security pool
+// (`b2_purge.go` opens every purge transaction there). `umc_runtime` holds SELECT and nothing
+// else on `purge_confirmations`, so the row this writes cannot be written by the serving
+// credential at all — which is the property the guard now rests on.
 func recordLegacyPurgeReceiptTx(ctx context.Context, tx *sql.Tx, eventID, actor, opID string, now int64) error {
 	fingerprint, err := purgeStateFingerprint(ctx, tx, eventID)
 	if err != nil {

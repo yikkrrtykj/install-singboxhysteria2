@@ -122,6 +122,13 @@ func (s *Store) CreateEnrollToken(ctx context.Context, tokenHash, eventID, nodeC
 	if expiresAt <= now {
 		return invalidArgument("expires_at", "must be in the future")
 	}
+	// Disk pressure: a token is the first half of admitting a permanent new data stream, so it
+	// is refused at the same rung as the enrolment itself. Refusing only at `Enroll` would let an
+	// operator mint a token under pressure and then discover at redemption time that it cannot be
+	// used — the worst moment, because the node is already on site. See disk_pressure.go.
+	if err := s.admitNewNode(); err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: begin enrollment token: %w", err)
@@ -130,7 +137,7 @@ func (s *Store) CreateEnrollToken(ctx context.Context, tokenHash, eventID, nodeC
 	if err := lockCapacity(ctx, tx); err != nil {
 		return err
 	}
-	if _, err := ensureEventActiveTx(ctx, tx, eventID, now); err != nil {
+	if _, err := s.ensureEventActiveTx(ctx, tx, eventID, now); err != nil {
 		return err
 	}
 	if err := checkNodeQuotaTx(ctx, tx, eventID); err != nil {
@@ -168,6 +175,12 @@ func (s *Store) Enroll(ctx context.Context, tokenHash, nodeClass, hostOS, public
 	}
 	if !hostMatchesClass(nodeClass, hostOS) {
 		return EnrolledIdentity{}, ErrTokenScopeMismatch
+	}
+	// Disk pressure: enrolment creates a node that will produce data for as long as it exists,
+	// so it is a permanent capacity commitment and is refused at the stop rung. See
+	// disk_pressure.go. Judged before the transaction opens so a refusal costs nothing.
+	if err := s.admitNewNode(); err != nil {
+		return EnrolledIdentity{}, err
 	}
 	pubRaw, err := base64.RawURLEncoding.DecodeString(publicKey)
 	if err != nil || len(pubRaw) != 32 {
@@ -227,7 +240,7 @@ func (s *Store) Enroll(ctx context.Context, tokenHash, nodeClass, hostOS, public
 		// insert) must not be consumed or create a node with an invalid response.
 		return EnrolledIdentity{}, ErrTokenInvalid
 	}
-	if _, err := ensureEventActiveTx(ctx, tx, tokenEvent, now); err != nil {
+	if _, err := s.ensureEventActiveTx(ctx, tx, tokenEvent, now); err != nil {
 		return EnrolledIdentity{}, err
 	}
 	if err := checkNodeQuotaTx(ctx, tx, tokenEvent); err != nil {

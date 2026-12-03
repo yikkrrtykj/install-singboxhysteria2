@@ -44,7 +44,14 @@ func TestCenterCommandProcessStartStop(t *testing.T) {
 	// This compatibility test exercises the legacy SQLite opener through the real
 	// process. The production Center requires a postgres:// DSN; opting in here is
 	// explicit so the retirement guard stays effective everywhere else.
-	cmd.Env = append(os.Environ(), "UM_CENTER_ALLOW_SQLITE_RUNTIME=1")
+	//
+	// E2: the Center refuses to start without a disk-pressure measurement, so the test points it
+	// at a real temporary directory rather than taking the unprotected escape hatch. That way the
+	// process-level test also covers the monitor wiring and the "gate armed" startup path.
+	cmd.Env = append(os.Environ(),
+		"UM_CENTER_ALLOW_SQLITE_RUNTIME=1",
+		"UM_CENTER_DISK_PATHS="+t.TempDir(),
+	)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		t.Fatalf("stderr pipe: %v", err)

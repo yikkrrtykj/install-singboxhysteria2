@@ -132,15 +132,16 @@ func TestPostgresCapacityFullThirtyDays(t *testing.T) {
 	// This is the number the Owner decision needs: the ACTUAL month, measured.
 	//
 	// It must be an ASSERTION, not a log line. The whole point of this test is the
-	// question "does the frozen 5 GiB active basis hold at this cadence?"; a version
-	// that only prints the verdict would stay green through a regression to >5 GiB.
+	// question "does the amended active basis hold at this cadence?"; a version
+	// that only prints the verdict would stay green through a regression.
 	//
-	// UM_E_CAPACITY_EXPECT lets the caller declare which answer is expected, so the
-	// same harness can VERIFY a PASS cadence (120/300 s) or VERIFY a known FAIL cadence
-	// (60 s) instead of degenerating into a print statement:
-	//     UM_E_CAPACITY_EXPECT=pass  (default) -> must be <= 5 GiB
-	//     UM_E_CAPACITY_EXPECT=fail           -> must be  > 5 GiB
-	const activeBasisGiB = 5.0
+	// The basis is READ from the amended constant, never written as a literal here: a
+	// second copy of 32 GiB in a test is a second thing that can drift away from the
+	// amendment (`docs/um/um-127/15-postgresql-capacity-amendment.md`). The previous
+	// revision of this file hard-coded 5 GiB, which was the SQLite figure the amendment
+	// superseded — so this test would have kept asserting a budget the product no longer
+	// uses.
+	activeBasisGiB := float64(ActiveOnlyPlanningPayloadBytes) / (1 << 30)
 	expect := "pass"
 	if raw := strings.ToUpper(strings.TrimSpace(os.Getenv("UM_E_CAPACITY_EXPECT"))); raw != "" {
 		expect = strings.ToLower(raw)
@@ -150,7 +151,7 @@ func TestPostgresCapacityFullThirtyDays(t *testing.T) {
 	case "pass":
 		if !fits {
 			t.Fatalf("VERDICT: snapshots need %.2f GiB at %d s cadence, which EXCEEDS the "+
-				"frozen %.0f GiB active basis; this cadence does not satisfy the basis",
+				"amended %.0f GiB active basis; this cadence does not satisfy the basis",
 				snapshotsGiB, cadence, activeBasisGiB)
 		}
 	case "fail":
@@ -162,7 +163,7 @@ func TestPostgresCapacityFullThirtyDays(t *testing.T) {
 	default:
 		t.Fatalf("UM_E_CAPACITY_EXPECT must be 'pass' or 'fail', got %q", expect)
 	}
-	t.Logf("  VERDICT (%s, asserted): %.2f GiB vs the frozen %.0f GiB active basis",
+	t.Logf("  VERDICT (%s, asserted): %.2f GiB vs the amended %.0f GiB active basis",
 		expect, snapshotsGiB, activeBasisGiB)
 }
 

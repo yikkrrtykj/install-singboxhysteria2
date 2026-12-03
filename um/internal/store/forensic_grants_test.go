@@ -103,14 +103,27 @@ func openRuntimeAndAdmin(t *testing.T) (runtime, admin *sql.DB) {
 // execAsRuntime reports whether the statement is allowed for the serving role.
 func execAsRuntime(t *testing.T, runtime *sql.DB, statement string) (bool, error) {
 	t.Helper()
+	return execAs(t, runtime, statement)
+}
+
+// execAsSecurity reports whether the statement is allowed for the privileged operations role.
+func execAsSecurity(t *testing.T, security *sql.DB, statement string) (bool, error) {
+	t.Helper()
+	return execAs(t, security, statement)
+}
+
+// execAs runs one statement on one connection and classifies the outcome.
+//
+// Only a REFUSAL counts as denial. A connection failure or a missing table is a test error,
+// not evidence of enforcement — treating any error as "denied" is how a broken gate looks
+// green, and this repository has already shipped one gate that did exactly that.
+func execAs(t *testing.T, db *sql.DB, statement string) (bool, error) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	_, err := runtime.ExecContext(ctx, statement)
+	_, err := db.ExecContext(ctx, statement)
 	if err != nil {
 		message := strings.ToLower(err.Error())
-		// Only a REFUSAL counts as denial. A connection failure or a missing table is a test
-		// error, not evidence of enforcement — treating any error as "denied" is how a broken
-		// gate looks green.
 		if strings.Contains(message, "permission denied") ||
 			strings.Contains(message, "immutable") ||
 			strings.Contains(message, "cannot be rewritten") ||
@@ -122,6 +135,31 @@ func execAsRuntime(t *testing.T, runtime *sql.DB, statement string) (bool, error
 		return false, err
 	}
 	return true, nil
+}
+
+// openSecurityDB connects as `umc_security`, the privileged operations role.
+//
+// E6.1: this credential is the one the Center keeps OUTSIDE the serving configuration. A test
+// that cannot reach it cannot prove the legitimate path still works, so the absence of
+// `UM_E_SECURITY_DSN` skips rather than pretends.
+func openSecurityDB(t *testing.T) *sql.DB {
+	t.Helper()
+	dsn := strings.TrimSpace(os.Getenv("UM_E_SECURITY_DSN"))
+	if dsn == "" {
+		t.Skip("needs UM_E_SECURITY_DSN (the umc_security credential)")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("open security pool: %v", err)
+	}
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		t.Fatalf("ping security pool (is umc_security provisioned with a password?): %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
 }
 
 func TestServingRoleCanStillMutateOrdinaryTables(t *testing.T) {

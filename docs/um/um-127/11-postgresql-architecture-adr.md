@@ -324,6 +324,16 @@ Rules: the application **never** runs as the cluster superuser or as the schema
 owner; `PUBLIC` has no `CREATE` on `public`; `search_path` is pinned per role;
 every role has a distinct credential; role membership is explicit and reviewed.
 
+> **Amended by [16](16-e61-privilege-boundary-amendment.md) (E6.1).** The
+> `umc_runtime` row above described "`SELECT/INSERT/UPDATE/DELETE` on contract
+> tables it needs", and it was implemented as an **unbounded** grant on every
+> table, present and future. That let a stolen serving credential manufacture
+> the purge authorisation the forensic guards were asking for. There is now a
+> **sixth** role, `umc_security`, which holds the writes to the authorisation
+> chain; `umc_runtime` holds none of them, and the per-table matrix in
+> `um/internal/store/pg_grants.go` is the single source of truth for both.
+> `16` also amends §10.5's blast-radius table.
+
 ### 10.2 Authentication and network
 
 - `password_encryption = scram-sha-256`; **no `trust`, no `md5`, no passwordless

@@ -69,6 +69,10 @@ func SQLiteRuntimeAllowed() bool {
 // by a protected env var or file), never from flags or the repository.
 func PGConfigFromEnv(dsn string) PGConfig {
 	cfg := PGConfig{DSN: dsn}
+	// E6.1: the privileged operations credential. It is read from its OWN variable, never
+	// from the serving DSN, because a deployment that supplied both from one place would
+	// have a role split on paper only.
+	cfg.SecurityDSN = securityDSNFromEnv()
 	cfg.MaxConns = envInt("UM_CENTER_PG_MAX_CONNS", cfg.MaxConns)
 	cfg.MinIdle = envInt("UM_CENTER_PG_MIN_IDLE", cfg.MinIdle)
 	cfg.AcquireTimeout = envDuration("UM_CENTER_PG_ACQUIRE_TIMEOUT", cfg.AcquireTimeout)
@@ -80,6 +84,37 @@ func PGConfigFromEnv(dsn string) PGConfig {
 		cfg.ApplicationName = name
 	}
 	return cfg
+}
+
+// securityDSNFromEnv resolves the privileged operations DSN.
+//
+// Two carriers are supported, and `_FILE` is the preferred one:
+//
+//	UM_CENTER_PG_SECURITY_DSN_FILE   a path whose contents are the DSN
+//	UM_CENTER_PG_SECURITY_DSN        the DSN itself
+//
+// The file form exists because a DSN in the environment is readable from
+// `/proc/<pid>/environ` by anything running as the service account, and the whole point of
+// the split is that reading the serving credential must not be reading the security one.
+// systemd's `LoadCredential=` hands the path over in `$CREDENTIALS_DIRECTORY`, so a unit can
+// point this variable at `$CREDENTIALS_DIRECTORY/umc_security_dsn` with no secret in the
+// environment at all.
+//
+// A path that cannot be read is an ERROR, not a silent empty value: falling back to a
+// single-role deployment because a credential file was mis-mounted is exactly the invisible
+// downgrade this gate exists to prevent. `OpenPostgres` refuses to start on an unreadable
+// security DSN for the same reason.
+func securityDSNFromEnv() string {
+	if path := strings.TrimSpace(os.Getenv(SecurityDSNEnv + "_FILE")); path != "" {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			log.Printf("store: cannot read %s_FILE (%s): %v; the security pool will not be "+
+				"configured", SecurityDSNEnv, path, err)
+			return ""
+		}
+		return strings.TrimSpace(string(raw))
+	}
+	return strings.TrimSpace(os.Getenv(SecurityDSNEnv))
 }
 
 func envInt(name string, fallback int) int {

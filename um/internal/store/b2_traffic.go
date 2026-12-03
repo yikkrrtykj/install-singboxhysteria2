@@ -791,6 +791,13 @@ func (s *Store) QueryTrafficHistory(ctx context.Context, scope TrafficEventScope
 	if err := validateTrafficQuery(&query, true); err != nil {
 		return nil, false, err
 	}
+	// Disk pressure: this is the one read that scans a whole historical range rather than a
+	// bounded latest-state set. Under pressure it is PAUSED rather than answered with an empty
+	// result — an empty page would read as "no traffic was recorded", which is a false statement
+	// about the data. See disk_pressure.go.
+	if err := s.admitLargeQuery("traffic history"); err != nil {
+		return nil, false, err
+	}
 	scopeClause, scopeArgs := scope.clause("o.event_id")
 	filterClause, filterArgs := trafficFilterSQL(query, "o")
 	where := "WHERE o.observed_at >= ? AND o.observed_at <= ?"

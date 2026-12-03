@@ -433,7 +433,9 @@ func (s *Store) CreateEvent(ctx context.Context, eventID, displayName string, no
 	if err != nil {
 		return EventRecord{}, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	// E6.1: creating an event writes the lifecycle row that retention later reads to decide
+	// when the event's history may be deleted, so it runs on the security pool.
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return EventRecord{}, fmt.Errorf("store: begin event create: %w", err)
 	}
@@ -493,7 +495,8 @@ func (s *Store) RenameEvent(ctx context.Context, eventID, displayName string, no
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	// E6.1: `display_name` lives on the lifecycle row, which the serving role may not write.
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: begin event rename: %w", err)
 	}

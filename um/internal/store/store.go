@@ -1200,7 +1200,11 @@ func (s *Store) VerifyChain(ctx context.Context) error {
 // archive engine are UM-B2 responsibilities and must include a capacity
 // upper-bound validation before the center is put into operation.
 func (s *Store) RunRetention(ctx context.Context, now int64) (map[string]int64, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	// E6.1: this sweep deletes dedupe and activity rows, and `umc_runtime` holds no DELETE on
+	// `nonce_dedupe`, `report_dedupe` or `report_activity` — those tables are append/refresh
+	// only for the serving path. Deletion is maintenance, so it runs as the security role,
+	// exactly like `RunRetentionB2PolicyB`.
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("store: begin retention: %w", err)
 	}

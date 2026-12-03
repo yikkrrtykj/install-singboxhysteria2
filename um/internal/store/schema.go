@@ -100,6 +100,14 @@ func (s *Store) SetLedgerAppender(appender ledgerAppender) { s.ledgerAppender = 
 type Store struct {
 	db   *sql.DB
 	path string
+	// secDB is the SECURITY pool (E6.1): the privileged operations role. nil means the
+	// deployment has one credential, and `sec()` falls back to `db` — correct for SQLite,
+	// for a developer cluster and for a test schema, never for production (the role-matrix
+	// gate proves the production configuration is the split one).
+	//
+	// The point of the second pool is that a write to the authorisation chain cannot be
+	// performed with the credential that serves traffic. See `pg_grants.go`.
+	secDB *sql.DB
 	// dialect selects the storage engine. SQLite is retained only for the
 	// offline migration tool and compatibility/oracle tests; the production
 	// Center runtime always opens PostgreSQL.
@@ -118,9 +126,13 @@ type Store struct {
 	// restore). nil means only the in-database mirror is written, which the Center
 	// runtime never allows for production.
 	ledgerAppender ledgerAppender
-	// ingestGate reports the current disk-pressure decision (see disk_pressure.go).
-	// nil means no gate: correct for tests and for the SQLite compatibility path.
-	ingestGate IngestGate
+	// diskPolicy reports the current disk-pressure decision (see disk_pressure.go and
+	// disk_space.go). nil means no pressure protection is configured: correct for tests and for
+	// the SQLite compatibility path, and refused in production by `cmd/um-center`.
+	//
+	// It is a function, not a value, so the decision is taken at the moment of the operation
+	// rather than at startup: pressure is a property of the volume right now.
+	diskPolicy func() DiskPolicy
 	// overlapBudgetOverride is a test-only active-only planning basis override.
 	overlapBudgetOverride int64
 	// purgeMu guards purgeLocks; purgeLocks serializes PurgeEvent per event.
@@ -130,6 +142,30 @@ type Store struct {
 
 // Path returns the filesystem path of the database.
 func (s *Store) Path() string { return s.path }
+
+// sec returns the pool that SECURITY-AUTHORISING writes must use (E6.1).
+//
+// Every function that writes the authorisation chain — credentials, sessions, scopes, purge
+// receipts and purge state, forensic pruning — must go through this accessor rather than
+// `s.db`. The two differ only when the deployment provisions the privileged role; when it
+// does, `s.db` genuinely cannot perform the write and the call fails closed with SQLSTATE
+// 42501 rather than silently succeeding as the wrong role.
+//
+// The fallback is not a hole, it is the single-role configuration: SQLite has no roles at
+// all, and a test schema owned by one superuser has nothing to separate. What makes the
+// fallback safe is that the production deployment is REQUIRED to supply the second
+// credential and the role-matrix gate asserts the split is real.
+func (s *Store) sec() *sql.DB {
+	if s.secDB != nil {
+		return s.secDB
+	}
+	return s.db
+}
+
+// SecurityPoolIsSplit reports whether this Store actually runs security operations on a
+// separate credential. The System page and the startup log report it, so an operator can see
+// the difference between "the split is configured" and "it is silently one role".
+func (s *Store) SecurityPoolIsSplit() bool { return s.secDB != nil }
 
 type migration struct {
 	version    int
@@ -1124,8 +1160,15 @@ func (s *Store) Close() error {
 	if s == nil || s.db == nil {
 		return nil
 	}
+	var secErr error
+	if s.secDB != nil {
+		secErr = s.secDB.Close()
+	}
 	if err := s.db.Close(); err != nil {
 		return fmt.Errorf("store: close database: %w", err)
+	}
+	if secErr != nil {
+		return fmt.Errorf("store: close security pool: %w", secErr)
 	}
 	return nil
 }

@@ -99,8 +99,12 @@ var identityColumns = map[string]string{
 
 func main() {
 	var (
-		source      = flag.String("source", "", "SQLite center database (read-only source; required)")
-		dest        = flag.String("dest", "", "PostgreSQL DSN for an EMPTY Center database (required)")
+		source = flag.String("source", "", "SQLite center database (read-only source; required)")
+		dest   = flag.String("dest", "",
+			"PostgreSQL DSN for an EMPTY Center database (required). It must be the schema "+
+				"OWNER (umc_migrator), not the serving role: E6.1 gives umc_runtime no write "+
+				"privilege on umc_users, purge_* or event_catalog, so a copy run as the serving "+
+				"role would fail part-way through")
 		receiptPath = flag.String("receipt", "", "path to write the migration receipt JSON")
 		receiptIn   = flag.String("verify-receipt", "", "re-verify an existing destination against a receipt without copying")
 		batch       = flag.Int("batch", 5000, "rows per insert batch")

@@ -106,7 +106,7 @@ func (t *Tx) EventActiveTx(ctx context.Context, eventID string) (EventInfo, erro
 func (s *Store) loadPurgeOp(ctx context.Context, eventID string) (PurgeOp, bool, error) {
 	var op PurgeOp
 	var errText sql.NullString
-	err := s.db.QueryRowContext(ctx,
+	err := s.sec().QueryRowContext(ctx,
 		`SELECT op_id,event_id,actor,started_at,updated_at,state,phase,deleted_rows,error
 		 FROM purge_ops WHERE event_id=? ORDER BY started_at DESC LIMIT 1`, eventID).
 		Scan(&op.OpID, &op.EventID, &op.Actor, &op.StartedAt, &op.UpdatedAt, &op.State, &op.Phase, &op.DeletedRows, &errText)
@@ -139,20 +139,20 @@ func loadPurgeOpTx(ctx context.Context, tx *sql.Tx, eventID string) (PurgeOp, bo
 
 func (s *Store) updatePurgeOp(ctx context.Context, op PurgeOp) error {
 	var curState, curPhase string
-	if err := s.db.QueryRowContext(ctx, `SELECT state,phase FROM purge_ops WHERE op_id=?`, op.OpID).Scan(&curState, &curPhase); err != nil {
+	if err := s.sec().QueryRowContext(ctx, `SELECT state,phase FROM purge_ops WHERE op_id=?`, op.OpID).Scan(&curState, &curPhase); err != nil {
 		return fmt.Errorf("store: read purge op state: %w", err)
 	}
 	// deleted_rows is intentionally never written here: it is only incremented
 	// atomically with the DELETE batch that produced it.
 	if purgeStateRank(op.State) > purgeStateRank(curState) {
-		if _, err := s.db.ExecContext(ctx,
+		if _, err := s.sec().ExecContext(ctx,
 			`UPDATE purge_ops SET state=?,phase=?,updated_at=?,error=? WHERE op_id=?`,
 			op.State, op.Phase, op.UpdatedAt, nullString(op.Error), op.OpID); err != nil {
 			return fmt.Errorf("store: update purge op: %w", err)
 		}
 		return nil
 	}
-	if _, err := s.db.ExecContext(ctx,
+	if _, err := s.sec().ExecContext(ctx,
 		`UPDATE purge_ops SET updated_at=?,error=? WHERE op_id=?`,
 		op.UpdatedAt, nullString(op.Error), op.OpID); err != nil {
 		return fmt.Errorf("store: update purge op: %w", err)
@@ -161,7 +161,7 @@ func (s *Store) updatePurgeOp(ctx context.Context, op PurgeOp) error {
 }
 
 func (s *Store) addPurgeProgress(ctx context.Context, opID string, n int64, phase string, now int64) error {
-	if _, err := s.db.ExecContext(ctx,
+	if _, err := s.sec().ExecContext(ctx,
 		`UPDATE purge_ops SET updated_at=?, deleted_rows=deleted_rows+?, phase=? WHERE op_id=?`,
 		now, n, phase, opID); err != nil {
 		return fmt.Errorf("store: purge progress: %w", err)
@@ -203,7 +203,7 @@ func (s *Store) purgeEvent(ctx context.Context, eventID, actor string, confirm b
 	// Already fully purged: idempotent success only if the permanent graveyard
 	// exists; otherwise a completed op without graveyard is inconsistent.
 	var one int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM event_graveyard WHERE event_id=?`, eventID).Scan(&one)
+	err := s.sec().QueryRowContext(ctx, `SELECT 1 FROM event_graveyard WHERE event_id=?`, eventID).Scan(&one)
 	if err == nil {
 		return nil
 	}
@@ -228,7 +228,7 @@ func (s *Store) purgeEvent(ctx context.Context, eventID, actor string, confirm b
 		}
 		op = PurgeOp{OpID: opID, EventID: eventID, Actor: actor, StartedAt: now, UpdatedAt: now,
 			State: "purging", Phase: "telemetry", DeletedRows: 0}
-		tx, err := s.db.BeginTx(ctx, nil)
+		tx, err := s.sec().BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
@@ -304,7 +304,7 @@ func (s *Store) purgeEvent(ctx context.Context, eventID, actor string, confirm b
 	// Phase 1: telemetry batches. Each DELETE batch and its deleted_rows progress
 	// commit in one transaction; a crash therefore leaves exact on-disk progress.
 	if op.State == "purging" {
-		if _, err := s.db.ExecContext(ctx, `DELETE FROM node_latest WHERE event_id=?`, eventID); err != nil {
+		if _, err := s.sec().ExecContext(ctx, `DELETE FROM node_latest WHERE event_id=?`, eventID); err != nil {
 			op.Error = "clear latest pointers: " + err.Error()
 			op.UpdatedAt = now
 			_ = s.updatePurgeOp(ctx, op)
@@ -312,7 +312,7 @@ func (s *Store) purgeEvent(ctx context.Context, eventID, actor string, confirm b
 		}
 		for _, table := range telemetryDeleteOrderFor(s.dialect) {
 			for {
-				tx, err := s.db.BeginTx(ctx, nil)
+				tx, err := s.sec().BeginTx(ctx, nil)
 				if err != nil {
 					return err
 				}
@@ -382,7 +382,7 @@ func (s *Store) purgeEvent(ctx context.Context, eventID, actor string, confirm b
 				return err
 			}
 		}
-		tx, err := s.db.BeginTx(ctx, nil)
+		tx, err := s.sec().BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
@@ -426,7 +426,7 @@ func (s *Store) purgeEvent(ctx context.Context, eventID, actor string, confirm b
 				return err
 			}
 		}
-		tx, err := s.db.BeginTx(ctx, nil)
+		tx, err := s.sec().BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
@@ -561,7 +561,7 @@ func purgeDeleteBatched(ctx context.Context, db *sql.DB, d dialect, hook func(st
 // EventGraveyardExists is a test/diagnostic helper for permanent isolation.
 func (s *Store) EventGraveyardExists(ctx context.Context, eventID string) (bool, error) {
 	var one int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM event_graveyard WHERE event_id=?`, eventID).Scan(&one)
+	err := s.sec().QueryRowContext(ctx, `SELECT 1 FROM event_graveyard WHERE event_id=?`, eventID).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
