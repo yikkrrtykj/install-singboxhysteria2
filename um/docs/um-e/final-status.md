@@ -1,6 +1,6 @@
-# UM-E — Final status: what is proven, and the four gates that are not
+# UM-E — Final status: what is proven, and the gates that are not
 
-**Bound to implementation HEAD `23d4376e` (the last commit that changed CODE; docs-only commits after it add no behaviour change, so the gate results remain bound to it)** (contract 14 §9). Where this page and the acceptance matrix disagree, the matrix wins.
+**Bound to implementation HEAD `c255ef9e` (the last commit that changed CODE in the remaining-gates round; docs-only commits after it add no behaviour change, so the gate results remain bound to it)** (contract 14 §9). Where this page and the acceptance matrix disagree, the matrix wins. The previous binding, `23d4376e`, is superseded: this round changed code in five commits, and a gate observed before them cannot be claimed here.
 
 Recorded at implementation HEAD (see PR #140; this document is re-bound at the final
 HEAD). This is the document to read first: it states what is proven, what is not, and
@@ -107,10 +107,14 @@ this page is a summary and where it disagrees with the matrix, THE MATRIX WINS).
 
 An independent review at `f074e392` judged gate **E7.1 NOT PASS** and found 4 blockers plus 9
 further findings. All 13 are dispositioned in the matrix; the blockers are fixed and
-re-proven, and two gates whose status had been overstated (**E2.6**, **E5.7**) were
-**corrected downward to NOT MET**. An earlier revision of this page said the review was
-"done and evidenced" / "all closed" — that was wrong, and the contradictory matrix row was
-the correct one.
+re-proven. An earlier revision of this page said the review was "done and evidenced" /
+"all closed" — that was wrong, and the contradictory matrix row was the correct one.
+
+Two of those four blockers were **corrected downward to NOT MET** at the time and are now
+**fixed on the production paths and re-proven**: E2.6 (bounded retry where ingest actually
+runs) and E5.7 (replay that can name its target). The correction is kept in this document
+rather than erased, because the sequence matters: a claim was overstated, an independent
+review caught it, and the fix was then made — not the claim quietly restored.
 
 What remains open:
 

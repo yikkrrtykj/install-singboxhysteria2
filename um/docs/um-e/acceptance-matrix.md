@@ -1,9 +1,16 @@
 # UM-E acceptance matrix — current gate status
 
-**Bound to implementation HEAD `23d4376e` (the last commit that changed CODE; docs-only commits after it add no behaviour change, so the gate results remain bound to it)** (contract 14 §9). Where this page and the acceptance matrix disagree, the matrix wins.
+**Bound to implementation HEAD `c255ef9e` (the last commit that changed CODE in the remaining-gates round; docs-only commits after it add no behaviour change, so the gate results remain bound to it)** (contract 14 §9). Where this page and the acceptance matrix disagree, the matrix wins.
 
 Recorded at implementation HEAD (see PR #140; the matrix is re-bound at the final
 HEAD). Contract baseline: PR #139 merged as `51ceef37`.
+
+Previous binding was `23d4376e`. It is superseded because this round changed code: real
+monthly partitioning (`2e62aed0`), versioned security-fact identity and executable replay
+(`7b311bd7`), disk-pressure enforcement and receipt-anchored purge guards (`1dccbf6b`), and
+the protocol-conflict fix (`c255ef9e`). A gate result observed before those commits cannot
+be claimed for this HEAD, so the rows below that changed status name the commit they were
+observed at.
 
 **Vocabulary** (same as `docs/um/um-127/14-postgresql-migration-and-acceptance-matrix.md`):
 `IMPLEMENTED` = code exists; `VERIFIED-IN-ISOLATION` = the gate's own test passes
