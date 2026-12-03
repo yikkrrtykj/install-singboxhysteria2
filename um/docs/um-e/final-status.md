@@ -1,6 +1,6 @@
 # UM-E — Final status: what is proven, and the gates that are not
 
-**Bound to implementation HEAD `c255ef9e` (the last commit that changed CODE in the remaining-gates round; docs-only commits after it add no behaviour change, so the gate results remain bound to it)** (contract 14 §9). Where this page and the acceptance matrix disagree, the matrix wins. The previous binding, `23d4376e`, is superseded: this round changed code in five commits, and a gate observed before them cannot be claimed here.
+**Bound to implementation HEAD `7f2a15cc` (the last commit that changed CODE; gate results observed before it cannot be claimed for it)** (contract 14 §9). Where this page and the acceptance matrix disagree, the matrix wins. The previous binding, `c255ef9e`, is superseded by two commits produced by CI failures: `e483524f` (the public-schema harness must materialise fixture partitions) and `7f2a15cc` (capacity measurement must see through a partitioned parent). The latter changed published capacity figures, so results recorded before it are restated rather than carried forward.
 
 Recorded at implementation HEAD (see PR #140; this document is re-bound at the final
 HEAD). This is the document to read first: it states what is proven, what is not, and

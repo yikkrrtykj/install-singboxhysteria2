@@ -202,7 +202,29 @@ persistence, which parents also have.
 
 ## Corrected CI state
 
-The four failing runs were all this single test. After the harness fix, the same gate test list
-was re-run locally against a database provisioned exactly as CI does (`psql -f`, then
-`version=1`, then the store's own migrations) and `TestB2RetentionRunsBoundedAndLatestFK` passes,
-along with the rest of the selected set.
+Two separate CI failures were fixed in this round, both introduced by partitioning and both
+found by CI rather than by review:
+
+| Commit | What broke | What fixed it |
+| --- | --- | --- |
+| `e483524f` | `role matrix on a fresh database (E6.1)`: `TestB2RetentionRunsBoundedAndLatestFK`, SQLSTATE 23514 | `materializeTestPartitions` on both `UM_E_TEST_PUBLIC_SCHEMA=1` harness branches |
+| `7f2a15cc` | `capacity measurement, breakdown and rev-7 traffic (E1)`: `TestPostgresCapacityBreakdown` "no rows in result set", plus silent 0-byte capacity figures | `TableSizes` and every capacity measurement now sum leaves; index attribution via `pg_inherits`; a 2 % cross-check between the decomposition and `pg_total_relation_size` |
+
+At HEAD **`7f2a15cc`** all twelve workflow runs on the commit are `success`, including the
+`postgres (ubuntu-24.04)` job that had failed four times consecutively:
+
+```
+Unified Monitor Go   success   postgres (ubuntu-24.04) 10m29s
+UM-LT traffic lab    success   (one flaky `singbox-reset` 30 s timeout on a parallel
+                              duplicate run; re-run passed, and the other run of the
+                              same commit passed first time — recorded as flaky, not fixed)
+p6b2-foundations, UM-C Web, UM-B3, HY2 BBR, monitor-packaging, quality-receiver, shell-tests
+                     success
+```
+
+The `UM-LT` result is stated precisely because it was not a clean pass on first attempt: the
+`real-protocol-traffic-lab-postgres` job timed out once waiting 30 s for post-restart traffic
+to be banked, with every prior assertion `ok`. The identical commit produced a success on the
+parallel run, and a re-run of the failed job passed. That is a flaky timing assertion in the
+lab, not a defect this round introduced, and it is **not** claimed as proven — a lab that can
+time out under load is a lab whose PASS is weaker than it looks.

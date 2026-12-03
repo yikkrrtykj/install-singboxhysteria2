@@ -1,6 +1,6 @@
 # UM-E acceptance matrix — current gate status
 
-**Bound to implementation HEAD `c255ef9e` (the last commit that changed CODE in the remaining-gates round; docs-only commits after it add no behaviour change, so the gate results remain bound to it)** (contract 14 §9). Where this page and the acceptance matrix disagree, the matrix wins.
+**Bound to implementation HEAD `7f2a15cc` (the last commit that changed CODE; gate results observed before it cannot be claimed for it)** (contract 14 §9). Where this page and the acceptance matrix disagree, the matrix wins.
 
 Recorded at implementation HEAD (see PR #140; the matrix is re-bound at the final
 HEAD). Contract baseline: PR #139 merged as `51ceef37`.
@@ -11,6 +11,13 @@ monthly partitioning (`2e62aed0`), versioned security-fact identity and executab
 the protocol-conflict fix (`c255ef9e`). A gate result observed before those commits cannot
 be claimed for this HEAD, so the rows below that changed status name the commit they were
 observed at.
+
+`c255ef9e` is itself now superseded by two further code commits, both produced by CI failures
+rather than by review: `e483524f` (the public-schema harness must materialise fixture
+partitions) and `7f2a15cc` (capacity measurement must see through a partitioned parent). The
+second is the more consequential: it corrected capacity figures that had been reporting **0
+bytes** for partitioned tables, including the `snapshots` row the E1 section depends on. Rows
+touched by that correction are restated below with the re-measured values.
 
 **Vocabulary** (same as `docs/um/um-127/14-postgresql-migration-and-acceptance-matrix.md`):
 `IMPLEMENTED` = code exists; `VERIFIED-IN-ISOLATION` = the gate's own test passes
@@ -46,7 +53,7 @@ on this hardware; `NOT-RUN` = no evidence yet; `FAIL` = measured and failing;
 | --- | --- | --- |
 | Measurement harness | **IMPLEMENTED** | `TestPostgresCapacityMeasurement`, `TestPostgresCapacityBreakdown` |
 | 30-day dataset measured (not projected) | **VERIFIED-IN-ISOLATION** | `TestPostgresCapacityFullThirtyDays` stores the WHOLE window: **3,240,000 snapshots, 3.68 GiB `snapshots`, 3.76 GiB whole database at 120 s**, all rows present, ingest 36m22s. The earlier 1-day projection (3.69 GiB) was accurate to ~0.3 %. |
-| Rev-7 traffic capacity measured | **VERIFIED-IN-ISOLATION** | `TestPostgresTrafficCapacityMeasurement` (150 nodes x 2 inbounds x 96 buckets/day): **28,800 bucket rows/day** measured (150 nodes x 2 inbounds x 96 buckets), `traffic_observation_buckets` **657.4 B/row** ⇒ 30-day projection **0.53 GiB**; the report/observation tables are **ring-bounded at 64 reports/node** (9,600 rows, ~0.01 GiB) so they do not grow. Traffic total **~0.54 GiB** — NOT the bottleneck (~15 % of the snapshot cost). |
+| Rev-7 traffic capacity measured | **VERIFIED-IN-ISOLATION** | `TestPostgresTrafficCapacityMeasurement` (150 nodes x 2 inbounds x 96 buckets/day): **28,800 bucket rows/day** measured (150 nodes x 2 inbounds x 96 buckets), `traffic_observation_buckets` **657.4 B/row** ⇒ 30-day projection **0.53 GiB**; the report/observation tables are **ring-bounded at 64 reports/node** (9,600 rows) so they do not grow. Traffic total **~0.54 GiB** — NOT the bottleneck (~15 % of the snapshot cost). **Correction (2026-12-03):** the ring tables were previously printed as `bytes=0 per_row=0.0 B`/`~0.01 GiB`; that zero was a measurement defect, not a stored-size fact — both are partitioned parents since migration 2 and the query measured the parent alone. Re-measured through the logical table, `traffic_observation_reports` is **9,936,896 B (1,035.1 B/row)** for 9,600 rows, i.e. **~0.01 GiB** for the ring — the conclusion (not the bottleneck) stands, the zero does not. |
 | Capacity within the **amended** 32 GiB active basis | **BASIS AMENDED, NOT YET MEASURED AT THE AMENDED SHAPE** | Owner Decision A (2026-12-03) re-based the PostgreSQL budget to **32 GiB active / 64 GiB active+archive**, keeping 60 s default (30 s for high-frequency events) and leaving every retention window and quota untouched. Normative: `docs/um/um-127/15-postgresql-capacity-amendment.md`. The old 5 GiB basis was a SQLite-era number; the measured 8.93 GiB at 60 s was **1.79x** it. |
 | Storage optimisation can close the gap at 5 GiB | **MEASURED — NO (and now moot)** | probe: best layout (`report_id` UUID + `body_sha256` BYTEA) reaches 873.8 B/row ≈ 5.27 GiB; `fillfactor=90` is **worse** (6.33 GiB); TOAST tuning is a no-op. This measurement is why the Owner re-based the budget instead of compressing the row. |
 | Capacity PASS at the amended shape | **NOT CLAIMED** | The amendment is a budget, not a result. E1 needs measurement **on the partitioned schema** at 150 nodes x {30 s, 60 s} x 30 d, x {2, 8} inbounds, stable **and** churn, with overlap, indexes, TOAST, MVCC, WAL, backup, temp and OS accounted. The recorded 0.54 GiB traffic figure stays a **1-day representative measurement at 2 inbounds**, not an 8-inbound acceptance. |
@@ -55,6 +62,25 @@ Breakdown recorded in `um/docs/um-e/e1-postgresql-capacity.md`: heap 7.06 GiB,
 indexes 1.20 GiB, TOAST 0 (payload stays inline), TEXT identity columns ≈0.33 GiB
 recoverable only via a **reviewed contract change**, and 300 s cadence would land
 at ≈1.65 GiB.
+
+**Two of those figures were measured through a broken query and are restated here.**
+`TableSizes` filtered `relkind = 'r'`, so every partitioned parent reported 0 bytes;
+`snapshots` in particular printed `bytes=0 per_row=0.0 B ⇒ 0.00 GiB`. Measured again
+through the logical table (parent + leaves) on the partitioned schema, 20 000 rows:
+
+```
+heap        23412736 B (1170.6 B/row)
+indexes      5054464 B ( 252.7 B/row)   3 parent indexes: 2564096 + 1605632 + 884736
+TOTAL       28467200 B (1423.4 B/row) -> 8.59 GiB @30d/60s/150nodes
+```
+
+so the breakdown is **heap ≈7.06 GiB, indexes ≈1.53 GiB, TOAST 0.00 GiB, total
+≈8.59 GiB** — the heap figure coincidentally survives, the index figure (1.20) and
+the four-way split that produced it do not. The 30-day full-window run reports
+`snapshots` at **1244.3 B/row ⇒ 7.51 GiB** for 216 000 rows. Both are measured
+samples with explicit projections, not an E1 PASS; the ~0.3 % agreement recorded
+above was between two queries that shared the same parent-only defect, so it is not
+independent corroboration and is no longer cited as such.
 
 ## E2 — retention / archive / purge / disk pressure
 
