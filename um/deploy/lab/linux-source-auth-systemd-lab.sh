@@ -447,6 +447,10 @@ chmod 0600 "$ADMIN_AUTH"
 # exercises the legacy SQLite compatibility runtime, so it opts in for its
 # own child process only; nothing else in CI is affected.
 export UM_CENTER_ALLOW_SQLITE_RUNTIME=1
+# UM-E: the Center refuses to serve when disk pressure cannot be measured, so the
+# lab declares the volume it protects. The database, the ledger and the work area
+# all live under $WORKDIR, and the probe de-duplicates by volume.
+export UM_CENTER_DISK_PATHS="$WORKDIR"
 # UM-E: the independent security ledger is mandatory and lives outside the
 # database, so the lab gets its own file next to the lab database.
 LEDGER="$WORKDIR/center/security-ledger.jsonl"

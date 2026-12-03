@@ -7,6 +7,11 @@
 #   line, so it cannot leak through `ps`, journalling or unit dumps.
 # - the security ledger is an independent append-only file OUTSIDE the database
 #   (-ledger); the Center refuses to start without it.
+# - UM_CENTER_DISK_PATHS names every path whose VOLUME the disk ladder protects
+#   (PostgreSQL data, WAL, ledger, backup target, maintenance workspace). The
+#   Center refuses to serve without it rather than run unmeasured; paths on the
+#   same volume are de-duplicated, so list the real directories, not one per
+#   mount you wish you had.
 [Unit]
 Description=UM center (Web + admin + optional machine TLS planes, isolated lab)
 After=network-online.target
@@ -20,6 +25,7 @@ WorkingDirectory=/opt/um-center
 StateDirectory=um-center
 StateDirectoryMode=0700
 EnvironmentFile=-/etc/um-center/center.env
+Environment=UM_CENTER_DISK_PATHS=/var/lib/postgresql/17/main,/var/lib/um-center,/var/backups/um,/var/lib/um/work
 ExecStart=/opt/um-center/bin/um-center \
   -ingest 127.0.0.1:8443 \
   -admin 127.0.0.1:8090 \

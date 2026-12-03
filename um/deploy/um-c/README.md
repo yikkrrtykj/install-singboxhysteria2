@@ -35,29 +35,49 @@ unless `UM_CENTER_ALLOW_SQLITE_RUNTIME=1` is set for local recovery work.
   `fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, `wal_level>=replica`.
   The Center **refuses to start** otherwise, because a non-durable cluster would
   break the "ACK only after a committed transaction" contract.
-- Three least-privilege roles (never run the Center as a superuser):
-  - `um_migrator` — owns the schema and runs migrations only;
-  - `um_runtime` — the service account: `CONNECT` + table DML, no DDL;
-  - `um_backup` — `pg_dump`/base-backup only.
+- Six least-privilege roles, created by `deploy/postgres/roles.sql` (never run the
+  Center as a superuser or as the schema owner):
 
-```sql
-CREATE ROLE um_migrator LOGIN PASSWORD '...';       -- rotate via protected file
-CREATE ROLE um_runtime  LOGIN PASSWORD '...';
-CREATE ROLE um_backup   LOGIN PASSWORD '...';
-CREATE DATABASE um_center OWNER um_migrator;
-REVOKE ALL ON DATABASE um_center FROM PUBLIC;
-GRANT CONNECT ON DATABASE um_center TO um_runtime, um_backup;
--- after migration, as um_migrator:
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO um_runtime;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO um_runtime;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public
-  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO um_runtime;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public
-  GRANT USAGE, SELECT ON SEQUENCES TO um_runtime;
-```
+  | Role | Purpose |
+  | --- | --- |
+  | `umc_migrator` | owns the schema; runs migrations **only** |
+  | `umc_runtime` | the serving account: ordinary data DML, no DDL |
+  | `umc_security` | the authorization-chain writes the serving role must not be able to forge |
+  | `umc_backup` | `pg_dump` / base backup only |
+  | `umc_restore` | restore target only |
+  | `umc_readonly_ops` | operator read-only diagnostics |
 
-The DSN lives only in `/etc/um-center/center.env` (mode 0600, `UM_CENTER_DB`), so
-it never appears in `argv`, `ps`, journald or a unit dump.
+  **Do not grant blanket DML yourself.** Table privileges are declared once, per
+  table and per operation, in `internal/store/pg_grants.go`, and applied by
+  migration 5 — which re-runs after every later migration, so a newly added table
+  starts with **no** privilege for any role until it is classified. A hand-written
+  `GRANT ... ON ALL TABLES` both defeats that and hands `umc_runtime` the ability
+  to forge a purge confirmation (E6.1). The deployment order is:
+
+  1. `psql -f deploy/postgres/roles.sql` as superuser — roles and `USAGE` only;
+  2. start the Center once with the **migrator** DSN — creates the schema and
+     applies the grant matrix;
+  3. start it as `umc_runtime`, with `UM_CENTER_PG_SECURITY_DSN` pointing at
+     `umc_security`.
+
+  Step 2 is not optional: until it runs, the serving roles hold no table
+  privileges and the Center fails closed.
+
+The DSNs live only in `/etc/um-center/center.env` (mode 0600, `UM_CENTER_DB` and
+`UM_CENTER_PG_SECURITY_DSN_FILE`), so they never appear in `argv`, `ps`, journald
+or a unit dump. The security DSN must **not** be readable by whoever can read the
+serving DSN, or the split is decorative.
+
+### Disk pressure (mandatory measurement)
+
+`UM_CENTER_DISK_PATHS` names every path whose **volume** the 70/80/90/95 ladder
+protects: the PostgreSQL data directory, the WAL directory, the security ledger,
+the backup target and the maintenance workspace. Paths on the same volume are
+de-duplicated, and the fullest volume decides the rung. The Center **refuses to
+serve** when the variable is unset, because a Center that cannot measure its disk
+would report `healthy` while having no idea. `UM_CENTER_ALLOW_UNPROTECTED_DISK=1`
+is the explicit, loudly logged opt-out, and the status then reads `unknown`, never
+`ok`. See `docs/um/um-127/17-e2-disk-pressure-amendment.md`.
 
 ### Security ledger (independent, outside the database)
 

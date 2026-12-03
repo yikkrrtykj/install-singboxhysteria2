@@ -1018,6 +1018,11 @@ class Lab:
         #   * otherwise: the retired SQLite compatibility runtime, opt-in on this child
         #     process only.
         child_env = {} if self.center_postgres_dsn else {"UM_CENTER_ALLOW_SQLITE_RUNTIME": "1"}
+        # UM-E: the Center refuses to serve when disk pressure cannot be measured,
+        # so the lab declares the volume it protects. Every path this lab persists
+        # (database, ledger, work area) lives under center_dir, and the probe
+        # de-duplicates by volume.
+        child_env["UM_CENTER_DISK_PATHS"] = self.center_dir
         self.center_proc = self._start_process("um-center", command, env=child_env)
         for name, port in (("ingest", self.ports.center_ingest),
                            ("admin", self.ports.center_admin),
