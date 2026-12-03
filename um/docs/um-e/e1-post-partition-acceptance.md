@@ -100,12 +100,144 @@ Two honest notes about this environment:
 
 ## 5. Result
 
-<!-- RESULTS: filled from .scratch/e1_accept_report.txt -->
+Measured on **210 physical relations** (the whole shipped schema, every leaf, no parent counted).
+
+### 5.1 Measured, 10 days seeded (150 nodes, 30 s, 8 inbounds, 2 epochs)
+
+| Logical table | Rows | GiB | Bytes/row |
+| --- | --- | --- | --- |
+| `snapshots` | 4,320,000 | **7.462** | **1,854.6** |
+| `report_metrics` | 2,160,000 | **3.137** | **1,559.4** |
+| `traffic_observation_buckets` | 2,304,000 | **1.323** | **616.5** |
+| `report_dedupe` (8-day bound) | 3,456,000 | 0.983 | 305.4 |
+| `nonce_dedupe` (24 h bound) | 648,000 | 0.179 | 296.5 |
+| `node_latest` | 150 | 0.042 | — |
+| everything else | — | 0.005 | — |
+| **all relations** | | **13.131** | |
+
+heap **10.709 GiB**, indexes **2.417 GiB**, TOAST **0.002 GiB** (payloads stay inline),
+`pg_database_size` **13.146 GiB**. Seed took **1 h 6 m** and wrote **9.847 GiB** of
+blocks from the client side; **316 checkpoints** and **413,727** WAL full-page images.
+
+MVCC: **12,738,090 live tuples, 1 dead tuple** at measurement time. That is not a typo
+and it is not a clean-room artefact: autovacuum ran throughout, `node_latest` is the
+only table taking UPDATEs (one per report, 4.32 M of them), and it is kept at ~43 MiB
+instead of growing without bound. Dead-tuple bloat is therefore **not** a capacity
+factor at this shape — the table that churns is tiny.
+
+### 5.2 Projected to 30 days
+
+| Component | 10 d measured | ×3 | Treatment |
+| --- | --- | --- | --- |
+| `snapshots` + `report_metrics` + `traffic_observation_buckets` | 11.922 GiB | **35.766 GiB** | windowed, scaled |
+| `report_dedupe` + `nonce_dedupe` | 1.163 GiB | 1.163 GiB | **bounded, NOT scaled** |
+| steady state (nodes, `node_latest`, catalog, ledger) | 0.047 GiB | 0.047 GiB | not windowed |
+| **active** | | **36.975 GiB** | |
+| **active + archive (2× policy B)** | | **73.950 GiB** | |
+
+### 5.3 Verdict against the amended basis
+
+| Basis | Measured/projected | Verdict |
+| --- | --- | --- |
+| **32 GiB active**, 150 nodes @ **30 s** | **36.975 GiB** (116 %) | **EXCEEDS by 4.98 GiB** |
+| **64 GiB active+archive**, 150 nodes @ **30 s** | **73.950 GiB** (116 %) | **EXCEEDS by 9.95 GiB** |
+| **32 GiB active**, 150 nodes @ **60 s** (derived) | **25.20 GiB** (79 %) | PASS, 21 % headroom |
+| **64 GiB active+archive**, 150 nodes @ **60 s** (derived) | **50.40 GiB** (79 %) | PASS, 21 % headroom |
+
+**The 60 s figure is derived, and only what actually halves was halved:** the snapshot
+report rate, and with it `report_dedupe` and `nonce_dedupe`. `report_metrics` does not
+change with cadence (the agent sends it every 60 s regardless) and the 15-minute traffic
+buckets do not either. Halving the whole total would have produced 18.5 GiB and a
+comfortable — and false — 58 % headroom.
+
+### 5.4 What the failure means, precisely
+
+The basis is **not** wrong for the product as configured: at its documented **60 s
+default** the whole active set is 25.20 GiB, comfortably inside 32 GiB. What does not
+fit is the **fastest cadence the contract allows, applied to every node at once**.
+
+Per-node cost, measured, at this shape:
+
+| Cadence | GiB per node over 30 d | 150 nodes |
+| --- | --- | --- |
+| 60 s | 0.1680 | 25.20 GiB (79 % of 32) |
+| 30 s | 0.2465 | 36.98 GiB (116 % of 32) |
+
+So the operational limit inside the frozen 32 GiB is **≈86 of the 150 quota nodes at
+30 s with the rest at 60 s** (`25.20 + n×0.0785 ≤ 32`). Beyond that, either the cadence
+of some nodes moves back to 60 s or the basis is exceeded — and the basis is an Owner
+number, not something this measurement is allowed to move.
 
 ## 6. Disk budget check (the 160 GiB class)
 
-<!-- BUDGET: filled after the backup measurement -->
+The amendment's §4 table, line by line, against what was measured here.
+
+| Item | Budget | Measured / derived | Verdict |
+| --- | --- | --- | --- |
+| OS + packages + binaries + logs | ≤16 GiB | **not measured** — an OS property of the host, not of this schema | assumption, unchanged |
+| PostgreSQL data directory (combined basis) | ≤64 GiB | **73.95 GiB @30 s**, **50.40 GiB @60 s** | **over by 9.95 GiB @30 s**, fits @60 s |
+| WAL + archive backlog + rewrite/temp | ≤24 GiB | WAL directory **8.00 GiB** (= `max_wal_size`, configured), rewrite workspace **≈11.2 GiB**, query temp **0 B** ⇒ **≈19.2 GiB** | fits, but see the `max_wal_size` note |
+| Backups, 2 local compressed copies | ≤24 GiB | **measured**: a 319 MB schema dumps to **10.1 MiB** (`pg_dump -Fc`) and **1.89 MiB** after the product's tar+gzip step — **0.6 %** of the data. Two copies at the budget's own 12 % assumption: **17.75 GiB @30 s**, 12.10 GiB @60 s | fits, far better than the 35–45 % assumed |
+| Free headroom (VACUUM, growth, emergency floor) | ≥32 GiB | not directly measurable; the rewrite figure above is the binding consumer | unchanged |
+| **Total** | **≤160 GiB** | **158.9 GiB @30 s**, **129.7 GiB @60 s** | **fits @60 s with ~30 GiB slack; @30 s it fits by 1.1 GiB, which is not a margin** |
+
+Three notes that matter more than the totals:
+
+1. **The WAL line is a configured quantity.** `pg_ls_waldir()` reported exactly
+   `max_wal_size` (8 GB) because the directory is kept preallocated. The budget line
+   therefore holds *for this configuration*; raising `max_wal_size` to 16 GB would
+   consume the whole 24 GiB line on WAL alone. This is why the setting is recorded in
+   §4 rather than assumed.
+2. **The rewrite figure is the largest single relation**, not the largest table: one
+   monthly `snapshots` partition holds about half of the 22.4 GiB the table reaches at
+   30 days. `VACUUM FULL` / a rewrite of that partition needs ≈11.2 GiB of free space
+   *while* the data directory is full, which is exactly what the 32 GiB headroom line
+   exists for.
+3. **The backup ratio is measured on synthetic-but-same-shape data** (a partially
+   seeded database of the shipped schema, 162,400 snapshot rows, 319 MB). Repetitive
+   ids compress better than production ids will, so the honest reading is "0.6 %
+   measured, 12 % assumed for the budget, and even 20 % would still fit". The line is
+   not the risk; the data directory is.
+
+**Recommendation, stated as a recommendation because 160 GiB is a candidate spec:**
+160 GiB is sufficient for the documented 60 s default with ~30 GiB of slack. If
+fleet-wide 30 s is a configuration the product intends to support, the same host totals
+158.9 GiB — arithmetically inside 160, but with 1.1 GiB left, i.e. no margin at all for
+a table that grows between VACUUMs. In that case **≈192 GiB** is the honest spec, or the
+30 s population is capped at ~86 nodes, which costs nothing and changes no contract
+number. No change to the 32/64 GiB database budget is proposed.
 
 ## 7. What this run does not prove
 
-<!-- LIMITS: filled with the result -->
+- **It does not prove 30 days.** 10 days were seeded and measured; the 30-day figure
+  is those bytes scaled by 3. The per-row cost is measured, the row count is arithmetic.
+- **It does not prove the 60 s shape by measurement.** That figure is derived (§5.3).
+  A separate 60 s run would be a smaller repeat of the same harness.
+- **It does not prove 2-inbound deployments.** 8 inbounds (the cap) was measured; a
+  2-inbound shape produces fewer, narrower rows, so it is bounded by this run rather
+  than measured by it.
+- **It does not prove a real disk filling up**, nor the 70/80/90/95 ladder crossing at
+  the right moment on a real host — that is E2's external item.
+- **It does not prove the OS/logs 16 GiB line**, which is a host property.
+- **It does not prove backup *restore*** at this size, only the artifact size. Restore
+  is E3 and was drilled at a much smaller size.
+
+What it does prove is the thing the amendment asked for: on the **shipped partitioned
+schema**, at the **worst-case legal shape**, the per-row cost is measured, the total is
+known, and the answer is a number rather than a budget — 36.98 GiB active, which is
+**116 % of the 32 GiB basis**, with the 60 s default at **79 %**.
+
+## 8. Reproduce
+
+```bash
+export UM_TEST_POSTGRES_DSN='postgres://postgres:postgres@127.0.0.1:55432/e1_accept?sslmode=disable'
+export UM_E_E1_ACCEPT=1 UM_E_E1_CADENCE=30 UM_E_E1_NODES=150 UM_E_E1_DAYS=30
+export UM_E_E1_MEASURED_DAYS=10 UM_E_E1_INBOUNDS=8 UM_E_E1_EPOCHS=2
+export UM_E_E1_REPORT="$PWD/../.scratch/e1_accept_report.txt"
+cd um && go test ./internal/store -run TestE1PostPartitionCapacityAcceptance -v -timeout 6h
+```
+
+The run takes about 1 h 10 m on the hardware in §4 and writes its report to
+`UM_E_E1_REPORT` as well as the test log, because a measurement whose only copy is a
+test log disappears with the log.
+

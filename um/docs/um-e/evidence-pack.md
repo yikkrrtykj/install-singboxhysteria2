@@ -39,28 +39,38 @@ never turn an unrun gate into a green tick.
 
 ## Gate results
 
-### E1 — capacity (measured, and it FAILS the 5 GiB basis)
+### E1 — capacity (measured on the shipped partitioned schema)
 
 ```
-UM_E_CAPACITY=1 go test ./internal/store -run 'TestPostgresCapacity' -v
+UM_E_E1_ACCEPT=1 UM_E_E1_CADENCE=30 UM_E_E1_NODES=150 UM_E_E1_DAYS=30 \
+UM_E_E1_MEASURED_DAYS=10 UM_E_E1_INBOUNDS=8 UM_E_E1_EPOCHS=2 \
+go test ./internal/store -run TestE1PostPartitionCapacityAcceptance -v -timeout 6h
 ```
 
 | Test | Result |
 | --- | --- |
+| `TestE1PostPartitionCapacityAcceptance` | **ran to the verdict; the verdict is a FAIL at fleet-wide 30 s** |
 | `TestPostgresCapacityMeasurement` | PASS (68.5 s) |
 | `TestPostgresCapacityBreakdown` | PASS (12.7 s) |
 | `TestPostgresCapacityOptimisationProbe` | PASS (1.0 s) |
 
-Measured outcomes (from `e1-postgresql-capacity.md`):
+Measured outcomes (from `e1-post-partition-acceptance.md`):
 
-- **1,370.1 B per snapshot row**; `snapshots` alone projects to **8.27 GiB** for
-  150 nodes at 60 s over 30 days — **above the 5 GiB active basis**.
-- Storage optimisations were measured and **cannot close the gap**: best layout
-  (`report_id` UUID + `body_sha256` BYTEA) = 873.8 B/row ≈ 5.27 GiB (still over);
-  `fillfactor=90` is WORSE (1,048.6 B/row); TOAST tuning is a no-op.
-- **Cadence is the only effective lever**: 300 s ⇒ ≈1.65 GiB.
+- **210 physical relations**, 150 nodes × 30 s × 8 inbounds × 2 epochs, 10 days seeded
+  and measured: **13.131 GiB** (heap 10.709, indexes 2.417, TOAST 0.002).
+- `snapshots` **1,854.6 B/row**, `report_metrics` **1,559.4 B/row**, buckets
+  **616.5 B/row**.
+- **30-day active = 36.975 GiB = 116 % of the 32 GiB basis** → **EXCEEDS**.
+  Combined (2× policy B) = **73.950 GiB = 116 % of 64 GiB** → **EXCEEDS**.
+- **60 s default = 25.20 GiB = 79 %** (derived, not separately seeded) → PASS.
+- Per-node cost **0.1680 GiB @60 s / 0.2465 GiB @30 s** ⇒ the basis holds for **≈86 of
+  150 nodes at 30 s**.
+- MVCC is not a factor: **1 dead tuple** at measurement, `node_latest` bounded at 43 MiB.
+- Backup artifact, measured: 319 MB schema → **10.1 MiB** `pg_dump -Fc` → **1.89 MiB**
+  after tar+gzip (**0.6 %**).
 
-**Gate status: FAIL (measured). Owner decision required.**
+**Gate status: MEASURED. PASS at the 60 s default, FAIL at fleet-wide 30 s. Both
+reported; the basis was not changed to make either pass.**
 
 ### E2 — retention / maintenance / disk pressure
 

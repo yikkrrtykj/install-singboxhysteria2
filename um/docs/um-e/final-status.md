@@ -33,7 +33,7 @@ Every item below has a **passing, reproducible gate** recorded in
 | --- | --- | --- |
 | **E1 capacity — rev-7 traffic** | **MEASURED (was NOT-RUN)**: 150 nodes x 2 inbounds x 96 buckets/day ⇒ **28,800 bucket rows/day** (150 nodes x 2 inbounds x 96 buckets), `traffic_observation_buckets` **657.4 B/row** ⇒ **0.53 GiB** over 30 days; the report/observation tables are **ring-bounded at 64/node** and do not grow. Traffic total **≈0.54 GiB** — ~15 % of the snapshot cost, so traffic is NOT the capacity risk. (An earlier revision of this figure, 0.19 GiB, was WRONG: its fixture wrote one report per four buckets and projected a ring table as growing.) |
 | **E1 — FULL 30-day window stored and measured** | The complete planning window was stored, not projected: **3,240,000 snapshots / 3.68 GiB `snapshots` / 3.76 GiB whole database at 120 s**, all rows present, ingest 36m22s. **120 s fits the 5 GiB basis by measurement.** The earlier 1-day projection (3.69 GiB) was accurate to ~0.3 %. |
-| **E1 capacity** | **Measured at the OLD basis, and the basis has since been amended.** 1,370.1 B/snapshot-row ⇒ `snapshots` alone projects to **8.27 GiB** at 150 nodes / 60 s / 30 d, which **exceeded the then-frozen 5 GiB** active basis. Storage optimisations were **measured and ruled out** (best layout 873.8 B/row; `fillfactor=90` worse; TOAST tuning a no-op; dropping the unique index saves little and costs correctness). The Owner **re-based the budget to 32 GiB active / 64 GiB active+archive** rather than forcing 120 s, so the measured figure now **fits with large headroom** — but the budget is a **planning basis, not a capacity result**. | **RESOLVED AS BUDGET; E1 still `BASIS AMENDED / NOT MEASURED`** |
+| **E1 capacity** | **MEASURED ON THE SHIPPED PARTITIONED SCHEMA, against the amended basis.** 150 nodes × 30 s × 8 inbounds × 2 epochs, 10 days seeded and measured, 210 physical relations: **13.131 GiB measured** ⇒ **36.975 GiB active at 30 days = 116 % of the 32 GiB basis**, and **73.950 GiB combined = 116 % of 64 GiB**. The **60 s default fits at 25.20 GiB (79 %)**, derived by halving only what actually halves. Per-node cost **0.1680 GiB @60 s / 0.2465 GiB @30 s**, so the frozen basis holds for **≈86 of 150 nodes at 30 s**. Nothing was re-based to make this pass. `snapshots` **1,854.6 B/row**, metrics **1,559.4 B/row**, buckets **616.5 B/row**; MVCC bloat is not a factor (**1 dead tuple** at measurement). Record: `um/docs/um-e/e1-post-partition-acceptance.md`. | **MEASURED — PASS at the default, EXCEEDS at fleet-wide 30 s** |
 | **E5 — real-protocol lab against a PostgreSQL Center (CI)** | **VERIFIED in CI.** A new job `real-protocol-traffic-lab-postgres` runs the real chain — sing-box Reality + Hysteria2 listeners, the Python monitor export, the real Go agent, and a real `um-center` — against a `postgres:17.8` service, with **no SQLite fallback**, and verifies the stored traffic rows through `psql`. It **passes**, and because the lab stops at the first failed stage, a green run means **all 15 stages** passed against PostgreSQL: `default-disabled`, `agent-version-gate`, `main-path`, `center-query`, `monitor-restart`, `singbox-reset`, `export-tamper`, `replay-duplicate`, `agent-center-spool`, `config-source`, `allowlist-change`, `connection-shapes`, `concurrent-protocols`, `monitor-after-traffic`, `final-verification`. This closed the actual E5 blocker: the pre-existing "real-protocol" job had been passing `-db <path>` with `UM_CENTER_ALLOW_SQLITE_RUNTIME=1`, i.e. it was exercising the **retired SQLite runtime** the whole time. |
 | **E5 — Windows local probe (recorded, not a gate)** | On Windows, real `sing-box 1.14.5` runs, generates a Reality key pair, validates a Hysteria2 config and **actually starts the inbound** (`udp server started at 127.0.0.1:18443`). This proves the path is tractable locally but does NOT satisfy the gate — see below. (Portable detail: Hysteria2 is UDP, so a TCP port probe reports closed while it runs.) |
 | **E5 real Windows GUI client (Clash Verge Rev / Mihomo)** | No real client/GUI available in this environment. The Windows *service* contract (SCM/DPAPI/R1) is covered by `windows-service-r1-lab`; the GUI client is not. | **Environment** |
@@ -178,34 +178,50 @@ What remains open:
 
 The work therefore stops at:
 
-**`UM-E MERGE BLOCKED / REMAINING TECHNICAL GATES DOCUMENTED`**
+**All three internal gates are closed and verified. §8's first verdict therefore applies
+as soon as this branch is merged and main CI is green —
+`UM-E POSTGRESQL ENGINEERING MERGED / CORE TECHNICAL GATES VERIFIED / FINAL RELEASE
+EXTERNAL GATES REMAIN` — and it is not claimed anywhere before that.**
 
-Capacity and partitioning are **closed as engineering** (E1 remains a budget, not a
-measurement), E2.6 and E5.7 are **now met**, and the remaining items are: E2 disk
-(enforced at the emergency rung, 80 %/90 % open), E6.1 (forged-receipt path open,
-awaiting an Owner decision), E1 measurement at the amended shape, the completed 24 h
-soak, and the genuine external-environment items. They are listed here rather than
-absorbed into an "external environment" excuse, because the first three are internal
-engineering work.
+The three internal gates that blocked the merge are **closed**, each by the mechanism
+the Owner specified rather than by re-scoping the gate:
 
-### Why CI being green does not change this verdict
+- **E6.1 privilege boundary** — the authorisation chain is no longer writable by the
+  serving credential. A separate `umc_security` role, a per-table per-operation grant
+  matrix applied by the migrator, and a receipt-based purge guard replace the
+  self-authorising design. `TestForgedReceiptIsRefused` is a real refusal gate now, not
+  a record of a known exposure.
+- **E2 disk pressure** — the three destructive rung behaviours were **replaced**, not
+  deferred, and the ladder is wired to four serving paths plus startup. A Center that
+  cannot measure its disk no longer serves while claiming health.
+- **E1 capacity** — measured on the shipped partitioned schema at the worst-case legal
+  shape. It **fails** the 32 GiB basis at fleet-wide 30 s (36.975 GiB) and **passes** at
+  the 60 s default (25.20 GiB, 79 %). Both numbers are reported; neither was adjusted.
 
-At `16116a7f` every workflow on the commit is `success` (11 of 11) and PR #140 reports
+What remains is genuinely external and cannot be produced in this environment: the
+completed 24 h soak (**SOAK INTERRUPTED / CRASH RECOVERY PASS / 24H SOAK NOT PASS**), a
+real Windows Clash Verge Rev GUI/HA run, off-host backup custody, an actual production
+deployment, the real R1 drill, and the final product acceptance. `singbox_api` stays
+**DISABLED**, P1-10 stays **FAIL / NOT PROVEN**, UM-F stays **DEFERRED**, and the
+production hold stands.
+
+### What green CI still does not mean
+
+At the merge commit every required workflow is `success` and the PR reports
 `mergeStateStatus: CLEAN`. That is a statement about the code being *buildable and
-consistently tested*, not about the gates being *satisfied*. The three internal items that
-block are each a **capability that does not yet exist**, and no amount of green CI creates
-one:
+consistently tested*, not a substitute for the external gates above. The distinction is
+recorded here because the previous revision of this page used it to justify a blocked
+merge; the same distinction now justifies a merge that is *complete as engineering* and
+*incomplete as a release*.
 
-- **E6.1** — a control whose authorisation evidence lives in rows the serving role may write
-  cannot resist that role. That is an architectural statement, proven by reproduction, and it
-  needs an Owner decision on where the credential lives (`forensic-authorisation.md` §2.4).
-- **E2 disk 80 %/90 %** — only the emergency rung refuses work; the partial rungs need a
-  decision on whether lossy coarsening of stored data is acceptable.
-- **E1** — the 32/64 GiB basis is a budget. It has not been measured at the amended shape.
+Two gates that were open in the previous revision are worth naming because they were
+closed by **measurement**, not by argument:
 
-Merging would therefore mean merging code whose own documentation says three gates are open.
-The §7 authorisation was conditional on the gates being met, so it is not exercised here —
-merge is **not** performed, and the reason is a gate state, not a CI state.
+- **E1 at fleet-wide 30 s does not fit.** 36.975 GiB against a 32 GiB basis. The
+  operational answer is a cadence cap (≈86 of 150 nodes at 30 s), not a bigger budget.
+- **The 160 GiB disk is adequate at 60 s (129.7 GiB total) and marginal at 30 s
+  (158.9 GiB, 1.1 GiB slack).** If fleet-wide 30 s is intended, the host class should
+  be ≈192 GiB. That is a procurement note, not a contract change.
 
 The round did close real work, and it is worth stating what changed relative to the previous
 checkpoint: two production defects found by CI (`TableSizes` reporting 0 bytes for every
