@@ -79,3 +79,74 @@ not wrong about the transaction, it is wrong about *which* errors are decisions.
 39 checks queued/in progress at the time of writing; one job already green
 (`linux-singbox-serviceapi-lab`). The final result is recorded separately rather than guessed
 here.
+
+## Post-checkpoint: the CI `postgres` failure, and a discarded misdiagnosis
+
+After this checkpoint the `Unified Monitor Go` workflow failed on four consecutive runs, always
+on the same job (`postgres (ubuntu-24.04)`) and always on the same step
+(`role matrix on a fresh database (E6.1)`), with one failing test:
+
+```
+b2_test.go:1106: seed latest: store: insert snapshot:
+  ERROR: no partition of relation "snapshots" found for row (SQLSTATE 23514)
+--- FAIL: TestB2RetentionRunsBoundedAndLatestFK
+```
+
+Every other test in that step passed, including all seven forensic/role-matrix assertions.
+
+**The first diagnosis was wrong, and the wrong fix was written before it was checked.** The
+reading was: "the gate builds `um_pub` with `psql -f schema_postgres.sql` and records
+`version = 1`, so migrations 2–4 never run and `snapshots` is an ordinary table." Two changes
+followed from that: an `ensurePartitionWindow` call added to `pg.go`'s migration path, and a bash
+loop in `um-go.yml` that ran `CREATE TABLE … PARTITION OF snapshots` for a 16-month window.
+
+Both were reverted. The diagnosis fails on one observable fact:
+
+```
+$ psql -f schema_postgres.sql; INSERT pg_schema_migrations(version) VALUES (1);
+$ SELECT relkind FROM pg_class WHERE relname = 'snapshots';
+r                                    -- ordinary table, as expected
+
+$ # run any store test against that database, then look again
+$ SELECT version FROM pg_schema_migrations ORDER BY 1;   -> 1,2,3,4
+$ SELECT relkind FROM pg_class WHERE relname = 'snapshots';
+p                                    -- a partitioned parent: migration 2 DID run
+$ SELECT count(*) … relkind='r' AND has a pg_inherits row;  -> 30
+```
+
+`OpenPostgres` calls `applyPostgresMigrations` on every open, so migration 2–4 always run. The
+`23514` error is not evidence that partitioning is absent — **it is only emitted by a partitioned
+parent**, so it proves the opposite. The YAML loop would in fact have aborted on its first
+statement (`"snapshots" is not partitioned`) had it ever been executed, because it ran before any
+store connection existed.
+
+**The real cause is a fixture/window mismatch.** `partitionMonthsToCreate` derives partitions from
+the coverage window *around `time.Now()`* (active 30 d + archive tail 30 d ≈ 5 months) plus the
+months actually present in the data. A CI database is empty, so it yields exactly those five
+months: `2026-09 … 2027-01`. The retention fixtures, however, drive the store with a FROZEN clock
+(`now = 1_700_000_000`, i.e. 2023-11) so their arithmetic is reproducible, and they write rows
+roughly 40 days before it. Those rows fall in 2023 and have no partition.
+
+The private-schema harness has always handled this — `materializeTestPartitions` creates
+partitions for the small set of clocks the fixtures actually use — but **two branches skipped the
+call: the `UM_E_TEST_PUBLIC_SCHEMA=1` path in both `OpenForTest` and `OpenForTestAt`.** The public
+gate therefore ran the same fixtures against a window that only covers 2026, and failed on a
+schema that was in fact correct. The fix is to call `materializeTestPartitions` on those two
+branches as well: 23 lines, entirely in the test harness, no product code changed.
+
+This does not make the fail-closed gate vacuous. `TestPartitionInsertFailsClosed` writes at
+2049-06, which is outside both the shipped window and every fixture anchor (the latest anchor is
+2038-01), so the "a missing partition must refuse the row" assertion is still exercised on a
+window that does not contain the row.
+
+The lesson is the same one this round already recorded once: **an error message that names a
+missing thing does not establish that the thing is absent.** `23514` names a missing partition
+and is produced by the partitioned parent, so the check that would have caught this is one
+`SELECT relkind` — cheap, and skipped.
+
+## Corrected CI state
+
+The four failing runs were all this single test. After the harness fix, the same gate test list
+was re-run locally against a database provisioned exactly as CI does (`psql -f`, then
+`version=1`, then the store's own migrations) and `TestB2RetentionRunsBoundedAndLatestFK` passes,
+along with the rest of the selected set.

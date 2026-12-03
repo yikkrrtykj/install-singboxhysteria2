@@ -88,6 +88,23 @@ func OpenForTest(tb testing.TB) (st *Store, reopen func() *Store) {
 		if err != nil {
 			tb.Fatalf("open postgres store on the public schema: %v", err)
 		}
+		// The partition window the migrator ships covers the retention horizon around
+		// `time.Now()`: active 30 d + archive tail 30 d, so roughly five months. A CI
+		// database is EMPTY, so migration 2 has no history to derive extra months from
+		// and the window stays at those five months around the wall clock. The fixtures
+		// this harness serves, however, drive the store with a FROZEN clock (a fixed
+		// `now` in 2023) so retention arithmetic is reproducible. Their rows are
+		// legitimate test inputs that fall outside the production window, and without a
+		// partition the very first insert is refused with SQLSTATE 23514 ("no partition
+		// of relation snapshots found for row").
+		//
+		// The private-schema branch below has always handled this by calling
+		// materializeTestPartitions; this branch did not, which is why the public gate
+		// failed on a schema that was in fact correct. Materialising the same anchors
+		// here keeps the two branches equivalent without widening the window production
+		// actually ships: the real fail-closed boundary is still asserted separately, on
+		// the shipped window, by TestPartitionInsertFailsClosed.
+		materializeTestPartitions(tb, st)
 		tb.Cleanup(func() { _ = st.Close() })
 		return st, func() *Store {
 			next, err := OpenPostgres(context.Background(), PGConfigFromEnv(dsn))
@@ -304,6 +321,12 @@ func OpenForTestAt(tb testing.TB, key string) *Store {
 		if err != nil {
 			tb.Fatalf("open postgres store at %q on the public schema: %v", key, err)
 		}
+		// Same reason as the branch in OpenForTest: a CI database is empty, so the
+		// migrator's window is only the five months around the wall clock, while these
+		// fixtures use a frozen historical clock. Without the anchors the first insert
+		// fails closed with SQLSTATE 23514 and the gate reports a schema bug that is not
+		// there.
+		materializeTestPartitions(tb, st)
 		tb.Cleanup(func() { _ = st.Close() })
 		return st
 	}
