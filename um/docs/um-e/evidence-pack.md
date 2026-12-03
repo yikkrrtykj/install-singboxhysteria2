@@ -83,6 +83,29 @@ available. Disk-pressure **measurement** available; the **decision ladder** is
 implemented in `internal/management/disk_pressure.go` with the frozen 70/80/90/95
 rungs (see the caveat in the acceptance matrix about the used side).
 
+**Disk-pressure ENFORCEMENT (added later, observed on the committed tree):**
+
+```
+UM_TEST_POSTGRES_DSN=postgres://umc_migrator:…@127.0.0.1:55432/<db> \
+  go test ./internal/store -run 'TestIngestRefused|TestTransportAlsoRefused|TestEmergency|TestLowerRungs|TestUnknownPressure|TestNoGate|TestPressureRefusal|TestPressureClass|TestIngestRefusedErrorIsNotAValidationFailure' -v
+```
+
+| Test | Result | What it refuses to let happen |
+| --- | --- | --- |
+| `TestIngestRefusedAtTheEmergencyRung` | PASS | a write at the emergency rung; no row, no ACK |
+| `TestTransportAlsoRefusedAtTheEmergencyRung` | PASS | the overlay path being exempt |
+| `TestEmergencyRefusalAppendsNothingToTheLedger` | PASS | trading ledger durability for space |
+| `TestLowerRungsDoNotRefuse` (5 sub-cases) | PASS | refusing at 80/90 %, which the contract does not authorise |
+| `TestUnknownPressureAdmitsButIsNotAnAllClear` | PASS | showing an unmeasurable volume as healthy |
+| `TestNoGateMeansNoRefusal` | PASS | a nil gate changing behaviour |
+| `TestPressureRefusalIsRetryableNotPermanent` | PASS | a node discarding data it could keep |
+| `TestPressureClassVocabularyMatchesManagement` | PASS | the store and management sets drifting apart silently |
+| `TestIngestRefusedErrorIsNotAValidationFailure` | PASS | a retryable refusal read as a malformed report |
+
+The 80 % and 90 % rungs remain **unimplemented and recorded as an open deviation** — the
+reasoning is in `disk-pressure.md`, and the short version is that both are lossy
+transformations of already-stored data that this round was not authorised to make.
+
 ### E3 — backup / restore / ledger / quarantine
 
 ```
@@ -150,6 +173,71 @@ CI as `real-protocol-traffic-lab-postgres`; a
 - **E7 database security: VERIFIED-IN-ISOLATION** — injection surface, `search_path`
   pinning, non-superuser role, no UNLOGGED tables, pool identity, READ COMMITTED,
   literal-safe translator.
+
+### E2.6 — bounded retry ON THE PRODUCTION PATHS
+
+```
+UM_TEST_POSTGRES_DSN=… go test ./internal/store -run 'TestIngestRetry|TestApplyTransportRetr|TestAmbiguousCommit' -v
+```
+
+| Gate | Result |
+| --- | --- |
+| 40001 during `ApplyIngest`, retried inside `runBoundedWrite` | PASS |
+| 40P01 (deadlock) on `ApplyTransport` | PASS |
+| retry does NOT duplicate the ledger fact | PASS — and made deliberately harder: an **unrelated fact moved the ledger head** before the replay, so head-equality dedupe could not have caught it; only the stable operation identity can |
+| ambiguous commit resolved from the authoritative high-water | PASS |
+| deadline / cancellation honoured, not retried forever | PASS |
+| re-opened transaction re-evaluates authorisation and protocol state | PASS |
+
+Injection runs through the **real public entry points with real triggers**. No test-only
+helper can make this pass, which was the specific objection that sank the earlier claim.
+
+### E5.7 — real security-fact replay
+
+```
+UM_E_BACKUP=1 UM_TEST_POSTGRES_DSN=…src UM_TEST_POSTGRES_RESTORE_DSN=…dst UM_PG_BIN_DIR=… \
+  go test ./internal/store -run 'TestRestoreDrill|TestSecurityReplay' -v
+UM_TEST_POSTGRES_DSN=… go test ./internal/recovery -v
+```
+
+| Gate | Result |
+| --- | --- |
+| full drill: `pg_dump` → 3 security mutations → `pg_restore` → quarantine → replay → verify | PASS |
+| revoked key / user / token stay revoked after replay | PASS |
+| **sibling** keys and tokens are NOT revoked | PASS — this is the assertion the old fact model could not have satisfied |
+| v1 fact with a bare id | PASS (refused as `ErrFactNotReplayable`, not replayed imprecisely) |
+| replay is idempotent | PASS |
+| replay stops at the first refusal and leaves quarantine held | PASS |
+| `internal/recovery` suite (19 tests) | PASS |
+
+### E6.1 — the adversarial re-verification, run as the real role
+
+```
+UM_E_FORENSIC_GRANTS=1 UM_RUNTIME_DSN=postgres://umc_runtime:… \
+  UM_E_SUPERUSER_DSN=postgres://postgres@… \
+  go test ./internal/store -run 'TestRuntimeCannot|TestRuntimeCan|TestForged|TestConsumedReceipt|TestMigrationFour' -v
+```
+
+| Attempt, as `umc_runtime` | Result |
+| --- | --- |
+| declare a far-future retention cutoff, then `DELETE FROM admin_audit` | **REFUSED** — clamped server-side; the recent row survives |
+| declare a cutoff one second past the row / exactly at the row | **REFUSED** (both) |
+| prune a row 30 days past the boundary with a legitimate declaration | **ALLOWED** — the clamp narrows, it does not break retention |
+| forge `purge_ops` and INSERT it already `finalizing` | **REFUSED** |
+| jump `purging → finalizing` directly | **REFUSED** |
+| **walk the legal `purging → mapping → finalizing` edges** | **REFUSED** — no consumed receipt names that op |
+| delete `node_config_history` with a forged op in `mapping` | **REFUSED** |
+| rewrite `purge_tombstones` with a forged op | **REFUSED** |
+| the legitimate handshake (receipt consumed by this op) | **ALLOWED**, walks to `finalizing`, deletes |
+| fresh v1 schema vs upgrade through migration 4 | **IDENTICAL guard rules** (`TestMigrationFourMatchesTheV1Guards`) |
+| **forge the RECEIPT as well as the op** | **STILL SUCCEEDS — KNOWN OPEN** |
+
+The last row is the honest one. Anchoring to `purge_confirmations` closes the forged-*op*
+path but not the forged-*receipt* path, because that table is writable by the serving role
+(contract `13` §4.2 requires the authorised purge to consume a receipt as that role). It is
+reproduced, pinned by `TestForgedReceiptStillUnlocksForensicDeletion` (which fails loudly if
+the guard is ever strengthened), and analysed with three ways to actually close it in
+`forensic-authorisation.md`. **E6.1 is PARTIAL, not PASS.**
 
 ### E3 — physical base backup + PITR (previously believed impossible)
 
@@ -242,14 +330,21 @@ is why this matters beyond the database itself.
 not on the job filesystem. The sweep therefore needs a locally-run cluster (or a
 host-mounted data directory) and is reproduced manually with the command above.
 
-### The partitioning DESIGN (contract `11` §12) — proven, not enabled
+### Partitioning — DESIGN PROVEN, THEN ACTUALLY ENABLED (Owner Decision B)
+
+The section below was originally titled "proven, not enabled", and that was accurate when
+it was written: the design had been drilled on a scratch schema while the shipped schema
+still had **no partitioned table**, which was a normative deviation from `11` §12.1.
+
+**That deviation is now closed.** Migration 2 partitions the six telemetry tables for real
+(see `partitioning.md`), so the design drill below is the *pre-implementation* evidence and
+no longer describes the shipped state.
+
+Pre-implementation drill (kept because it is what de-risked the change):
 
 ```
 UM_TEST_POSTGRES_DSN=... UM_PG_BIN_DIR=... python um/deploy/lab/partitioning_design_drill.py
 ```
-
-The shipped schema has **no partitioned table**, which is a normative deviation from
-`11` §12.1. Before changing the shipped schema, the design was proven on a scratch schema:
 
 | Design element | Result |
 | --- | --- |
@@ -260,17 +355,26 @@ The shipped schema has **no partitioned table**, which is a normative deviation 
 | integrity query replacing the dropped FK | detects a dangling reference |
 | §12.2 global identity on `report_dedupe` | duplicate rejected |
 
-**`PARTITIONING DESIGN DRILL: PASS`.** This de-risks the change; it does NOT enable it.
-Enabling requires migrating the PK, dropping the two `snapshots(id)` FKs, rewriting
-retention to `DROP`/`DETACH`, and updating the migration tool and the test suite.
+**`PARTITIONING DESIGN DRILL: PASS`.**
+
+What followed it, and what replaced the "enabling requires…" list that used to end this
+section: the PK was migrated, the three unenforceable FKs were dropped and replaced by
+`PartitionIntegrityQuery`, retention was taught to `DROP`/`DETACH`, the migration tool was
+updated for the derived `collected_at` column, and the test suite runs on the partitioned
+schema. **Eight gates pass on PostgreSQL 17.8.** One real defect was found by doing this
+rather than designing it: the bounded delete used `ctid` alone, which is unique only within
+a single physical relation, so a delete aimed at expired rows removed the matching `ctid`
+from **every** partition — fixed by pairing `(tableoid, ctid)`.
 
 ## What is NOT covered here
 
 - **Real Windows GUI client** (Clash Verge Rev / Mihomo): no such client here. The
   Windows *service* contract is covered by `windows-service-r1-lab`.
 - Off-host backup custody (no remote resource authorised).
-- Partitioning, host install/upgrade/rollback drill, 24-hour soak.
+- Host install/upgrade/rollback drill, and the completed 24-hour soak (the attempt was
+  interrupted by the host at ~19 h; see `crash-recovery-observation.txt`).
 - E5 real-client qualification.
+- Partitioning is **no longer** in this list: it is implemented and gated.
 
 ## Honest summary
 
