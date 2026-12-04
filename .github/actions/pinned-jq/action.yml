@@ -1,0 +1,88 @@
+name: Pinned jq oracle
+description: >-
+  Install the ONE jq this repository's byte-parity suite is measured against, verify its
+  provenance, and put it first on PATH. Every job that runs the configengine oracle tests
+  must use this action rather than the runner's own jq.
+
+# WHY THIS EXISTS
+#
+# `internal/configengine` reproduces jq's printer and its `//` / `==` semantics. Those
+# claims are differential: they are only true of the jq binary the tables were MEASURED
+# against. The runner images ship a distro jq (1.7 on ubuntu-24.04 at the time of
+# writing), and 1.7 is not a safe stand-in -- `TestOracleIsThePinnedVersion` fails rather
+# than let a parity claim ride on a binary it was never measured against.
+#
+# Before this action existed the pin lived ONLY inside the `configengine` job, so the
+# other four jobs that run `./...` picked up jq 1.7 and failed the same assertion. The
+# fix is to make one install path shared, NOT to relax the assertion: a version check
+# that can be satisfied by silently accepting a different version is not a check.
+#
+# Provenance is enforced by digest, not by trust in the URL: the SHA-256 below is the
+# published digest of the release asset, and `sha256sum -c` runs before the binary is
+# made executable. A tampered or truncated download fails here, not at test time.
+
+inputs:
+  destination:
+    description: >-
+      Directory to install jq into. Defaults to a path under RUNNER_TEMP so a clean
+      runner always starts from a known state and nothing lands in the workspace.
+    required: false
+    default: ""
+  version:
+    description: >-
+      jq version to install. The default is the version the byte-parity tables were
+      MEASURED against. Overriding it is for the production-conformance job only, which
+      deliberately runs the same assertions against the version production actually has
+      and reports whether they agree; it is not a way to make a failing pin pass.
+    required: false
+    default: "1.8.2"
+  sha256:
+    description: >-
+      Expected SHA-256 of the linux-amd64 release asset. Must match `version`; the digest
+      is checked before the binary is executed.
+    required: false
+    default: "b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f"
+
+outputs:
+  jq:
+    description: Absolute path to the verified jq binary.
+    value: ${{ steps.install.outputs.jq }}
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        JQ_VERSION: ${{ inputs.version }}
+        JQ_SHA256: ${{ inputs.sha256 }}
+        JQ_DESTINATION: ${{ inputs.destination }}
+      run: |
+        set -euo pipefail
+
+        bin="${JQ_DESTINATION:-$RUNNER_TEMP/pinned-jq}"
+        mkdir -p "$bin"
+
+        url="https://github.com/jqlang/jq/releases/download/jq-${JQ_VERSION}/jq-linux-amd64"
+        curl -fsSL --retry 3 --retry-delay 2 --max-time 180 "$url" -o "$bin/jq"
+
+        echo "${JQ_SHA256}  $bin/jq" | sha256sum -c -
+        chmod +x "$bin/jq"
+
+        # The version is asserted here as well as in the Go test, so a bad pin fails in
+        # the install step with a clear message instead of surfacing as a test failure
+        # that looks like an engine bug.
+        got="$("$bin/jq" --version)"
+        expected="jq-${JQ_VERSION}"
+        if [ "$got" != "$expected" ]; then
+          echo "::error::installed jq reports '$got', expected '$expected'"
+          exit 1
+        fi
+
+        # SB_JQ names the oracle explicitly, and PATH makes `jq` resolve to it, so a test
+        # that shells out to plain `jq` cannot silently use the runner's copy.
+        echo "SB_JQ=$bin/jq" >> "$GITHUB_ENV"
+        echo "$bin" >> "$GITHUB_PATH"
+
+        echo "jq=$bin/jq" >> "$GITHUB_OUTPUT"
+        echo "pinned jq ${JQ_VERSION} installed at $bin/jq (sha256 verified)"

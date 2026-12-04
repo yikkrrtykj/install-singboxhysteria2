@@ -32,6 +32,7 @@ package configengine
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -199,6 +200,16 @@ func TestSingBoxAcceptsBothEnginesCandidates(t *testing.T) {
 // TestSingBoxAcceptsAddCandidate covers the add side. An add candidate must be a
 // config the real validator accepts: that is what makes the operation commit-able at
 // all, and a candidate that only round-trips through jq would not prove it.
+//
+// A document the audit REFUSES is not a reason to skip. It is a reason to assert the
+// refusal: both engines must decline to produce a candidate at all, and NEITHER may
+// produce one the validator would accept. Skipping there would leave the case untested
+// and would let a CI gate that forbids skips fail for a legitimate business rejection --
+// which is exactly what happened, and what this shape fixes.
+//
+// What still skips is only an ABSENT ORACLE (no binary, no Shell library). Those are
+// environment gaps that the CI job closes by installing the pinned tools; a run in which
+// they skipped is therefore visibly different from one where they did not.
 func TestSingBoxAcceptsAddCandidate(t *testing.T) {
 	bin := singBoxBin(t)
 	root := repoRoot(t)
@@ -225,12 +236,26 @@ func TestSingBoxAcceptsAddCandidate(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Parse: %v", err)
 			}
-			if ok, _, serr := Consistent(doc); serr != nil || !ok {
-				t.Skip("the audit does not accept this document, so there is no add to validate")
+
+			ok, problems, serr := Consistent(doc)
+			if serr != nil {
+				t.Fatalf("Consistent: %v", serr)
 			}
+			if !ok {
+				// BUSINESS REJECTION, asserted rather than skipped: the audit refuses this
+				// document, so an add has no precondition. Both engines must decline, and
+				// the Shell's own audit must agree that the document is refused -- if it
+				// did not, the two engines would disagree about what is committable.
+				assertAddRefusedByBothEngines(t, doc, problems, path, lib, tmp, cred)
+				return
+			}
+
 			name := freeAddableName(doc)
 			if name == "" {
-				t.Skip("no addable name is free")
+				// Not a business rejection of the DOCUMENT: this corpus has every name in
+				// the probe list taken. It is a corpus limitation, so it is reported as a
+				// skip with a reason that names it.
+				t.Skipf("no addable name is free in this document (probe list exhausted)")
 			}
 			goCand, err := GenerateAddCandidate(doc, name, FixedCredentials{cred})
 			if err != nil {
@@ -261,8 +286,103 @@ func TestSingBoxAcceptsAddCandidate(t *testing.T) {
 	}
 }
 
+// assertAddRefusedByBothEngines is the refusal path of TestSingBoxAcceptsAddCandidate.
+//
+// It exists so that a legitimate business rejection produces a PASS with evidence
+// instead of a SKIP. Getting the claim right took measuring, because the two engines
+// refuse at DIFFERENT LAYERS:
+//
+//	Go      validates the LIVE document inside GenerateAddCandidate (Consistent), so it
+//	        refuses before any bytes exist.
+//	Shell   cm_add_candidate_planned does NOT audit the live document at all -- it runs
+//	        the jq transform and lets the missing inbound produce nothing. The refusal
+//	        happens one layer up, in commit_server_config, which audits the CANDIDATE
+//	        with candidate_problems and removes it on any problem.
+//
+// So "both refuse" is true, but asserting "the Shell writes no file" is false: measured,
+// the Shell writes a candidate for all four of these documents and the COMMIT gate is
+// what rejects it. The checkable claim is therefore that no COMMITTABLE candidate exists
+// for a document the audit refuses -- which is what this asserts.
+func assertAddRefusedByBothEngines(t *testing.T, doc *Value, problems []Problem,
+	cfgPath, lib, tmp string, cred Credentials) {
+	t.Helper()
+
+	// A name that is syntactically valid and not reserved, so a refusal cannot be
+	// attributed to the name gate: the reason has to be the document.
+	name := "g1a-refusal-probe"
+
+	// 1. The Go engine must refuse, with the documented sentinel. A caller distinguishes
+	//    "not generated" from "generated but wrong", and conflating them would make the
+	//    refusal look like a generation bug.
+	_, err := GenerateAddCandidate(doc, name, FixedCredentials{cred})
+	if err == nil {
+		t.Fatalf("GenerateAddCandidate produced a candidate for a document the audit refuses (%v); "+
+			"a candidate produced from an inconsistent document must never exist", problems)
+	}
+	if !errors.Is(err, ErrCandidateNotGenerated) {
+		t.Fatalf("refusal is not ErrCandidateNotGenerated, so it cannot be distinguished "+
+			"from a generation bug: %v", err)
+	}
+
+	// 2. The Shell may or may not write a candidate here -- measured, it does. What must
+	//    hold is that the candidate is not COMMITTABLE, because commit_server_config
+	//    refuses on a non-empty candidate_problems. If it were committable, the Shell
+	//    would accept an operation the Go engine refuses, and that is the divergence this
+	//    assertion exists to catch.
+	shellOut := filepath.Join(tmp, "refused-add.json")
+	_ = os.Remove(shellOut)
+	if sh := runShellAdd(t, lib, cfgPath, shellOut, name, cred); sh != nil {
+		candDoc, perr := Parse(sh)
+		if perr != nil {
+			// An unparseable candidate cannot be committed either, but it would mean the
+			// Shell produced corrupt bytes, which is worth surfacing on its own.
+			t.Fatalf("the Shell produced an UNPARSEABLE add candidate: %v", perr)
+		}
+		candProblems, cerr := CandidateProblems(candDoc)
+		if cerr != nil {
+			// The candidate audit could not complete, which the commit path treats as a
+			// refusal ("审计执行失败"). Refused, so nothing to assert beyond that.
+			return
+		}
+		if len(candProblems) == 0 {
+			t.Fatalf("the Shell produced a COMMITTABLE add candidate for a document the "+
+				"Go engine refuses (%v); the engines disagree about what is committable",
+				problems)
+		}
+		t.Logf("the Shell wrote a candidate, but the commit gate rejects it: %v", candProblems)
+	}
+}
+
+// readCandidate reads a candidate the Shell was asked to write.
+//
+// A zero exit from the Shell is a CLAIM that a candidate exists. When the file is
+// missing, empty, or not a JSON document, the run did not do what it was asked -- that
+// is an infrastructure failure, never a refusal, and it must not be laundered into a
+// skip. This distinction is load-bearing: measured on Windows, a mangled invocation
+// produced a zero-byte file with a zero exit status, and the add test reported it as
+// "the Shell refused", which quietly turned ten documents into skips while the CI gate
+// that forbids skips passed. A refusal is a NON-ZERO exit and nothing else.
+func readCandidate(t *testing.T, what, out, stderr string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("the Shell exited zero for the %s but wrote no candidate at %s: %v (stderr: %s)",
+			what, out, err, stderr)
+	}
+	if len(bytes.TrimSpace(b)) == 0 {
+		t.Fatalf("the Shell exited zero for the %s but wrote a ZERO-BYTE candidate at %s; "+
+			"an empty candidate is a broken run, not a refusal (stderr: %s)",
+			what, out, stderr)
+	}
+	if _, perr := Parse(b); perr != nil {
+		t.Fatalf("the Shell exited zero for the %s but wrote bytes that are not a config: %v",
+			what, perr)
+	}
+	return bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n"))
+}
+
 // runShellDelete runs the real cm_delete_candidate and returns its candidate bytes, or
-// nil when the Shell refused.
+// nil when the Shell refused (a non-zero exit).
 func runShellDelete(t *testing.T, lib, cfg, out, name string) []byte {
 	t.Helper()
 	script := `set -uo pipefail
@@ -271,19 +391,32 @@ SB_SERVER_CONFIG="$2"
 cm_delete_candidate "$2" "$3" "$4" || exit 1
 `
 	c := exec.Command("bash", "-c", script, "bash", lib, cfg, name, out)
+	var errb bytes.Buffer
+	c.Stderr = &errb
 	if err := c.Run(); err != nil {
 		return nil
 	}
-	b, err := os.ReadFile(out)
-	if err != nil {
-		return nil
-	}
-	return bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n"))
+	return readCandidate(t, "delete", out, strings.TrimSpace(errb.String()))
 }
 
 // runShellAdd runs the real cm_add_candidate_planned, feeding the credential over the
 // anonymous pipe the library expects on fd 8. This is the Shell's own credential
 // transport, so the test does not invent a different one.
+//
+// The credential arrives on the process's STDIN and is duplicated to fd 8 inside the
+// shell (`exec 8<&0`). It is deliberately NOT a positional argument:
+//
+//   - the production path never puts the secret in argv, so a test that did would be
+//     exercising a transport the product does not use (and would trip the same
+//     no-secret-in-argv sentinel the product is held to);
+//   - measured on Windows, an argv element containing JSON quotes is re-parsed by the
+//     MSYS runtime in a way that empties EVERY positional parameter, so the shell ran
+//     jq with no input, wrote zero bytes, and exited zero -- indistinguishable from a
+//     refusal unless the zero-byte case is treated as the failure it is.
+//
+// stdin here is a real anonymous pipe: os/exec creates an os.Pipe whenever Stdin is not
+// an *os.File, which is exactly the "pipe, never a regular file on disk" contract the
+// library documents for the credential channel.
 func runShellAdd(t *testing.T, lib, cfg, out, name string, cred Credentials) []byte {
 	t.Helper()
 	// The credential JSON is built with a minimal encoder so a quote or backslash in the
@@ -292,22 +425,18 @@ func runShellAdd(t *testing.T, lib, cfg, out, name string, cred Credentials) []b
 	script := `set -uo pipefail
 SB_SERVER_CONFIG="$2"
 . "$1" || exit 90
-exec 8< <(printf '%s' "$5")
+exec 8<&0
 cm_add_candidate_planned "$2" "$3" "$4" 8 || exit 1
-exec 8<&- 2>/dev/null || true
 `
-	c := exec.Command("bash", "-c", script, "bash", lib, cfg, name, out, credJSON)
+	c := exec.Command("bash", "-c", script, "bash", lib, cfg, name, out)
+	c.Stdin = strings.NewReader(credJSON)
 	var errb bytes.Buffer
 	c.Stderr = &errb
 	if err := c.Run(); err != nil {
 		t.Logf("Shell add refused: %v (%s)", err, strings.TrimSpace(errb.String()))
 		return nil
 	}
-	b, err := os.ReadFile(out)
-	if err != nil {
-		return nil
-	}
-	return bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n"))
+	return readCandidate(t, "add", out, strings.TrimSpace(errb.String()))
 }
 
 // jsonString quotes a string as a JSON literal. It is deliberately tiny: the only values
@@ -343,4 +472,242 @@ func jsonString(s string) string {
 	}
 	b.WriteByte('"')
 	return b.String()
+}
+
+// ---------------------------------------------------------------------------
+// THE ACCEPT DIRECTION
+// ---------------------------------------------------------------------------
+//
+// The corpus documents are built to exercise the AUDIT, not the validator: their Reality
+// private key is a placeholder and their TLS paths point at /root/sbox/self-cert. So the
+// real binary rejects every one of them at load time, and a test that only runs the
+// corpus can prove "both engines are rejected" but never "a legal candidate is accepted".
+// Agreement on a rejection is worth little -- two engines can agree on garbage.
+//
+// This section closes that gap with a document the binary actually ACCEPTS. The template
+// in testdata/validator carries two placeholders, and the test fills them from the
+// oracle's own generators:
+//
+//	reality private key  <- sing-box generate reality-keypair
+//	certificate/key PEM  <- sing-box generate tls-keypair (a bundle with both)
+//
+// Nothing else in the document is touched, so the bytes the two engines are given are the
+// template bytes plus two substituted string values. The point is not the substitution;
+// it is that a candidate derived from an ACCEPTED document must itself be ACCEPTED.
+
+// validatorTemplatePlaceholders are the two tokens the template carries. They are
+// deliberately long and unquoted-inside-JSON so a substitution can be counted.
+const (
+	placeholderRealityKey = "REPLACED_AT_TEST_TIME_REALITY_PRIVATE_KEY"
+	placeholderTLSBundle  = "REPLACED_AT_TEST_TIME_TLS_BUNDLE"
+)
+
+// materialiseValidatorValid writes a validator-acceptable copy of the template into dir
+// and returns its path.
+//
+// The certificate path is written with forward slashes: it goes into a JSON string, where
+// a Windows backslash would have to be escaped, and `sing-box` accepts either form. That
+// keeps the substitution a plain byte replacement with no escaping step to get wrong.
+func materialiseValidatorValid(t *testing.T, bin, dir string) string {
+	t.Helper()
+
+	tmplPath := filepath.Join("testdata", "validator", "server-config.json")
+	src, err := os.ReadFile(tmplPath)
+	if err != nil {
+		t.Fatalf("reading the validator template %s: %v", tmplPath, err)
+	}
+	for _, want := range []struct {
+		ph    string
+		count int
+	}{
+		{placeholderRealityKey, 1}, // one private_key field
+		{placeholderTLSBundle, 2},  // certificate_path and key_path
+	} {
+		if n := bytes.Count(src, []byte(want.ph)); n != want.count {
+			t.Fatalf("the validator template must carry %q exactly %d time(s), found %d",
+				want.ph, want.count, n)
+		}
+	}
+
+	// A real X25519 key, from the oracle's own generator. This is a throwaway key for a
+	// test fixture: it protects nothing, and it is not the key any deployment uses.
+	keyOut, err := exec.Command(bin, "generate", "reality-keypair").Output()
+	if err != nil {
+		t.Fatalf("sing-box generate reality-keypair: %v", err)
+	}
+	var key string
+	for _, line := range strings.Split(string(keyOut), "\n") {
+		line = strings.TrimSpace(line)
+		if rest, ok := strings.CutPrefix(line, "PrivateKey:"); ok {
+			key = strings.TrimSpace(rest)
+		}
+	}
+	if key == "" {
+		t.Fatalf("sing-box printed no PrivateKey line:\n%s", keyOut)
+	}
+
+	// `check` opens certificate_path and key_path, so a path that does not exist makes
+	// the document unvalidatable however correct its shape is. A self-signed bundle is
+	// enough: the validator parses the pair, it does not verify the chain.
+	bundle := filepath.Join(dir, "tls-bundle.pem")
+	pemOut, err := exec.Command(bin, "generate", "tls-keypair", "www.example.com").Output()
+	if err != nil {
+		t.Fatalf("sing-box generate tls-keypair: %v", err)
+	}
+	if !bytes.Contains(pemOut, []byte("BEGIN CERTIFICATE")) || !bytes.Contains(pemOut, []byte("BEGIN PRIVATE KEY")) {
+		t.Fatalf("the generated TLS bundle does not hold both a certificate and a key:\n%s", pemOut)
+	}
+	if err := os.WriteFile(bundle, pemOut, 0o600); err != nil {
+		t.Fatalf("writing %s: %v", bundle, err)
+	}
+
+	doc := bytes.ReplaceAll(src, []byte(placeholderRealityKey), []byte(key))
+	doc = bytes.ReplaceAll(doc, []byte(placeholderTLSBundle), []byte(filepath.ToSlash(bundle)))
+	if bytes.Contains(doc, []byte("REPLACED_AT_TEST_TIME")) {
+		t.Fatalf("a placeholder survived materialisation:\n%s", doc)
+	}
+
+	out := filepath.Join(dir, "server-config.json")
+	if err := os.WriteFile(out, doc, 0o600); err != nil {
+		t.Fatalf("writing %s: %v", out, err)
+	}
+	return out
+}
+
+// TestSingBoxAcceptsValidCandidates is the ACCEPT gate: on a document the real binary
+// accepts, both engines' add and delete candidates must also be accepted, byte-identical
+// to each other, and committable by the Shell's own candidate audit.
+//
+// Every step here would fail if the engines produced something structurally plausible but
+// unusable -- a user with the wrong flow, a name set that no longer matches, an inbound
+// whose users array was replaced instead of appended to.
+func TestSingBoxAcceptsValidCandidates(t *testing.T) {
+	bin := singBoxBin(t)
+	root := repoRoot(t)
+	lib := filepath.Join(root, "lib", "client-management.sh")
+	if _, err := os.Stat(lib); err != nil {
+		t.Skipf("Shell library unavailable: %v", err)
+	}
+	tmp := t.TempDir()
+	docPath := materialiseValidatorValid(t, bin, tmp)
+
+	src, err := os.ReadFile(docPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Parse(src)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if ok, problems, err := Consistent(doc); err != nil {
+		t.Fatalf("Consistent: %v", err)
+	} else if !ok {
+		t.Fatalf("the validator-valid document must pass the audit, or the accept gate "+
+			"would be testing a document the product would refuse: %v", problems)
+	}
+
+	// NON-VACUITY, the positive direction: if the pristine document is rejected, an
+	// accepted candidate would prove nothing about the candidate.
+	if ok, diag := singBoxCheck(t, bin, docPath); !ok {
+		t.Fatalf("the pristine validator-valid document is REJECTED, so no acceptance "+
+			"here could be trusted: %s", diag)
+	}
+
+	// DELETE: every existing client must produce a candidate the validator accepts.
+	deleted := 0
+	for _, name := range deletableNames(doc) {
+		name := name
+		goCand, gerr := GenerateDeleteCandidate(doc, name)
+		if gerr != nil {
+			t.Fatalf("GenerateDeleteCandidate(%q): %v", name, gerr)
+		}
+		shellOut := filepath.Join(tmp, "del-"+name+".json")
+		_ = os.Remove(shellOut)
+		sh := runShellDelete(t, lib, docPath, shellOut, name)
+		if sh == nil {
+			t.Fatalf("the Shell refused to delete %q from a document the audit accepts; "+
+				"the two engines disagree about which clients are deletable", name)
+		}
+		if !bytes.Equal(sh, goCand) {
+			t.Fatalf("delete candidate for %q is not byte-identical to the Go engine's:\n%s",
+				name, describeFirstDiff(goCand, sh))
+		}
+		shPath := writeTempConfig(t, tmp, "del-shell-"+name+".json", sh)
+		if ok, diag := singBoxCheck(t, bin, shPath); !ok {
+			t.Fatalf("the real validator REJECTS the delete candidate for %q: %s", name, diag)
+		}
+		deleted++
+	}
+	if deleted == 0 {
+		t.Fatal("no deletable client was found in the validator-valid document; " +
+			"the delete side of the accept gate did not run")
+	}
+
+	// ADD: a free name must produce a candidate the validator accepts, from both engines.
+	name := freeAddableName(doc)
+	if name == "" {
+		t.Fatal("no addable name is free in the validator-valid document; " +
+			"the add side of the accept gate cannot run")
+	}
+	cred := Credentials{
+		UUID:     "11111111-2222-3333-4444-555555555555",
+		Password: "valid-add-candidate-pass",
+	}
+	goCand, err := GenerateAddCandidate(doc, name, FixedCredentials{cred})
+	if err != nil {
+		t.Fatalf("GenerateAddCandidate(%q): %v", name, err)
+	}
+	shellOut := filepath.Join(tmp, "add-"+name+".json")
+	_ = os.Remove(shellOut)
+	sh := runShellAdd(t, lib, docPath, shellOut, name, cred)
+	if sh == nil {
+		t.Fatalf("the Shell refused to add %q to a document the audit accepts", name)
+	}
+	if !bytes.Equal(sh, goCand) {
+		t.Fatalf("add candidate for %q is not byte-identical to the Go engine's:\n%s",
+			name, describeFirstDiff(goCand, sh))
+	}
+
+	// The candidate must be COMMITTABLE by the Shell's own audit, not merely parseable.
+	candDoc, err := Parse(sh)
+	if err != nil {
+		t.Fatalf("Parse(add candidate): %v", err)
+	}
+	if problems, err := CandidateProblems(candDoc); err != nil {
+		t.Fatalf("CandidateProblems(add candidate): %v", err)
+	} else if len(problems) != 0 {
+		t.Fatalf("the Shell's own commit gate would refuse the add candidate: %v", problems)
+	}
+	if !NameExists(candDoc, name) {
+		t.Fatalf("the add candidate does not contain %q", name)
+	}
+	// Both inbounds, not just one: a transform that appended to only the Reality inbound
+	// would leave the two name sets different, which CandidateProblems would also catch --
+	// but asserting it directly says what the operation is supposed to do.
+	for _, tag := range []string{RealityInboundTag, Hysteria2InboundTag} {
+		in := firstInboundWithTag(candDoc, tag)
+		if in == nil {
+			t.Fatalf("the add candidate lost inbound %q", tag)
+		}
+		found := false
+		if users := in.Get("users"); users.IsArray() {
+			for _, u := range users.Items {
+				if u.IsObject() {
+					if v, _ := u.Get("name").DashSlashDash(emptyString()); v.RawText() == name {
+						found = true
+					}
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("the add candidate does not carry %q in inbound %q", name, tag)
+		}
+	}
+
+	shPath := writeTempConfig(t, tmp, "add-shell-"+name+".json", sh)
+	if ok, diag := singBoxCheck(t, bin, shPath); !ok {
+		t.Fatalf("the real validator REJECTS the add candidate for %q: %s", name, diag)
+	}
+	t.Logf("accept gate: pristine accepted, %d delete candidate(s) accepted, add of %q accepted by both engines",
+		deleted, name)
 }

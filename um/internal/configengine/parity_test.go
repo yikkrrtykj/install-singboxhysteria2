@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -341,12 +340,15 @@ func TestEqualityMatchesJQ(t *testing.T) {
 // because the local jq is not the jq CI pins. A jq whose major/minor differ could
 // legitimately format differently, and a silent difference would invalidate every
 // parity claim above.
+//
+// This is deliberately STRICT: it fails on jq 1.7.1, which is what Ubuntu 24.04 ships
+// and therefore what the Shell engine runs in production. Two jq versions are not
+// "naturally equivalent", and treating them as such would be the exact mistake this
+// test exists to prevent. Production conformance is proved separately, by running the
+// same assertions against the production version and recording that they agree --
+// see the `config engine (production jq)` CI job. Strict here, evidenced there.
 func TestOracleIsThePinnedVersion(t *testing.T) {
 	const wantMajorMinor = "1.8"
-	if runtime.GOOS == "windows" {
-		// The local Windows oracle is used for development feedback only; CI is
-		// authoritative. Still assert the version so a stray jq 1.6 is noticed.
-	}
 	bin := jqBin(t)
 	out, err := exec.Command(bin, "--version").Output()
 	if err != nil {
@@ -379,6 +381,12 @@ func runJQFile(t *testing.T, bin, path, program string, args ...string) []byte {
 // deletableNames lists the client names in a document that DeletableClientName
 // accepts, taking the union across both inbounds so a name present in only one is
 // still covered.
+//
+// The name is read through DashSlashDash and kept as its Text form only AFTER the
+// substitution: `DeletableClientName` takes a string, so the type identity that matters
+// to the predicates has already been resolved. A numeric name renders through RawText,
+// which is what `jq -r` would hand to the Shell, so the delete candidate is generated for
+// the same name the Shell would use.
 func deletableNames(doc *Value) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -392,7 +400,11 @@ func deletableNames(doc *Value) []string {
 			continue
 		}
 		for _, u := range users.Items {
-			n := u.Get("name").StringOrEmpty()
+			if !u.IsObject() {
+				continue
+			}
+			v, _ := u.Get("name").DashSlashDash(emptyString())
+			n := v.RawText()
 			if n == "" || seen[n] {
 				continue
 			}

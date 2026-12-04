@@ -42,6 +42,14 @@ jobs:
           go-version: '1.27.4'
           cache: true
           cache-dependency-path: um/go.sum
+      # The configengine parity suite runs as part of `./...`, and it asserts the jq
+      # version it was measured against. The runner's distro jq is 1.7, which is NOT a
+      # safe substitute, so every job that runs `./...` installs the pinned oracle here.
+      # Windows is excluded: the action is a bash script and the Windows runner's jq
+      # cannot be the byte-parity oracle anyway (CRLF), which the package's tests already
+      # account for.
+      - uses: ./.github/actions/pinned-jq
+        if: matrix.os == 'ubuntu-24.04'
       - run: go version
       - run: go mod verify
       - run: go vet ./...
@@ -159,6 +167,9 @@ jobs:
           PGPASSWORD=um_ci_password psql -h 127.0.0.1 -U um_ci -d um_ci -tAc "show synchronous_commit" | grep -qx on
           PGPASSWORD=um_ci_password psql -h 127.0.0.1 -U um_ci -d um_ci -tAc "show full_page_writes" | grep -qx on
       - run: go build -trimpath ./...
+      # The configengine parity suite runs as part of `./...` below, and it asserts the
+      # jq version its tables were measured against. Install the pinned oracle first.
+      - uses: ./.github/actions/pinned-jq
       - run: go vet ./...
       # Every behaviour suite, now on PostgreSQL (the harness switches engine on
       # UM_TEST_POSTGRES_DSN).
@@ -618,7 +629,8 @@ jobs:
                    TestValidationMatchesShellAudit TestDigestMatchesShell \
                    TestShadowAgainstRealShellFunctions \
                    TestEqualityMatchesJQ \
-                   TestSingBoxAcceptsBothEnginesCandidates TestSingBoxAcceptsAddCandidate; do
+                   TestSingBoxAcceptsBothEnginesCandidates TestSingBoxAcceptsAddCandidate \
+                   TestSingBoxAcceptsValidCandidates; do
             grep -q -- "--- PASS: $t" /tmp/configengine.log || {
               echo "GATE FAILED: $t did not pass"; exit 1; }
           done
@@ -638,6 +650,148 @@ jobs:
           if [ -n "$unformatted" ]; then
             echo "GATE FAILED: these files are not gofmt-clean:"; echo "$unformatted"; exit 1
           fi
+
+  # PRODUCTION CONFORMANCE.
+  #
+  # The job above proves the engine reproduces the jq it was MEASURED against (1.8.2).
+  # Production does not run that jq: install.sh installs jq through the distro package
+  # manager (`HOST_DEP_SPECS=("jq:jq" ...)` -> `apt install -y jq`) with no version pin,
+  # so the version production gets is whatever ubuntu-24.04's archive carries -- 1.7.1 at
+  # the time of writing. "Byte-identical to jq 1.8.2" is therefore not by itself a
+  # statement about production, and treating the two as interchangeable would be exactly
+  # the equivalence the pin test refuses to assume.
+  #
+  # This job answers the production question directly and repeatably:
+  #
+  #   1. install jq from the distro archive -- the same way install.sh does -- and record
+  #      the version that comes back;
+  #   2. require that version to equal the one this job then tests against, so the claim
+  #      "production runs jq X" is measured here rather than asserted in a comment;
+  #   3. require the pin test to REJECT that version, so "X is not the measured version"
+  #      stays a checked fact;
+  #   4. run the SAME differential assertions against X and require every one to pass.
+  #
+  # What is claimed is narrow and checkable: on this corpus, the two versions print the
+  # same bytes and answer the same questions, so an engine that matches one matches the
+  # other for the operations this product performs. If Ubuntu's jq moves, step 2 fails
+  # with the re-measure instruction rather than letting the suite quietly test a binary
+  # production no longer has.
+  config-engine-production-jq:
+    name: config engine (production jq conformance)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: 'https://proxy.golang.org,direct'
+      GOSUMDB: 'sum.golang.org'
+      # The version this job tests against. Step 2 below proves the distro agrees.
+      PRODUCTION_JQ_VERSION: "1.7.1"
+      PRODUCTION_JQ_SHA256: "5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5"
+    defaults:
+      run:
+        working-directory: um
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: true
+          cache-dependency-path: um/go.sum
+
+      # Step 1: what does the distro package manager actually install? This is the same
+      # acquisition path install.sh uses, so its answer is production's answer.
+      - name: Record the jq version the distro archive provides
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq jq
+          # /usr/bin/jq explicitly: GITHUB_PATH prepends the pinned copy in a later step,
+          # and reading `jq` here would then read the thing we are trying to check.
+          distro="$(/usr/bin/jq --version)"
+          echo "distro jq: $distro (/usr/bin/jq)"
+          echo "DISTRO_JQ_VERSION=$distro" >> "$GITHUB_ENV"
+          apt-cache policy jq | sed -n '1,6p'
+
+      # The binary under test is pinned and digest-verified so the suite is
+      # deterministic; step 2 keeps it honest about which version that is.
+      - uses: ./.github/actions/pinned-jq
+        with:
+          version: "1.7.1"
+          sha256: "5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5"
+          destination: ${{ runner.temp }}/production-jq
+
+      # Step 2: the pinned version must be the distro's version. If this fails, Ubuntu's
+      # jq has moved: re-measure the contract and bump PRODUCTION_JQ_VERSION, do not
+      # delete the assertion.
+      - name: The tested version is the version production installs
+        run: |
+          set -euo pipefail
+          want="jq-${PRODUCTION_JQ_VERSION}"
+          echo "distro: $DISTRO_JQ_VERSION"
+          echo "tested: $(jq --version)"
+          if [ "$DISTRO_JQ_VERSION" != "$want" ]; then
+            echo "::error::the distro archive now provides $DISTRO_JQ_VERSION, but this job " \
+                 "tests $want. Re-measure the byte-parity contract against the new version " \
+                 "and update PRODUCTION_JQ_VERSION/PRODUCTION_JQ_SHA256 in this workflow."
+            exit 1
+          fi
+          test "$(command -v jq)" = "$SB_JQ"
+          jq --version | grep -qx "$want"
+
+      - name: Install the pinned sing-box validator
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/g1a-tools"
+          mkdir -p "$bin"
+          curl -fsSL --retry 3 --max-time 120 \
+            https://github.com/SagerNet/sing-box/releases/download/v1.14.3/sing-box-1.14.3-linux-amd64.tar.gz \
+            -o "$bin/sing-box.tar.gz"
+          echo "e2bdf179c15a3652955dc44867e33ca0965c9c9b91b34267dcc5a5d639a5feee  $bin/sing-box.tar.gz" \
+            | sha256sum -c -
+          tar -xzf "$bin/sing-box.tar.gz" -C "$bin"
+          echo "SB_SING_BOX_BIN=$bin/sing-box-1.14.3-linux-amd64/sing-box" >> "$GITHUB_ENV"
+
+      # Step 3: the pin test must still reject this version. Its failure REASON is
+      # asserted too, so a compile error cannot masquerade as a passing check.
+      - name: The pin test still rejects the production version
+        run: |
+          set -euo pipefail
+          out="$(go test -count=1 -v -run 'TestOracleIsThePinnedVersion' ./internal/configengine 2>&1 || true)"
+          if ! printf '%s' "$out" | grep -q 'the parity table was measured against jq-1.8'; then
+            echo "GATE FAILED: the pin test did not reject ${DISTRO_JQ_VERSION} for the expected reason:"
+            printf '%s\n' "$out"
+            exit 1
+          fi
+          echo "pin test correctly rejects ${DISTRO_JQ_VERSION} as the measured version"
+
+      # Step 4: every differential assertion, against production's jq.
+      - name: differential suite against the production jq
+        run: |
+          set -euo pipefail
+          go test -count=1 -v -timeout 20m \
+            -run 'TestRoundTripMatchesJQ|TestAddCandidateMatchesJQ|TestDeleteCandidateMatchesJQ|TestValidationMatchesShellAudit|TestDigestMatchesShell|TestShadowAgainstRealShellFunctions|TestEqualityMatchesJQ|TestNormaliseNumberAgreesWithJQ|TestNameComparisonKeepsTypeIdentity|TestSingBoxAcceptsBothEnginesCandidates|TestSingBoxAcceptsAddCandidate|TestSingBoxAcceptsValidCandidates' \
+            ./internal/configengine 2>&1 | tee /tmp/production-jq.log
+
+      - name: Require that nothing skipped and every listed test passed
+        run: |
+          set -euo pipefail
+          if grep -q -- '--- SKIP' /tmp/production-jq.log; then
+            echo "GATE FAILED: a test skipped under the production jq:"
+            grep -- '--- SKIP' /tmp/production-jq.log
+            exit 1
+          fi
+          for t in TestRoundTripMatchesJQ TestAddCandidateMatchesJQ TestDeleteCandidateMatchesJQ \
+                   TestValidationMatchesShellAudit TestDigestMatchesShell \
+                   TestShadowAgainstRealShellFunctions TestEqualityMatchesJQ \
+                   TestNormaliseNumberAgreesWithJQ TestNameComparisonKeepsTypeIdentity \
+                   TestSingBoxAcceptsBothEnginesCandidates TestSingBoxAcceptsAddCandidate \
+                   TestSingBoxAcceptsValidCandidates; do
+            grep -q -- "--- PASS: $t" /tmp/production-jq.log || {
+              echo "GATE FAILED: $t did not pass against ${DISTRO_JQ_VERSION}"; exit 1; }
+          done
+          echo "jq 1.7.1 agrees with every differential assertion"
 
   race:
     name: linux-race
@@ -659,6 +813,7 @@ jobs:
           go-version: '1.27.4'
           cache: true
           cache-dependency-path: um/go.sum
+      - uses: ./.github/actions/pinned-jq
       - run: go test -race -count=1 ./...
 
   coverage:
@@ -681,6 +836,7 @@ jobs:
           go-version: '1.27.4'
           cache: true
           cache-dependency-path: um/go.sum
+      - uses: ./.github/actions/pinned-jq
       - run: go test -count=1 -coverprofile=coverage.out ./...
       - run: go tool cover -func=coverage.out
       - uses: actions/upload-artifact@v4
