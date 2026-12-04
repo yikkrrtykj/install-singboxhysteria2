@@ -156,14 +156,19 @@ func TestRuntimeCannotWidenTheAdminAuditWindow(t *testing.T) {
 	t.Logf("three escalation attempts as umc_runtime refused; the recent audit row survived")
 }
 
-// TestRuntimeCanStillPruneExpiredAdminAudit is the other half: the clamp must not break the
+// TestSecurityRoleCanStillPruneExpiredAdminAudit is the other half: the clamp must not break the
 // legitimate path. Rows older than the server's own retention boundary stay deletable, which
 // is what the class-retention rule is for.
-func TestRuntimeCanStillPruneExpiredAdminAudit(t *testing.T) {
+//
+// It runs as `umc_security`, not as the serving role. The 180-day sweep opens `s.sec()`, and the
+// matrix gives the serving role INSERT-only on `admin_audit` — an earlier revision of this test
+// asserted the DELETE as the serving role, which is exactly the over-grant E6.1 removes.
+func TestSecurityRoleCanStillPruneExpiredAdminAudit(t *testing.T) {
 	if os.Getenv("UM_E_FORENSIC_GRANTS") != "1" {
 		t.Skip("UM_E_FORENSIC_GRANTS not set")
 	}
-	runtime, admin := openRuntimeAndAdmin(t)
+	_, admin := openRuntimeAndAdmin(t)
+	security := openSecurityDB(t)
 	ctx := context.Background()
 
 	// Comfortably older than the 180-day boundary, so the clamp cannot be what refuses it.
@@ -180,15 +185,15 @@ func TestRuntimeCanStillPruneExpiredAdminAudit(t *testing.T) {
 		t.Fatalf("record an expired audit row: %v", err)
 	}
 
-	// The declaration the shipped sweep makes, as the serving role.
-	allowed, err := runtimeDeleteInTx(t, runtime, fmt.Sprintf(
+	// The declaration the shipped sweep makes, as the role that actually runs it.
+	allowed, err := runtimeDeleteInTx(t, security, fmt.Sprintf(
 		`SET LOCAL umc.retention_cutoff_seconds = '%d';
 		 DELETE FROM admin_audit WHERE at < %d`, expired+1, expired+1))
 	if err != nil {
 		t.Fatalf("prune expired admin_audit: %v", err)
 	}
 	if !allowed {
-		t.Fatal("the serving role could not prune an audit row that is 30 days past the " +
+		t.Fatal("the security role could not prune an audit row that is 30 days past the " +
 			"retention boundary; the clamp must only remove the ability to WIDEN the window")
 	}
 	var remaining int64
@@ -200,20 +205,23 @@ func TestRuntimeCanStillPruneExpiredAdminAudit(t *testing.T) {
 		t.Fatalf("the expired row survived (%d remaining), so the delete reported success "+
 			"without removing anything", remaining)
 	}
-	t.Logf("expired audit row pruned by umc_runtime; the clamp did not break retention")
+	t.Logf("expired audit row pruned by umc_security; the clamp did not break retention")
 }
 
 // TestRuntimeCannotForgeAFinalizingPurge closes the circular half of the tombstone guard.
 //
 // `purge_tombstones` is only rewritable while a `purge_ops` row for that event says
-// `finalizing`. The serving role holds UPDATE on `purge_ops`, so without a state guard the
-// protection is circular: one extra UPDATE sets `finalizing` and the tombstone becomes
-// rewritable. Reaching `finalizing` now requires the documented forward step.
+// `finalizing`. E6.1 took every write on `purge_ops` away from the serving role, so the
+// forgery is now blocked twice: the credential has no privilege, and the state machine still
+// refuses the edge. The second half matters on its own — the role that CAN write `purge_ops`
+// must not be able to walk `mapping -> finalizing` without a consumed receipt, or the receipt
+// anchor would only stop the role that could not do it anyway.
 func TestRuntimeCannotForgeAFinalizingPurge(t *testing.T) {
 	if os.Getenv("UM_E_FORENSIC_GRANTS") != "1" {
 		t.Skip("UM_E_FORENSIC_GRANTS not set")
 	}
 	runtime, admin := openRuntimeAndAdmin(t)
+	security := openSecurityDB(t)
 	ctx := context.Background()
 
 	eventID := "probe-forge-" + strconv.FormatInt(time.Now().UnixNano(), 36)
@@ -275,24 +283,39 @@ func TestRuntimeCannotForgeAFinalizingPurge(t *testing.T) {
 			`DELETE FROM purge_ops WHERE event_id = $1`, walkEventID)
 	})
 	step := "op-walk-" + walkEventID
+
+	// The serving role cannot even seed a purge now. That is a second, independent barrier:
+	// the privilege matrix is what protects the deployment from a leaked serving credential,
+	// and the state machine below is what protects it from the credential that CAN write this
+	// table. Both are asserted, because either one alone leaves a path open.
 	if allowed, err := execAsRuntime(t, runtime, fmt.Sprintf(
 		`INSERT INTO purge_ops(op_id,event_id,actor,started_at,updated_at,state,phase,deleted_rows)
 		 VALUES ('%s','%s','probe',1,1,'purging','telemetry',0)`, step, walkEventID)); err != nil {
-		t.Fatalf("seed a walkable op: %v", err)
-	} else if !allowed {
-		t.Fatalf("the serving role cannot start a purge at all; the shipped purge engine needs this")
+		t.Fatalf("seed a walkable op as the serving role: %v", err)
+	} else if allowed {
+		t.Fatal("the serving role INSERTED a purge op; the matrix holds no write privilege on " +
+			"purge_ops at all")
 	}
-	if allowed, err := execAsRuntime(t, runtime, fmt.Sprintf(
+
+	// The purge engine's own credential starts the op and takes the legal first step.
+	if allowed, err := execAsSecurity(t, security, fmt.Sprintf(
+		`INSERT INTO purge_ops(op_id,event_id,actor,started_at,updated_at,state,phase,deleted_rows)
+		 VALUES ('%s','%s','probe',1,1,'purging','telemetry',0)`, step, walkEventID)); err != nil {
+		t.Fatalf("seed a walkable op as the security role: %v", err)
+	} else if !allowed {
+		t.Fatalf("the security role cannot start a purge at all; the shipped purge engine needs this")
+	}
+	if allowed, err := execAsSecurity(t, security, fmt.Sprintf(
 		`UPDATE purge_ops SET state='mapping', phase='mapping' WHERE op_id='%s'`, step)); err != nil {
 		t.Fatalf("legal forward step: %v", err)
 	} else if !allowed {
 		t.Fatalf("purging -> mapping was refused; the shipped resume path needs this edge")
 	}
-	if allowed, err := execAsRuntime(t, runtime, fmt.Sprintf(
+	if allowed, err := execAsSecurity(t, security, fmt.Sprintf(
 		`UPDATE purge_ops SET state='finalizing' WHERE op_id='%s'`, step)); err != nil {
 		t.Fatalf("walk to finalizing: %v", err)
 	} else if allowed {
-		t.Fatal("the serving role walked a purge purging -> mapping -> finalizing with NO " +
+		t.Fatal("the SECURITY role walked a purge purging -> mapping -> finalizing with NO " +
 			"consumed confirmation receipt naming that op. Every step is a legal transition, so " +
 			"a forward-only guard cannot catch this; authorisation must be anchored to the " +
 			"receipt, which is the whole point of E6.1")

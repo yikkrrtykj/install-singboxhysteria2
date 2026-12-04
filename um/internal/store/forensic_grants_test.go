@@ -276,11 +276,12 @@ func TestForensicAbsoluteRelationsRefuseUpdateAndDelete(t *testing.T) {
 	}
 }
 
-func TestAdminAuditKeepsItsRetentionDeleteButRefusesUpdate(t *testing.T) {
+func TestAdminAuditRetentionDeleteBelongsToTheSecurityRole(t *testing.T) {
 	if os.Getenv("UM_E_FORENSIC_GRANTS") != "1" {
 		t.Skip("UM_E_FORENSIC_GRANTS not set")
 	}
 	runtime, admin := openRuntimeAndAdmin(t)
+	security := openSecurityDB(t)
 	ctx := context.Background()
 	var present *string
 	if err := admin.QueryRowContext(ctx,
@@ -302,18 +303,34 @@ func TestAdminAuditKeepsItsRetentionDeleteButRefusesUpdate(t *testing.T) {
 	}
 	t.Log("  admin_audit: UPDATE refused")
 
-	// DELETE must be ALLOWED: the contract has a class-retention rule for this table and the
-	// shipped retention path uses it. A blanket DELETE revoke would break retention while the
-	// deny-assertions above still passed.
+	// DELETE must be REFUSED for the serving role. An earlier revision of this test asserted
+	// the opposite, on the grounds that "the shipped retention path uses it" — but retention
+	// runs on the security pool (`RunRetentionB2PolicyB` opens `s.sec()`), so the grant only
+	// gave a leaked serving credential the ability to erase the audit trail that makes a purge
+	// reviewable. The forensic contract says "UPDATE and DELETE stay denied", and now the
+	// matrix agrees with it.
 	allowed, err = execAsRuntime(t, runtime, `DELETE FROM admin_audit WHERE at < 0`)
 	if err != nil {
-		t.Fatalf("DELETE admin_audit (retention) -> %v", err)
+		t.Fatalf("DELETE admin_audit as the serving role -> %v", err)
+	}
+	if allowed {
+		t.Fatal("the serving role can DELETE from admin_audit; a stolen serving credential " +
+			"could erase the audit trail that makes a purge reviewable")
+	}
+	t.Log("  admin_audit: DELETE refused for umc_runtime")
+
+	// ...and ALLOWED for the security role, which is where the 180-day class retention actually
+	// runs. Asserting only the deny would let a blanket revoke break retention while every
+	// negative assertion still passed.
+	allowed, err = execAsSecurity(t, security, `DELETE FROM admin_audit WHERE at < 0`)
+	if err != nil {
+		t.Fatalf("DELETE admin_audit as the security role -> %v", err)
 	}
 	if !allowed {
-		t.Fatal("the serving role cannot DELETE from admin_audit, so the documented class " +
-			"retention rule cannot run; the forensic restriction is too broad")
+		t.Fatal("the security role cannot DELETE from admin_audit, so the documented 180-day " +
+			"class retention cannot run; the forensic restriction is too broad")
 	}
-	t.Log("  admin_audit: class-retention DELETE still allowed")
+	t.Log("  admin_audit: class-retention DELETE allowed for umc_security")
 }
 
 // seedForensicRow inserts one row into a forensic relation using the admin connection, so a
@@ -388,22 +405,30 @@ func seedAuditRow(t *testing.T, admin *sql.DB) {
 	}
 }
 
-// TestRouteMappingKeepsItsPurgeDeleteButRefusesUpdate resolves the round-3 F4 finding.
+// TestRouteMappingPurgeDeleteBelongsToTheSecurityRole resolves the round-3 F4 finding.
 //
-// Contract `13` §4.2 requires the authorized purge — which "runs as `umc_runtime`" — to DELETE
-// mapping rows inside a `mapping|finalizing` purge, while §4.4(1) says no DELETE on
-// `route_mapping_*`. A blanket DELETE revoke therefore made the purge impossible: the
-// privilege check fires before the trigger's purge exception. The contract itself says a
-// grant cannot express "delete only during an authorized purge", so the enforcement is the
-// trigger and DELETE must stay granted.
+// Contract `13` §4.2 requires the authorized purge to DELETE mapping rows inside a
+// `mapping|finalizing` purge, while §4.4(1) says no DELETE on `route_mapping_*`. A blanket
+// DELETE revoke therefore made the purge impossible: the privilege check fires before the
+// trigger's purge exception. The contract itself says a grant cannot express "delete only
+// during an authorized purge", so the enforcement is the trigger and DELETE must stay granted
+// — to the role the purge actually runs as.
 //
-// UPDATE is different: a mapping change is a NEW version, never a rewrite, by anyone. A
-// statement-level guard now refuses it even if the row trigger were ever dropped.
-func TestRouteMappingKeepsItsPurgeDeleteButRefusesUpdate(t *testing.T) {
+// E6.1 moved that role. `b2_purge.go` opens `s.sec()` for the mapping phase, so the privilege
+// belongs to `umc_security` and the serving role keeps none: a stolen serving credential can
+// no longer delete the routing history a purge review depends on. An earlier revision of this
+// test still asserted the DELETE as `umc_runtime` and failed for the right reason — the
+// privilege had moved.
+//
+// UPDATE is different: a mapping change is a NEW version, never a rewrite, by ANYONE. Both
+// credentials are asserted, because the security role is the one that can reach a DELETE here
+// and a guard that only covered the serving role would leave the reachable path open.
+func TestRouteMappingPurgeDeleteBelongsToTheSecurityRole(t *testing.T) {
 	if os.Getenv("UM_E_FORENSIC_GRANTS") != "1" {
 		t.Skip("UM_E_FORENSIC_GRANTS not set")
 	}
 	runtime, admin := openRuntimeAndAdmin(t)
+	security := openSecurityDB(t)
 	ctx := context.Background()
 	for _, table := range []string{"route_mapping_versions", "route_mapping_entries"} {
 		var present *string
@@ -418,41 +443,67 @@ func TestRouteMappingKeepsItsPurgeDeleteButRefusesUpdate(t *testing.T) {
 		// UPDATE must be refused (a change is a new version).
 		allowed, err := execAsRuntime(t, runtime, `UPDATE `+quoteColumn(table)+` SET version = version`)
 		if err != nil {
-			t.Fatalf("UPDATE %s -> %v", table, err)
+			t.Fatalf("UPDATE %s as %s -> %v", table, ServingRoleName, err)
 		}
 		if allowed {
 			t.Fatalf("the serving role rewrote %s; a mapping change must be a NEW version, "+
 				"never an in-place rewrite", table)
 		}
-		// DELETE must remain permitted for the authorized purge. A zero-row DELETE still
-		// proves the privilege: the statement-level trigger above refuses UPDATE only, so an
-		// authorization failure would surface as permission denied.
+		allowed, err = execAsSecurity(t, security, `UPDATE `+quoteColumn(table)+` SET version = version`)
+		if err != nil {
+			t.Fatalf("UPDATE %s as %s -> %v", table, SecurityRoleName, err)
+		}
+		if allowed {
+			t.Fatalf("the SECURITY role rewrote %s; it holds DELETE for the purge, and a rewrite "+
+				"there would let the authorised path edit history instead of appending to it", table)
+		}
+		// DELETE must be REFUSED for the serving role. A zero-row DELETE still proves the
+		// privilege: the statement-level trigger above refuses UPDATE only, so an authorization
+		// failure would surface as permission denied.
 		allowed, err = execAsRuntime(t, runtime,
 			`DELETE FROM `+quoteColumn(table)+` WHERE event_id = 'no-such-event'`)
 		if err != nil {
-			t.Fatalf("DELETE %s -> %v", table, err)
+			t.Fatalf("DELETE %s as %s -> %v", table, ServingRoleName, err)
+		}
+		if allowed {
+			t.Fatalf("the serving role can DELETE from %s; a stolen serving credential could "+
+				"erase the routing history that makes a purge reviewable", table)
+		}
+		// ...and PERMITTED for the security role, because that is where the purge runs.
+		allowed, err = execAsSecurity(t, security,
+			`DELETE FROM `+quoteColumn(table)+` WHERE event_id = 'no-such-event'`)
+		if err != nil {
+			t.Fatalf("DELETE %s as %s -> %v", table, SecurityRoleName, err)
 		}
 		if !allowed {
-			t.Fatalf("the serving role cannot DELETE from %s, so the authorized purge "+
-				"(which runs as this role, contract `13` §4.2) cannot complete", table)
+			t.Fatalf("the security role cannot DELETE from %s, so the authorized purge "+
+				"(contract `13` §4.2, `b2_purge.go` mapping phase, which opens `s.sec()`) "+
+				"cannot complete", table)
 		}
-		t.Logf("  %s: UPDATE refused, purge DELETE allowed", table)
+		t.Logf("  %s: UPDATE refused for both roles, purge DELETE belongs to %s", table, SecurityRoleName)
 	}
 }
 
 // TestRetentionAndPurgePathsStillWork is the counterweight to the immutability tests.
 //
-// Restricting too little lets a stolen serving credential erase forensic history; restricting
-// too MUCH breaks the product. An earlier revision did the latter: it made `retention_runs`,
+// Restricting too little lets a stolen credential erase forensic history; restricting too
+// MUCH breaks the product. An earlier revision did the latter: it made `retention_runs`,
 // `purge_tombstones` and `node_config_history` absolutely immutable, so the shipped retention
 // sweep failed at every run (leaving the Center permanently `degraded`, never pruning) and an
 // authorized event purge died mid-way, stranding `purge_ops` in `finalizing` with the event
 // still `active`. Both are reproduced here as REQUIRED-SUCCESS cases.
+//
+// E6.1: the sweep and the purge both run on the SECURITY pool (`RunRetentionB2PolicyB` opens
+// `s.sec()`, `b2_purge.go` does the same for every destructive phase), so the required-success
+// half of this test is asserted as `umc_security`. The serving half is asserted as a REFUSAL,
+// because the whole point of the split is that the serving credential cannot delete these
+// rows at all.
 func TestRetentionAndPurgePathsStillWork(t *testing.T) {
 	if os.Getenv("UM_E_FORENSIC_GRANTS") != "1" {
 		t.Skip("UM_E_FORENSIC_GRANTS not set")
 	}
 	runtime, admin := openRuntimeAndAdmin(t)
+	security := openSecurityDB(t)
 	ctx := context.Background()
 
 	// 1. Retention prunes retention_runs and purge_tombstones (b2_lifecycle.go).
@@ -465,34 +516,47 @@ func TestRetentionAndPurgePathsStillWork(t *testing.T) {
 		if present == nil {
 			continue
 		}
-		allowed, err := execAsRuntime(t, runtime, `DELETE FROM `+quoteColumn(table)+` WHERE 1 = 0`)
+		allowed, err := execAsSecurity(t, security, `DELETE FROM `+quoteColumn(table)+` WHERE 1 = 0`)
 		if err != nil {
-			t.Fatalf("DELETE %s -> %v", table, err)
+			t.Fatalf("DELETE %s as %s -> %v", table, SecurityRoleName, err)
 		}
 		if !allowed {
-			t.Fatalf("the serving role cannot DELETE from %s, so the shipped retention sweep "+
+			t.Fatalf("the security role cannot DELETE from %s, so the shipped retention sweep "+
 				"fails at every run and the Center marks itself permanently degraded", table)
 		}
-		// ...but it must not be rewritable. The purge_tombstones guard is ROW-level (it has to
-		// consult the event's purge state), so a row with no in-flight purge must exist for the
-		// refusal to be observable.
+		// The serving credential must NOT be able to do the same thing. This is the property
+		// the split exists for: retention is not a serving path.
+		allowed, err = execAsRuntime(t, runtime, `DELETE FROM `+quoteColumn(table)+` WHERE 1 = 0`)
+		if err != nil {
+			t.Fatalf("DELETE %s as %s -> %v", table, ServingRoleName, err)
+		}
+		if allowed {
+			t.Fatalf("the serving role can DELETE from %s; retention runs on the security pool, "+
+				"so the serving credential has no reason to hold that privilege", table)
+		}
+		// ...but it must not be rewritable, even by the role that may delete from it. The
+		// purge_tombstones guard is ROW-level (it has to consult the event's purge state), so a
+		// row with no in-flight purge must exist for the refusal to be observable.
 		updateStmt := `UPDATE ` + quoteColumn(table) + ` SET ran_at = ran_at`
 		if table == "purge_tombstones" {
 			seedRowFor(t, admin, table)
 			updateStmt = `UPDATE ` + quoteColumn(table) + ` SET actor = actor`
 		}
-		allowed, err = execAsRuntime(t, runtime, updateStmt)
+		allowed, err = execAsSecurity(t, security, updateStmt)
 		if err != nil {
-			t.Fatalf("UPDATE %s -> %v", table, err)
+			t.Fatalf("UPDATE %s as %s -> %v", table, SecurityRoleName, err)
 		}
 		if allowed {
-			t.Fatalf("the serving role rewrote %s", table)
+			t.Fatalf("the security role rewrote %s; DELETE for retention must not become "+
+				"permission to rewrite what the record says", table)
 		}
-		t.Logf("  %s: retention DELETE allowed, UPDATE refused", table)
+		t.Logf("  %s: retention DELETE is %s's, UPDATE refused, serving refused",
+			table, SecurityRoleName)
 	}
 
 	// 2. The event purge deletes node_config_history (b2_purge.go) — but only inside an
-	//    authorized purge. Without one it must be refused.
+	//    authorized purge. Without one it must be refused, and the refusal must hold for the
+	//    role that can actually reach the DELETE.
 	var present *string
 	if err := admin.QueryRowContext(ctx,
 		`SELECT to_regclass('public.node_config_history')::text`).Scan(&present); err != nil {
@@ -519,7 +583,7 @@ func TestRetentionAndPurgePathsStillWork(t *testing.T) {
 			`SELECT count(*) FROM node_config_history`).Scan(&nchRows); err != nil {
 			t.Fatalf("count node_config_history: %v", err)
 		}
-		allowed, err := execAsRuntime(t, runtime, `DELETE FROM node_config_history`)
+		allowed, err := execAsSecurity(t, security, `DELETE FROM node_config_history`)
 		if err == nil && allowed && nchRows == 0 {
 			// Nothing to delete: a row-level guard cannot fire, so require the static guard.
 			var guards int64
@@ -532,20 +596,20 @@ func TestRetentionAndPurgePathsStillWork(t *testing.T) {
 			}
 			if guards == 0 {
 				t.Fatal("node_config_history has no row-level DELETE guard and no seedable row, " +
-					"so an unpurged event's config history is deletable by the serving role")
+					"so an unpurged event's config history is deletable by the security role")
 			}
 			t.Log("  node_config_history: row-level DELETE guard present (table empty here)")
 		}
 		if err != nil {
-			t.Fatalf("DELETE node_config_history -> %v", err)
+			t.Fatalf("DELETE node_config_history as %s -> %v", SecurityRoleName, err)
 		}
 		if allowed {
 			t.Fatal("node_config_history accepted a DELETE with no purge in flight; it must " +
 				"only be deletable inside an authorized purge")
 		}
-		allowed, err = execAsRuntime(t, runtime, `UPDATE node_config_history SET node_id = node_id WHERE 1 = 0`)
+		allowed, err = execAsSecurity(t, security, `UPDATE node_config_history SET node_id = node_id WHERE 1 = 0`)
 		if err != nil {
-			t.Fatalf("UPDATE node_config_history -> %v", err)
+			t.Fatalf("UPDATE node_config_history as %s -> %v", SecurityRoleName, err)
 		}
 		if allowed {
 			t.Fatal("node_config_history accepted an UPDATE; it is append-only")
@@ -553,7 +617,9 @@ func TestRetentionAndPurgePathsStillWork(t *testing.T) {
 		t.Log("  node_config_history: UPDATE refused; DELETE requires an authorized purge")
 	}
 
-	// 3. admin_audit: the class-retention rule may delete OLD rows, never recent ones.
+	// 3. admin_audit: the class-retention rule may delete OLD rows, never recent ones — and it
+	//    runs on the security pool (RunRetentionB2PolicyB), which is the only role holding
+	//    DELETE here since E6.1.
 	if err := admin.QueryRowContext(ctx,
 		`SELECT to_regclass('public.admin_audit')::text`).Scan(&present); err != nil {
 		t.Fatalf("look up admin_audit: %v", err)
@@ -565,15 +631,24 @@ func TestRetentionAndPurgePathsStillWork(t *testing.T) {
 			         'probe','probe','probe','probe','ok')`); err != nil {
 			t.Fatalf("seed a RECENT admin_audit row: %v", err)
 		}
-		allowed, err := execAsRuntime(t, runtime, `DELETE FROM admin_audit`)
+		allowed, err := execAsSecurity(t, security, `DELETE FROM admin_audit`)
 		if err != nil {
-			t.Fatalf("DELETE admin_audit -> %v", err)
+			t.Fatalf("DELETE admin_audit as %s -> %v", SecurityRoleName, err)
 		}
 		if allowed {
-			t.Fatal("the serving role deleted a RECENT admin_audit row; only the class " +
+			t.Fatal("the security role deleted a RECENT admin_audit row; only the class " +
 				"retention rule (rows older than the cutoff) may be deleted")
 		}
-		t.Log("  admin_audit: recent rows protected from DELETE")
+		// The serving credential must not even hold the privilege.
+		allowed, err = execAsRuntime(t, runtime, `DELETE FROM admin_audit`)
+		if err != nil {
+			t.Fatalf("DELETE admin_audit as %s -> %v", ServingRoleName, err)
+		}
+		if allowed {
+			t.Fatal("the serving role can DELETE from admin_audit; the audit trail that makes " +
+				"a purge reviewable must not be erasable by the serving credential")
+		}
+		t.Log("  admin_audit: recent rows protected, DELETE is the security role's alone")
 	}
 }
 

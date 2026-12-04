@@ -1175,7 +1175,25 @@ func (s *Store) PGHealth(ctx context.Context) (PGHealthSnapshot, error) {
 	h.PoolOpen = stats.OpenConnections
 	h.PoolInUse = stats.InUse
 	h.PoolWaitCount = stats.WaitCount
-	if err := s.db.QueryRowContext(ctx, `SELECT pg_database_size(current_database())`).Scan(&h.DatabaseSize); err != nil {
+	// `pg_database_size()` is the exact number, and it is the wrong query for a health
+	// projection: it stats EVERY file in the database directory. On the E1 acceptance
+	// database (13.6 GiB, 26,462 files) it took 18 s on Windows and blew the pool's
+	// `statement_timeout`, so the System page returned an error instead of a number — and the
+	// same query gets slower as the product stores more telemetry, which is exactly when the
+	// page matters. This projection is bounded by the CATALOGUE: one `pg_total_relation_size`
+	// per table, which already includes that table's indexes and TOAST, and leaves are counted
+	// individually while their partitioned parent contributes nothing. It therefore costs a
+	// few hundred stats regardless of row count.
+	//
+	// What it excludes, deliberately: the catalogue itself (~tens of MB, constant) and WAL
+	// (cluster-wide, not this database's storage). The field is documented as relation storage
+	// for that reason, not as "pg_database_size".
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(pg_total_relation_size(c.oid)), 0)::bigint
+		  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		 WHERE c.relkind IN ('r','m')
+		   AND n.nspname <> 'information_schema'
+		   AND n.nspname NOT LIKE 'pg\_%'`).Scan(&h.DatabaseSize); err != nil {
 		return h, fmt.Errorf("store: pg database size: %w", err)
 	}
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND state = 'active'`).Scan(&h.ActiveConns); err != nil {

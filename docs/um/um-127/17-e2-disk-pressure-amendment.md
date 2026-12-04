@@ -129,6 +129,16 @@ volume and none of which `pg_database_size` counts. A Center reporting
 `pg_database_size / configured_total` can display a comfortable percentage on a filesystem that is
 about to fill, and that is exactly the failure mode the ladder exists to prevent.
 
+**The same query was also the System page's size figure, and it is gone from there too.** For a
+different reason: `pg_database_size()` stats every file in the database directory, so it is not
+bounded. On the E1 acceptance database (13.6 GiB, 26,462 files) it took **18 s** on Windows and
+exceeded the pool's `statement_timeout`, so the page reported an error instead of a number — and
+it gets slower as the product stores more telemetry, which is exactly when the page matters. The
+health projection now sums `pg_total_relation_size` over the catalogue's tables, which costs a
+few hundred stats regardless of row count. It is documented as *relation storage* (it excludes
+the catalogue and WAL) rather than as `pg_database_size`, because a number whose scope is not
+stated is the defect this section is about.
+
 **Why the denominator is no longer configured.** `UM_CENTER_VOLUME_TOTAL_BYTES` is removed. A
 configured constant is a guess about the deployment, and a wrong guess fails in both directions:
 too small and the Center refuses traffic it could serve, too large and it never refuses.

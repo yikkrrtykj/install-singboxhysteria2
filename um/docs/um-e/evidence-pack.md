@@ -57,15 +57,15 @@ go test ./internal/store -run TestE1PostPartitionCapacityAcceptance -v -timeout 
 Measured outcomes (from `e1-post-partition-acceptance.md`):
 
 - **210 physical relations**, 150 nodes × 30 s × 8 inbounds × 2 epochs, 10 days seeded
-  and measured: **13.131 GiB** (heap 10.709, indexes 2.417, TOAST 0.002).
-- `snapshots` **1,854.6 B/row**, `report_metrics` **1,559.4 B/row**, buckets
+  and measured: **13.634 GiB** (heap 11.027, indexes 2.602, TOAST 0.002).
+- `snapshots` **1,854.7 B/row**, `report_metrics` **1,559.4 B/row**, buckets
   **616.5 B/row**.
-- **30-day active = 36.975 GiB = 116 % of the 32 GiB basis** → **EXCEEDS**.
-  Combined (2× policy B) = **73.950 GiB = 116 % of 64 GiB** → **EXCEEDS**.
-- **60 s default = 25.20 GiB = 79 %** (derived, not separately seeded) → PASS.
-- Per-node cost **0.1680 GiB @60 s / 0.2465 GiB @30 s** ⇒ the basis holds for **≈86 of
+- **30-day active = 37.478 GiB = 117 % of the 32 GiB basis** → **EXCEEDS**.
+  Combined (2× policy B) = **74.956 GiB = 117 % of 64 GiB** → **EXCEEDS**.
+- **60 s default = 25.73 GiB = 80 %** (derived, not separately seeded) → PASS.
+- Per-node cost **0.1716 GiB @60 s / 0.2499 GiB @30 s** ⇒ the basis holds for **≈80 of
   150 nodes at 30 s**.
-- MVCC is not a factor: **1 dead tuple** at measurement, `node_latest` bounded at 43 MiB.
+- MVCC is not a factor: **1 dead tuple** at measurement, `node_latest` bounded at 54 MiB.
 - Backup artifact, measured: 319 MB schema → **10.1 MiB** `pg_dump -Fc` → **1.89 MiB**
   after tar+gzip (**0.6 %**).
 
@@ -220,34 +220,45 @@ UM_TEST_POSTGRES_DSN=… go test ./internal/recovery -v
 | replay stops at the first refusal and leaves quarantine held | PASS |
 | `internal/recovery` suite (19 tests) | PASS |
 
-### E6.1 — the adversarial re-verification, run as the real role
+### E6.1 — the adversarial re-verification, run as the real roles
 
 ```
 UM_E_FORENSIC_GRANTS=1 UM_RUNTIME_DSN=postgres://umc_runtime:… \
-  UM_E_SUPERUSER_DSN=postgres://postgres@… \
-  go test ./internal/store -run 'TestRuntimeCannot|TestRuntimeCan|TestForged|TestConsumedReceipt|TestMigrationFour' -v
+  UM_E_SECURITY_DSN=postgres://umc_security:… UM_E_SUPERUSER_DSN=postgres://postgres@… \
+  go test ./internal/store -run 'TestRuntimeCannot|TestSecurityRole|TestForged|TestConsumedReceipt|TestMigrationFour|TestRetentionAndPurge|TestRouteMappingPurge' -v
 ```
+
+Two credentials are needed now, because the point of E6.1 is that the two roles differ. Every
+`REFUSED` below is asserted as `umc_runtime`; every `ALLOWED` that the product depends on is
+asserted as `umc_security`, which is the role that actually runs it.
 
 | Attempt, as `umc_runtime` | Result |
 | --- | --- |
 | declare a far-future retention cutoff, then `DELETE FROM admin_audit` | **REFUSED** — clamped server-side; the recent row survives |
 | declare a cutoff one second past the row / exactly at the row | **REFUSED** (both) |
-| prune a row 30 days past the boundary with a legitimate declaration | **ALLOWED** — the clamp narrows, it does not break retention |
-| forge `purge_ops` and INSERT it already `finalizing` | **REFUSED** |
+| prune a row 30 days past the boundary with a legitimate declaration | **ALLOWED as `umc_security`** (the 180-day sweep opens `s.sec()`); refused as `umc_runtime`, which holds `INSERT` only |
+| forge `purge_ops` and INSERT it already `finalizing` | **REFUSED** — no `INSERT` privilege at all |
 | jump `purging → finalizing` directly | **REFUSED** |
-| **walk the legal `purging → mapping → finalizing` edges** | **REFUSED** — no consumed receipt names that op |
+| **walk the legal `purging → mapping → finalizing` edges** | **REFUSED** for both roles — no consumed receipt names that op (`TestRuntimeCannotForgeAFinalizingPurge`) |
 | delete `node_config_history` with a forged op in `mapping` | **REFUSED** |
 | rewrite `purge_tombstones` with a forged op | **REFUSED** |
-| the legitimate handshake (receipt consumed by this op) | **ALLOWED**, walks to `finalizing`, deletes |
+| **forge the RECEIPT as well as the op** | **REFUSED** — `purge_confirmations` is `SELECT`-only for the serving role (`TestForgedReceiptIsRefused`) |
+| rewrite `umc_users.password_hash`, mint a session/scope, raise the replay high-water | **REFUSED** — the whole authorisation chain is `SELECT`-only or closed (`TestServingRoleCannotForgeAnIdentity`) |
+| DELETE a route mapping / a retention run / an `admin_audit` row | **REFUSED** — those belong to the security role, which is where the purge and the sweeps run |
+| the legitimate handshake (receipt consumed by this op) | **ALLOWED as `umc_security`**, walks to `finalizing`, deletes (`TestConsumedReceiptStillAuthorisesAPurge`) |
+| retention and the purge still prune what they own, and cannot rewrite it | **ALLOWED / REFUSED respectively** (`TestRetentionAndPurgePathsStillWork`) |
 | fresh v1 schema vs upgrade through migration 4 | **IDENTICAL guard rules** (`TestMigrationFourMatchesTheV1Guards`) |
-| **forge the RECEIPT as well as the op** | **STILL SUCCEEDS — KNOWN OPEN** |
 
-The last row is the honest one. Anchoring to `purge_confirmations` closes the forged-*op*
-path but not the forged-*receipt* path, because that table is writable by the serving role
-(contract `13` §4.2 requires the authorised purge to consume a receipt as that role). It is
-reproduced, pinned by `TestForgedReceiptStillUnlocksForensicDeletion` (which fails loudly if
-the guard is ever strengthened), and analysed with three ways to actually close it in
-`forensic-authorisation.md`. **E6.1 is PARTIAL, not PASS.**
+The receipt row is the one that used to read "STILL SUCCEEDS — KNOWN OPEN", and it is the reason
+E6.1 was PARTIAL. It is closed by the privilege boundary rather than by another trigger: the
+serving credential no longer holds **any** write privilege on `purge_confirmations`, `purge_ops`,
+`umc_users`, `umc_sessions`, `umc_preauth`, `umc_recovery_codes`, `umc_totp_counters`,
+`umc_user_event_scopes`, `umc_meta`, `purge_tombstones`, `event_graveyard`, `event_catalog` or
+`security_replay_state`, so the forgery has nothing to write. `TestForgedReceiptStillUnlocksForensicDeletion`
+was replaced by `TestForgedReceiptIsRefused`, which requires a **privilege refusal** at every
+step instead of recording the exposure. **E6.1 is CLOSED** — see
+`docs/um/um-127/16-e61-privilege-boundary-amendment.md` and the E6.1 rows of
+`acceptance-matrix.md`.
 
 ### E3 — physical base backup + PITR (previously believed impossible)
 

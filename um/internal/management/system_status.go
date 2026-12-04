@@ -25,7 +25,11 @@ type DatabaseHealth struct {
 	// Durability reports the VERIFIED durability settings, never the configured
 	// intent. A value other than "on" here is an alarm.
 	Durability map[string]string `json:"durability"`
-	// DatabaseSizeBytes is pg_database_size for the current database.
+	// DatabaseSizeBytes is the storage used by this database's tables, their indexes and
+	// their TOAST — summed from the catalogue, not from `pg_database_size()`, which stats
+	// every file in the directory and took 18 s on a 26k-file database. It excludes the
+	// catalogue and WAL, so it is slightly smaller than `pg_database_size` and bounded
+	// regardless of row count.
 	DatabaseSizeBytes int64 `json:"database_size_bytes"`
 	// ActiveConnections / IdleInTransaction / WaitingLocks are cluster counters
 	// scoped to this database.

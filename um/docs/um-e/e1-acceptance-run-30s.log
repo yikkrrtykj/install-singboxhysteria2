@@ -1,0 +1,47 @@
+
+================ E1 POST-PARTITION CAPACITY (MEASURED) ================
+shape: nodes=150 days=30 (seeded 10, projected 20) cadence=30s inbounds=8 epochs=2
+schema is the SHIPPED partitioned schema; 210 physical relations measured
+
+PER LOGICAL TABLE (parent + every leaf, counted once):
+  snapshots                             7.462 GiB
+  report_metrics                        3.137 GiB
+  report_dedupe                         1.475 GiB
+  traffic_observation_buckets           1.323 GiB
+  nonce_dedupe                          0.179 GiB
+  node_latest                           0.053 GiB
+  traffic_observation_reports           0.001 GiB
+  traffic_observations                  0.001 GiB
+  report_events                         0.001 GiB
+
+PHYSICAL TOTALS:
+  heap                11.027 GiB
+  TOAST                0.002 GiB
+  indexes              2.602 GiB
+  all relations       13.634 GiB
+  pg_database_size    13.649 GiB (includes catalog + free space)
+  WAL                  8.000 GiB
+
+HOW THE PROJECTION TREATS EACH PART (measured bytes, then scaled or not):
+  grows with the window       11.922 GiB (snapshots + metrics + traffic buckets)
+  bounded already              1.655 GiB (report_dedupe 8 d + nonce_dedupe 24 h)
+  steady state                 0.058 GiB (nodes, node_latest, catalog, ledger, ...)
+
+ROWS:
+  snapshots                             4320000
+  report_metrics                        2160000
+  traffic_observation_buckets           2304000
+  report_dedupe                         5184000
+  nonce_dedupe                           648000
+  snapshots per row                  1854.7 B
+  report_metrics per row             1559.4 B
+  buckets per row                     616.5 B
+
+MVCC / I-O (cumulative for the seed):
+  live tuples 14504148, dead tuples 1
+  blks_read 11300699, blks_hit 3135807966, temp_bytes 0, xact_commit 37150
+  client writes 1713750 blocks (13.075 GiB), write_time 0 ms, reads 1027488 blocks
+  checkpoints 323, WAL full-page images 547960
+  seed duration 1h4m57s
+======================================================================
+E1 VERDICT: active = 37.478 GiB EXCEEDS the amended basis of 32.000 GiB

@@ -217,7 +217,10 @@ var grantMatrix = []grantTable{
 	// ---- maintenance state --------------------------------------------------------------
 	{Table: "capacity_state", Runtime: []string{pSelect, pUpdate}, Security: []string{pSelect, pUpdate}},
 	{Table: "retention_state", Runtime: []string{pSelect, pUpdate}, Security: []string{pSelect, pUpdate}},
-	{Table: "retention_runs", Runtime: []string{pSelect, pInsert, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
+	{Table: "retention_runs", Runtime: []string{pSelect, pInsert}, Security: []string{pSelect, pInsert, pDelete},
+		Note: "the sweep writes its own run record and prunes it as the security role; the " +
+			"serving path only appends (partition drops record their own run), so the serving " +
+			"credential has no reason to hold DELETE on the record of what retention did"},
 	{Table: "security_replay_state", Runtime: readOnly, Security: []string{pSelect, pInsert, pUpdate},
 		Note: "the restore-time replay high-water; a serving credential that could raise it " +
 			"could make replay skip the facts a restore has to reconcile"},
@@ -264,9 +267,22 @@ func GrantMatrixPrivileges(role, table string) []string {
 // what makes this converge from an over-granted database: an upgrade from the old blanket
 // grant has to REMOVE privileges, and `GRANT` alone can never do that. It is also what makes
 // the statement list idempotent, so re-applying it after every migration is safe.
-func grantMatrixSQL() []string {
+func grantMatrixSQL() []string { return grantMatrixSQLFor(nil) }
+
+// grantMatrixSQLFor renders the matrix for a SUBSET of tables; nil means every table.
+//
+// The subset exists because `REVOKE` may only be issued by the table's owner. The migration
+// path renders the full list (it runs as the owner, immediately after creating every table),
+// but the re-apply that follows every migration can be executed by a role that owns nothing —
+// a Center started as `umc_runtime`, or an operator running the matrix from the wrong login.
+// PostgreSQL answers such a statement with 42501 and the run aborts at the first table, which
+// is how a database whose grants were already correct failed to start.
+func grantMatrixSQLFor(only map[string]bool) []string {
 	var out []string
 	for _, t := range grantMatrix {
+		if only != nil && !only[t.Table] {
+			continue
+		}
 		for _, r := range grantRoles {
 			privs := r.Field(t)
 			// REVOKE ALL first: converge from whatever was there before, including the old
@@ -331,9 +347,14 @@ func roleMatrixPresence(ctx context.Context, db *sql.DB) (haveRuntime, haveSecur
 
 // applyGrantMatrix installs the matrix.
 //
-// It is called at the end of a migration run, as the schema owner. It is deliberately NOT
-// called on every Center start: the serving role holds no DDL privilege, so it could not, and
-// a grant that silently no-ops is worse than one that is never attempted.
+// It is called at the end of a migration run. It is deliberately NOT called on every Center
+// start: the serving role holds no DDL privilege, so it could not, and a grant that silently
+// no-ops is worse than one that is never attempted.
+//
+// The caller may be the schema owner (the migrator, during provisioning) or a role that owns
+// nothing (the serving credential, when a Center migrates a database it did not create). Only
+// the tables this login owns are rendered, because `REVOKE` is owner-only; the rest are logged
+// as another owner's to apply rather than attempted and failed.
 func applyGrantMatrix(ctx context.Context, db *sql.DB) error {
 	haveRuntime, _, err := roleMatrixPresence(ctx, db)
 	if err != nil {
@@ -342,22 +363,11 @@ func applyGrantMatrix(ctx context.Context, db *sql.DB) error {
 	if !haveRuntime {
 		return nil
 	}
-	statements := grantMatrixSQL()
-	for i, stmt := range statements {
-		if _, err := db.ExecContext(ctx, stmt); err != nil {
-			// Report WHERE it stopped. The caller distinguishes "this role may not grant at all"
-			// (statement 0, which is the expected state when the Center starts as the serving
-			// role and the migrator already installed the matrix) from "the matrix was applied
-			// part-way and then failed" — which is a real inconsistency and must not be logged
-			// as a benign skip. An earlier revision collapsed both into a single `return nil`.
-			return &grantMatrixFailure{Applied: i, Total: len(statements), SQL: stmt, Err: err}
-		}
-	}
-	// TRUNCATE is the one privilege whose absence is load-bearing on its own: a role that can
-	// TRUNCATE can erase a forensic table without touching a row-level guard. The per-table
-	// `REVOKE ALL` above covers every classified table; this sweep also covers the tables the
-	// matrix does NOT name — a table added by a migration that has not been classified yet —
-	// so the fail-closed default is "no privileges at all", not "everything except DML".
+	// Which of the classified tables does THIS login own? `REVOKE` is owner-only, so the
+	// subset decides what can be installed at all. Resolving it first turns the re-apply into
+	// a no-op for a role that owns nothing — the serving credential the Center normally
+	// connects as — instead of a run that aborts on statement 13 of 161 with 42501 and takes
+	// the start down with it.
 	var schema string
 	if err := db.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&schema); err != nil {
 		return fmt.Errorf("store: resolve current schema for the grant matrix: %w", err)
@@ -374,31 +384,83 @@ func applyGrantMatrix(ctx context.Context, db *sql.DB) error {
 		 WHERE n.nspname = $1 AND c.relkind IN ('r','p')
 		 ORDER BY c.relname`, schema)
 	if err != nil {
-		return fmt.Errorf("store: list relations for the TRUNCATE sweep: %w", err)
+		return fmt.Errorf("store: list relations for the grant matrix: %w", err)
 	}
 	type relation struct {
 		name  string
 		owned bool
 	}
 	var relations []relation
+	owned := make(map[string]bool, len(grantMatrix))
+	present := make(map[string]bool, len(grantMatrix))
 	for rows.Next() {
 		var rel relation
 		if err := rows.Scan(&rel.name, &rel.owned); err != nil {
 			_ = rows.Close()
-			return fmt.Errorf("store: scan relation for the TRUNCATE sweep: %w", err)
+			return fmt.Errorf("store: scan relation for the grant matrix: %w", err)
 		}
 		relations = append(relations, rel)
+		present[rel.name] = true
+		if rel.owned {
+			owned[rel.name] = true
+		}
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return fmt.Errorf("store: iterate relations for the TRUNCATE sweep: %w", err)
+		return fmt.Errorf("store: iterate relations for the grant matrix: %w", err)
 	}
 	_ = rows.Close()
+	var absent, unowned []string
+	for _, t := range grantMatrix {
+		if !present[t.Table] {
+			absent = append(absent, t.Table)
+			continue
+		}
+		if !owned[t.Table] {
+			unowned = append(unowned, t.Table)
+		}
+	}
+	// A classified table that does not exist is not a table whose privileges can be skipped:
+	// it means the schema is incomplete, and reporting the matrix as installed would be a lie.
+	if len(absent) > 0 {
+		return fmt.Errorf("store: the grant matrix classifies %d table(s) that do not exist "+
+			"in schema %q: %s; refusing to report the privileges as installed",
+			len(absent), schema, strings.Join(absent, ", "))
+	}
+	statements := grantMatrixSQLFor(owned)
+	if len(statements) == 0 {
+		// Nothing to install, but the TRUNCATE sweep below still runs: it covers the
+		// relations this login owns even when none of them is classified, which is the
+		// fail-closed case for a table a migration added and nobody classified yet.
+		log.Printf("store: grant matrix not applied: this login owns none of the %d classified "+
+			"tables and REVOKE is owner-only. The schema owner (umc_migrator) installs it during "+
+			"provisioning; serving continues with the privileges already in place", len(grantMatrix))
+	}
+	if len(unowned) > 0 {
+		log.Printf("store: grant matrix covers %d of %d classified table(s); %d are owned by "+
+			"another role and are that owner's to revoke: %s",
+			len(grantMatrix)-len(unowned), len(grantMatrix), len(unowned),
+			strings.Join(unowned, ", "))
+	}
+	for i, stmt := range statements {
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			// Report WHERE it stopped. The caller distinguishes "this role may not grant at all"
+			// (statement 0, which is the expected state when the Center starts as the serving
+			// role and the migrator already installed the matrix) from "the matrix was applied
+			// part-way and then failed" — which is a real inconsistency and must not be logged
+			// as a benign skip. An earlier revision collapsed both into a single `return nil`.
+			return &grantMatrixFailure{Applied: i, Total: len(statements), SQL: stmt, Err: err}
+		}
+	}
+	// TRUNCATE is the one privilege whose absence is load-bearing on its own: a role that can
+	// TRUNCATE can erase a forensic table without touching a row-level guard. The per-table
+	// `REVOKE ALL` above covers every classified table; this sweep also covers the tables the
+	// matrix does NOT name — a table added by a migration that has not been classified yet —
+	// so the fail-closed default is "no privileges at all", not "everything except DML".
 	var skipped []string
 	for _, rel := range relations {
 		if !rel.owned {
-			// Not ours to revoke. It is also not a contract table — the per-table loop above
-			// would already have failed on one of those — so record it rather than pretend.
+			// Not ours to revoke — record it rather than pretend it was covered.
 			skipped = append(skipped, rel.name)
 			continue
 		}

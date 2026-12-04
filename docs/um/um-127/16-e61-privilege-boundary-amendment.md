@@ -132,6 +132,19 @@ migration 5. A table added by a future migration that nobody classified gets **n
 either role, and serving fails until it is classified. The alternative — the old default grant —
 gave the new table to the serving credential without anyone asking whether that was safe.
 
+**The re-apply is owner-only, and says so.** `REVOKE` may only be issued by a table's owner, so
+the re-apply renders the matrix **only for the relations the connecting login owns** and names
+the rest. This is not a convenience: the Center normally connects as `umc_runtime`, which owns
+nothing, and before this rule the re-apply aborted on statement 13 of 161
+(`REVOKE ALL ON TABLE umc_users FROM umc_runtime`, SQLSTATE 42501) and took the **start** down
+with it on a database whose grants were already correct. A role that owns none of the classified
+tables now logs one line and serves. Two properties are preserved rather than traded away:
+
+- a classified table that does **not exist** is a hard error, not a skip — an incomplete schema
+  must not be reported as "privileges installed";
+- a table owned by another role is logged by name, so "0 of 42 applied" and "41 of 42 applied,
+  one owned elsewhere" cannot be confused in a support transcript.
+
 **What the matrix does not express.** Column-level privileges are not used: the split is per
 table. Where a table mixes an authorisation column with an operational one, the table is closed
 and the operation moves to the security pool (e.g. `umc_users.last_login_at` is written by the
@@ -170,9 +183,12 @@ over-granted state: `has_table_privilege('umc_runtime','purge_ops','UPDATE')` go
    matrix granted it to both, which would have let a leaked serving credential erase the audit
    trail that makes a purge reviewable — exactly the residual this paragraph says does not exist.)
 2. **Retention runs as `umc_security`.** It prunes `purge_confirmations`, `purge_tombstones` and
-   `admin_audit`, and it writes `event_catalog.data_purged_at`. It is the authorised deletion
-   engine, not a serving path. Keeping it on the serving credential would have forced those
-   tables to stay writable by `umc_runtime`, which is the hole.
+   `admin_audit`, it prunes its own `retention_runs` records, and it writes
+   `event_catalog.data_purged_at`. It is the authorised deletion engine, not a serving path.
+   Keeping it on the serving credential would have forced those tables to stay writable by
+   `umc_runtime`, which is the hole. `retention_runs` therefore lost its serving `DELETE` in the
+   same pass: the serving path only appends to it (a dropped partition records its own run), so
+   the privilege was a leftover from the single-role design, not a requirement.
 
 Neither residual lets a serving credential manufacture an authorisation. Both are asserted by
 the gate, not merely described.
@@ -197,6 +213,9 @@ the gate, not merely described.
 | a serving credential cannot forge an identity, session, scope or replay high-water | `TestServingRoleCannotForgeAnIdentity` |
 | the authorised purge still works, on the security pool | `TestConsumedReceiptStillAuthorisesAPurge` |
 | auth, lifecycle, retention and purge still work end to end through the split pools | `TestSplitPoolsServeTheWholeProduct` |
+| retention and the purge can still delete what they own, and cannot rewrite it; the serving role can do neither | `TestRetentionAndPurgePathsStillWork` |
+| a route mapping is append-only for both roles, and its purge `DELETE` is the security role's | `TestRouteMappingPurgeDeleteBelongsToTheSecurityRole` |
+| the matrix is re-applied by a login that owns nothing without failing the start | `TestSplitPoolsServeTheWholeProduct` (opens as `umc_runtime` on a migrator-owned schema) |
 | the serving role can still mutate what it needs | `TestServingRoleCanStillMutateOrdinaryTables` |
 | an unreadable or empty security credential file is a startup error, and "not configured" is not | `TestUnreadableSecurityCredentialRefusesToStart` |
 | the same credential on both pools is refused before any migration runs | `TestSameRoleOnBothPoolsIsRefused` |

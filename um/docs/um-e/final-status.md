@@ -33,7 +33,7 @@ Every item below has a **passing, reproducible gate** recorded in
 | --- | --- | --- |
 | **E1 capacity — rev-7 traffic** | **MEASURED (was NOT-RUN)**: 150 nodes x 2 inbounds x 96 buckets/day ⇒ **28,800 bucket rows/day** (150 nodes x 2 inbounds x 96 buckets), `traffic_observation_buckets` **657.4 B/row** ⇒ **0.53 GiB** over 30 days; the report/observation tables are **ring-bounded at 64/node** and do not grow. Traffic total **≈0.54 GiB** — ~15 % of the snapshot cost, so traffic is NOT the capacity risk. (An earlier revision of this figure, 0.19 GiB, was WRONG: its fixture wrote one report per four buckets and projected a ring table as growing.) |
 | **E1 — FULL 30-day window stored and measured** | The complete planning window was stored, not projected: **3,240,000 snapshots / 3.68 GiB `snapshots` / 3.76 GiB whole database at 120 s**, all rows present, ingest 36m22s. **120 s fits the 5 GiB basis by measurement.** The earlier 1-day projection (3.69 GiB) was accurate to ~0.3 %. |
-| **E1 capacity** | **MEASURED ON THE SHIPPED PARTITIONED SCHEMA, against the amended basis.** 150 nodes × 30 s × 8 inbounds × 2 epochs, 10 days seeded and measured, 210 physical relations: **13.131 GiB measured** ⇒ **36.975 GiB active at 30 days = 116 % of the 32 GiB basis**, and **73.950 GiB combined = 116 % of 64 GiB**. The **60 s default fits at 25.20 GiB (79 %)**, derived by halving only what actually halves. Per-node cost **0.1680 GiB @60 s / 0.2465 GiB @30 s**, so the frozen basis holds for **≈86 of 150 nodes at 30 s**. Nothing was re-based to make this pass. `snapshots` **1,854.6 B/row**, metrics **1,559.4 B/row**, buckets **616.5 B/row**; MVCC bloat is not a factor (**1 dead tuple** at measurement). Record: `um/docs/um-e/e1-post-partition-acceptance.md`. | **MEASURED — PASS at the default, EXCEEDS at fleet-wide 30 s** |
+| **E1 capacity** | **MEASURED ON THE SHIPPED PARTITIONED SCHEMA, against the amended basis.** 150 nodes × 30 s × 8 inbounds × 2 epochs, 10 days seeded and measured, 210 physical relations: **13.634 GiB measured** ⇒ **37.478 GiB active at 30 days = 117 % of the 32 GiB basis**, and **74.956 GiB combined = 117 % of 64 GiB**. The **60 s default fits at 25.73 GiB (80 %)**, derived by scaling only what actually scales (the snapshot rate and the two-thirds of the dedupe tables that are snapshot-driven). Per-node cost **0.1716 GiB @60 s / 0.2499 GiB @30 s**, so the frozen basis holds for **≈80 of 150 nodes at 30 s**. Nothing was re-based to make this pass. `snapshots` **1,854.7 B/row**, metrics **1,559.4 B/row**, buckets **616.5 B/row**; MVCC bloat is not a factor (**1 dead tuple** at measurement). Record: `um/docs/um-e/e1-post-partition-acceptance.md`. | **MEASURED — PASS at the default, EXCEEDS at fleet-wide 30 s** |
 | **E5 — real-protocol lab against a PostgreSQL Center (CI)** | **VERIFIED in CI.** A new job `real-protocol-traffic-lab-postgres` runs the real chain — sing-box Reality + Hysteria2 listeners, the Python monitor export, the real Go agent, and a real `um-center` — against a `postgres:17.8` service, with **no SQLite fallback**, and verifies the stored traffic rows through `psql`. It **passes**, and because the lab stops at the first failed stage, a green run means **all 15 stages** passed against PostgreSQL: `default-disabled`, `agent-version-gate`, `main-path`, `center-query`, `monitor-restart`, `singbox-reset`, `export-tamper`, `replay-duplicate`, `agent-center-spool`, `config-source`, `allowlist-change`, `connection-shapes`, `concurrent-protocols`, `monitor-after-traffic`, `final-verification`. This closed the actual E5 blocker: the pre-existing "real-protocol" job had been passing `-db <path>` with `UM_CENTER_ALLOW_SQLITE_RUNTIME=1`, i.e. it was exercising the **retired SQLite runtime** the whole time. |
 | **E5 — Windows local probe (recorded, not a gate)** | On Windows, real `sing-box 1.14.5` runs, generates a Reality key pair, validates a Hysteria2 config and **actually starts the inbound** (`udp server started at 127.0.0.1:18443`). This proves the path is tractable locally but does NOT satisfy the gate — see below. (Portable detail: Hysteria2 is UDP, so a TCP port probe reports closed while it runs.) |
 | **E5 real Windows GUI client (Clash Verge Rev / Mihomo)** | No real client/GUI available in this environment. The Windows *service* contract (SCM/DPAPI/R1) is covered by `windows-service-r1-lab`; the GUI client is not. | **Environment** |
@@ -160,7 +160,11 @@ What remains open:
   path makes the effective class `unknown` — the path that failed may be the fullest volume —
   while the measured percentage and any refusal already earned are still reported and applied;
   a path that does not exist yet is measured through its nearest existing ancestor. A Center with
-  no configured paths refuses to start. See `docs/um/um-127/17-e2-disk-pressure-amendment.md`.
+  no configured paths refuses to start. The System page's database-size figure also stopped using
+  `pg_database_size()`: that query stats every file in the directory, took **18 s** on the 26,462-
+  file acceptance database and exceeded the pool's `statement_timeout`, so the page returned an
+  error instead of a number. It is now a catalogue-bounded sum, documented as relation storage.
+  See `docs/um/um-127/17-e2-disk-pressure-amendment.md`.
 - **E6.1 — role/forensic integrity: CLOSED (E6.1 amendment).** The exposure recorded here was
   that `purge_confirmations` was writable by the serving role, so a forged receipt unlocked
   forensic deletion. Protecting the receipt alone would not have closed it: the same credential
@@ -179,9 +183,18 @@ What remains open:
   pool is refused (it would start and then fail every login with SQLSTATE 42501), and the same
   role on both pools is refused as the split on paper only
   (`TestUnreadableSecurityCredentialRefusesToStart`, `TestSameRoleOnBothPoolsIsRefused`). `DELETE`
-  on `admin_audit` belongs to the security role, which is where the 180-day sweep runs; an earlier
-  revision of the matrix granted it to the serving role too, contradicting the forensic contract.
-  See `docs/um/um-127/16-e61-privilege-boundary-amendment.md`.
+  on `admin_audit` and on `retention_runs` belongs to the security role, which is where the
+  180-day sweep and the retention sweep run; an earlier revision of the matrix granted both to the
+  serving role too, contradicting the forensic contract and leaving the record of what retention
+  did erasable by the credential it is meant to constrain. **The matrix re-apply is owner-only**:
+  `REVOKE` may only be issued by a table's owner, so the re-apply renders only the relations the
+  connecting login owns and names the rest — before that rule a Center starting as `umc_runtime`
+  (which owns nothing) aborted on statement 13 of 161 with SQLSTATE 42501 on a database whose
+  grants were already correct. A classified table that does not exist is still a hard error, so an
+  incomplete schema cannot be reported as "privileges installed"
+  (`TestRetentionAndPurgePathsStillWork`, `TestRouteMappingPurgeDeleteBelongsToTheSecurityRole`,
+  `TestSplitPoolsServeTheWholeProduct`). See
+  `docs/um/um-127/16-e61-privilege-boundary-amendment.md`.
 - **real Windows GUI client** — not available in this environment.
 - **24 h soak** — the 24 h run was attempted and **interrupted by the host after ~19 h**
   (≈14 GB / ≈28.53 M rows, crash recovery succeeded). Recorded honestly as
@@ -209,8 +222,8 @@ the Owner specified rather than by re-scoping the gate:
   deferred, and the ladder is wired to four serving paths plus startup. A Center that
   cannot measure its disk no longer serves while claiming health.
 - **E1 capacity** — measured on the shipped partitioned schema at the worst-case legal
-  shape. It **fails** the 32 GiB basis at fleet-wide 30 s (36.975 GiB) and **passes** at
-  the 60 s default (25.20 GiB, 79 %). Both numbers are reported; neither was adjusted.
+  shape. It **fails** the 32 GiB basis at fleet-wide 30 s (37.478 GiB) and **passes** at
+  the 60 s default (25.73 GiB, 80 %). Both numbers are reported; neither was adjusted.
 
 What remains is genuinely external and cannot be produced in this environment: the
 completed 24 h soak (**SOAK INTERRUPTED / CRASH RECOVERY PASS / 24H SOAK NOT PASS**), a
@@ -231,11 +244,11 @@ merge; the same distinction now justifies a merge that is *complete as engineeri
 Two gates that were open in the previous revision are worth naming because they were
 closed by **measurement**, not by argument:
 
-- **E1 at fleet-wide 30 s does not fit.** 36.975 GiB against a 32 GiB basis. The
-  operational answer is a cadence cap (≈86 of 150 nodes at 30 s), not a bigger budget.
-- **The 160 GiB disk is adequate at 60 s (129.7 GiB total) and marginal at 30 s
-  (158.9 GiB, 1.1 GiB slack).** If fleet-wide 30 s is intended, the host class should
-  be ≈192 GiB. That is a procurement note, not a contract change.
+- **E1 at fleet-wide 30 s does not fit.** 37.478 GiB against a 32 GiB basis. The
+  operational answer is a cadence cap (≈80 of 150 nodes at 30 s), not a bigger budget.
+- **The 160 GiB disk is adequate at 60 s (131.0 GiB total) and does not fit at 30 s
+  (160.1 GiB).** If fleet-wide 30 s is intended, the host class should be ≈192 GiB.
+  That is a procurement note, not a contract change.
 
 The round did close real work, and it is worth stating what changed relative to the previous
 checkpoint: two production defects found by CI (`TableSizes` reporting 0 bytes for every
