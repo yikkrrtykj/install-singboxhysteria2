@@ -20,11 +20,16 @@ package configengine
 // Three details of that oracle are load-bearing and are reproduced deliberately
 // rather than "cleaned up":
 //
-//  1. The Shell reads missing and non-string fields through `.name // ""`. So an
-//     ABSENT name, a NULL name, a number name and an object name all read as "".
-//     Reproducing that collapse is what makes the two engines agree on a damaged
-//     file; "improving" it would make this validator disagree with the commit
-//     engine that actually gates the write.
+//  1. The Shell reads missing and non-string fields through `.name // ""`. What `//`
+//     collapses is NARROWER than "anything that is not a string": it substitutes for
+//     absent, null and false, and lets `0`, `""`, `{}` and `[]` through unchanged. So
+//     an absent name, a null name and a `false` name read as "", while a NUMBER name
+//     and an OBJECT name survive as themselves. Reproducing that is what makes the two
+//     engines agree on a damaged file; collapsing every non-string to "" instead would
+//     report `[0]` and `["0"]` as the same client (fail-open: it would commit a
+//     document the Shell refuses) while reporting `[0,"0"]` as a duplicate name
+//     (fail-closed: it would refuse a document the Shell accepts). Both were measured,
+//     and the values are carried through the comparison rather than rendered.
 //
 //  2. `candidate_problems` returns rc!=0 on a jq error and callers check the exit
 //     code, not just stdout. So a malformed document is an AUDIT FAILURE, never

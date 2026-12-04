@@ -706,7 +706,9 @@ func normaliseNumber(lexeme string) (sign, digits string, exp int, ok bool) {
 //
 // It is kept for callers that genuinely want "the string, else nothing" -- notably
 // `GetCredentials`, where a numeric uuid is not a usable credential. It is NOT the
-// right reading for the validation predicates; those use FieldText.
+// right reading for the validation predicates; those go through DashSlashDash and
+// compare VALUES, because flattening a number to text is what made `0` and `"0"` look
+// like the same client name.
 func (v *Value) StringOrEmpty() string {
 	if v == nil || v.Kind != KindString {
 		return ""
