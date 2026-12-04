@@ -201,6 +201,19 @@ new_backup_path() {
     mktemp "${SB_SERVER_CONFIG}.bak.$(date +%Y%m%d-%H%M%S).XXXXXX" 2>/dev/null
 }
 
+# Digest of a file's bytes, or empty when it cannot be computed.
+#
+# Always returns 0. Every caller treats "empty" as "unknown" and must handle that case
+# explicitly; a non-zero return inside a `set -e` orchestrator would abort a transaction
+# that still has a rollback to run. The bytes are fed to the digest primitive on stdin
+# (cm_cred_digest, defined below with the credential digests) so no file content ever
+# reaches an argument list.
+cm_file_digest() { # <path> -> lowercase sha256 hex, or empty
+    local path="${1:-}"
+    [ -n "$path" ] && [ -f "$path" ] || { printf ''; return 0; }
+    cm_cred_digest < "$path" 2>/dev/null || printf ''
+}
+
 # ----------------------------------------------------------- canonical commit engine --
 # The caller MUST already hold with_client_lock. Existing CLI behavior stays 0/1;
 # the non-sensitive structured state is available through cm_transaction_result_json.
@@ -434,7 +447,7 @@ cm_commit_restore_live() { # <backup> <live>
 
 commit_server_config() { # <candidate> <description>
     local candidate="$1" description="${2:-server config update}"
-    local backup_path was_running tx_bad replace_rc=0 candidate_sha=""
+    local backup_path was_running tx_bad replace_rc=0 candidate_sha="" backup_sha="" live_now
 
     cm_transaction_reset
     CM_TX_PHASE="candidate"
@@ -494,6 +507,10 @@ commit_server_config() { # <candidate> <description>
         rm -f "$candidate"
         return 1
     fi
+    # The digest of the bytes the live config holds BEFORE the rename. Together with
+    # candidate_sha it makes the outcome of the replace decidable from the file itself,
+    # which is what the ambiguous-exit handling below needs.
+    backup_sha="$(cm_file_digest "$backup_path")"
     if ! cm_tx_journal_phase "backup"; then
         rm -f "$backup_path" "$candidate"
         CM_TX_BACKUP_PATH=""
@@ -507,6 +524,40 @@ commit_server_config() { # <candidate> <description>
         return 1
     fi
     cm_commit_replace_live "$candidate" "$SB_SERVER_CONFIG" "$description" "$candidate_sha" || replace_rc=$?
+
+    # DID THE LIVE FILE ACTUALLY BECOME THE CANDIDATE?
+    #
+    # This is asked on EVERY outcome, including success, because an exit code is a claim
+    # and the bytes are the fact. It exists for the case the exit code cannot describe: a
+    # step that was KILLED after the rename. A dead process reports nothing, so the
+    # orchestrator would have treated it as "nothing moved" and told the operator the
+    # config was unchanged -- while the live path already held the new configuration.
+    # That is the one lie this function must never tell, so the outcome is decided from
+    # the file: the live config is either still the backup, or already the candidate.
+    live_now="$(cm_file_digest "$SB_SERVER_CONFIG")"
+    if [ -n "$candidate_sha" ] && [ "$live_now" = "$candidate_sha" ]; then
+        # The rename happened. If the step did not say so, it is an unverified replace
+        # and the rollback path below owns it.
+        [ "$replace_rc" -eq 0 ] || replace_rc=4
+    elif [ -n "$backup_sha" ] && [ "$live_now" = "$backup_sha" ]; then
+        # Nothing moved. A step that claimed success here is wrong about the bytes, so
+        # the commit is a failure either way -- and the config on disk is still the
+        # previous one, which is what makes the failure message honest.
+        replace_rc=1
+    else
+        # Neither. The live file is missing, empty, or holds bytes this transaction never
+        # produced. Reporting "未修改" would be false and reporting "已提交" would be
+        # worse, so this is the manual-intervention branch: keep the journal, keep the
+        # backup, refuse to reload, and do not claim either outcome.
+        CM_TX_CHANGED=true
+        CM_TX_ROLLBACK_ATTEMPTED=true
+        CM_TX_PHASE="rollback_manual"
+        CM_TX_ROLLBACK_OK=false
+        warning "原子替换结果不确定（$description），未重载服务，请立即人工介入！备份: $backup_path"
+        rm -f "$candidate"
+        return 1
+    fi
+
     if [ "$replace_rc" -eq 4 ]; then
         # The rename happened and the result could not be verified. The running
         # service has NOT been reloaded, so restoring the bytes makes disk and
