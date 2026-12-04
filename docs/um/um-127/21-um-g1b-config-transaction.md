@@ -294,3 +294,109 @@ refusal being hidden, which is the failure mode G1-A §A2 was about.
 - The trust anchor moved (the `install.sh` digest pin), and only because the pinned file
   changed. The pin is the mechanism that binds an installer to the reviewed bytes; leaving
   it stale would have made every fresh install fail closed.
+
+---
+
+## 10. UM-G1 hardening pass (identity, interruption, packaging)
+
+G1-B shipped the steps; this pass closed the gaps that a source review of those steps
+found, and turned the engine from a build into a component.
+
+### 10.1 The two claims that were not checked
+
+`Replace` performed two separate reads of a path: the audit, then the rename. A
+substitute that is structurally CONSISTENT passes the audit, so "we validated a candidate"
+and "we committed the file we validated" were different claims with nothing between them.
+The orchestrator now captures the candidate's SHA-256 **before** `sing-box check` runs and
+passes it as `--expect-sha256`; the engine refuses the rename when the file no longer
+hashes to it, and re-hashes the live file afterwards so the committed bytes are the
+validated bytes and not merely a valid document.
+
+Before the check, not after: a digest taken after the checker returns only proves that
+nothing changed since it returned, leaving the checker's own execution window — the window
+a substituted document would be read in — uncovered.
+
+The adapter suite's scenario 5 is the measurement: a checker that accepts the candidate
+and then rewrites its credential, keeping the document consistent. The Shell backend
+commits those bytes (`mv` has no notion of identity); the Go backend refuses, the live
+config is untouched, and the transaction never claims a change.
+
+### 10.2 An engine that dies inside the replace step
+
+A killed process reports nothing, so a rename that already happened and a rename that never
+started are the same exit code. `commit_server_config` treated every non-zero, non-4 exit as
+"the file did not move" and told the operator the config was unchanged — while the live
+path could already hold the new configuration.
+
+The outcome is now decided from the file, on every outcome including success: the live
+digest is either still the backup's, already the candidate's, or neither. "Already the
+candidate" from a step that did not report success becomes the unverified-replace path
+(roll back, never reload). "Neither" becomes manual intervention with `changed=true`, the
+journal kept and no reload. `tests/test-config-engine-interrupt.sh` injects each of those
+deaths; `tests/e3/test-m1-crash.sh` now also runs on the Go backend in CI, so the
+orchestrator-kill contract is proven on the backend that is becoming the default.
+
+### 10.3 Preconditions instead of degraded guarantees
+
+Refused, because in each case the guarantees would be about a file somebody else can
+change: a candidate that is not a regular file, a candidate with more than one hard link, a
+backup path that already holds bytes, and a live directory whose mode lets group or others
+write. The hard-link and directory checks answer "unknown" on Windows rather than guessing
+(Go synthesises 0666/0777 there), so they skip instead of failing every commit on a
+platform where the answer would be fiction.
+
+### 10.4 Metadata compatibility with the Shell path
+
+| Aspect | `cp -a` / `restore_file_atomically` | Go step |
+| --- | --- | --- |
+| backup mode | source mode, then `chmod 0600` | created `0600`, then `chmod 0600` |
+| backup owner/group | preserved from the live file | the invoking user (root in production) |
+| backup timestamps | preserved | now |
+| restore mode | `chmod <mode>` on the temp, then rename | same |
+| restore owner | from the backup via `cp -a` | the invoking user (root in production) |
+| restore fsync | none | file and directory |
+| restore verification | `cmp -s` | byte compare of the read-back file |
+
+Both end with a root-owned file at the requested mode, which is what the product requires:
+the config is `0600` and the Phase-D binary rollback is `0755` and executable
+(`TestRestoreKeepsTheBinaryExecutable` pins the execute bit explicitly, because a mode that
+round-trips for a config and loses the execute bit would break a binary rollback and no
+config test would notice). The differences are the backup's owner and timestamps — the
+filename carries the time, and nothing reads a backup's mtime — and ACLs/xattrs, which
+`cp -a` carries and this does not. The config is root-owned `0600`; an ACL on it is not
+part of the contract the rollback needs, and inventing one would be a second policy.
+
+### 10.5 Worker rollback reasons
+
+`_commit_failed` reported "reload/健康检查失败，已自动回滚" for the unverified-replace
+rollback, where no reload ever happened — sending the operator to the service for a
+disk-level outcome. `rollback` is now split on `reload_performed`, the two `rollback_manual`
+causes are told apart, and the unverified-replace rollback keeps `E_COMMIT_FAILED` with an
+accurate message rather than inventing a new frozen error code. No journal field, phase or
+code was added or redefined.
+
+### 10.6 Packaging: a component with a provable identity
+
+`um/scripts/build-release.sh` produces `um-config-txn-<version>-<goos>-<goarch>` for
+linux/amd64 and linux/arm64 only, plus `SHA256SUMS` and an `artifact.json` carrying the
+version, commit, toolchain and every digest. `-trimpath`, and the version is passed in
+rather than taken from the clock.
+
+The installer proves identity before anything is placed: regular file, not a symlink,
+version present and not `dev`, digest matching — mandatory outside a sandbox prefix. The
+staged copy is re-checked, the previous binary is kept as `um-config-txn.prev`, the rename
+is the last step, and the installed file is hashed again afterwards so a rename that landed
+on the wrong inode rolls back instead of shipping.
+
+Resolution is from absolute protected paths only, never `PATH`, and a candidate that group
+or others can write is refused: replacing it would be privilege escalation dressed up as a
+configuration change.
+
+### 10.7 What this pass does NOT close
+
+The default backend is **still `shell`**. Turning it on requires a published release
+artifact with a pinned digest, and nothing in this repository publishes one. The code path
+is complete and tested against locally built artifacts; the missing input is the published
+digest, and until it exists a `go` default would make every fresh install fail closed at
+the first configuration change. That is the single remaining gate for the cutover, and it
+is a release-engineering step, not a code step.
