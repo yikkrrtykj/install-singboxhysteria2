@@ -786,7 +786,7 @@ HY2_INBOUND_TAG="hy2-in"
 # lib/client-management.sh. Local repository execution sources the sibling file;
 # the historical curl/process-substitution entry point fetches the same path from
 # the selected repository ref. Tests/helpers may inject SB_CLIENT_MANAGEMENT_LIB.
-SB_CLIENT_MANAGEMENT_SHA256="564dcd199cf592393f0e822ec64d70498c7ca17e2bdc773b3bbe38694ad0b1b1"
+SB_CLIENT_MANAGEMENT_SHA256="9ad283756f3fbfe116229cc2d1ff51533b1c30d3ea118951f7b8f30af2e290fd"
 
 verify_client_management_library() { # <path>
     local lib="$1" got=""

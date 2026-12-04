@@ -79,8 +79,15 @@ fi
 # a SEPARATE assertion (the global count would silently drift whenever another
 # transaction with its own backup is added).
 commit_body="$(awk '/^commit_server_config\(\) \{/,/^\}/' "$CLIENT_LIB")"
-commit_chmod="$(printf '%s\n' "$commit_body" | grep -c 'chmod 0600 "\$backup_path" 2>/dev/null')"
+# UM-G1-B moved the backup step into cm_commit_take_backup. The assertion follows the
+# code rather than weakening: the SAME literal is still required exactly once, and a
+# second assertion proves commit_server_config still routes its backup through it, so the
+# 0600 hardening cannot fall off the commit path without one of the two failing.
+take_backup_body="$(awk '/^cm_commit_take_backup\(\) \{/,/^\}/' "$CLIENT_LIB")"
+commit_chmod="$(printf '%s\n' "$take_backup_body" | grep -c 'chmod 0600 "\$backup_path" 2>/dev/null')"
 assert_rc 1 "$commit_chmod" "phase-c commit backup enforces 0600 explicitly (scope-aware)"
+commit_backup_route="$(printf '%s\n' "$commit_body" | grep -c 'cm_commit_take_backup "\$SB_SERVER_CONFIG" "\$backup_path"')"
+assert_rc 1 "$commit_backup_route" "commit_server_config routes its backup through the 0600-hardening step"
 upgrade_body="$(awk '/^_upgrade_singbox_1_14_locked\(\) \{/,/^\}/' "$INSTALL_SH")"
 upgrade_chmod="$(printf '%s\n' "$upgrade_body" | grep -c 'chmod 0600 "\$backup_cfg" 2>/dev/null')"
 assert_rc 1 "$upgrade_chmod" "phase-d upgrade backup enforces 0600 explicitly (scope-aware)"

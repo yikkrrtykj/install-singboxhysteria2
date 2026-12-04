@@ -319,17 +319,17 @@ cm_commit_audit_candidate() { # <candidate> <description>
 }
 
 # Step 7: copy the live config to a new backup and tighten it to 0600.
-cm_commit_take_backup() { # <live> <backup> <description>
-    local live="$1" backup="$2" description="$3" bin=""
+cm_commit_take_backup() { # <live> <backup_path> <description>
+    local live="$1" backup_path="$2" description="$3" bin=""
     case "$(cm_config_engine_mode)" in
         shell)
-            cp -a "$live" "$backup" || {
+            cp -a "$live" "$backup_path" || {
                 warning "备份正式配置失败（$description），正式配置未修改"
                 return 1
             }
-            if ! chmod 0600 "$backup" 2>/dev/null; then
+            if ! chmod 0600 "$backup_path" 2>/dev/null; then
                 warning "备份文件权限收紧为 0600 失败（$description），正式配置未修改"
-                rm -f "$backup"
+                rm -f "$backup_path"
                 CM_TX_BACKUP_PATH=""
                 return 1
             fi
@@ -340,9 +340,9 @@ cm_commit_take_backup() { # <live> <backup> <description>
                 cm_config_engine_unavailable "备份正式配置失败（$description），正式配置未修改"
                 return 1
             fi
-            if ! "$bin" backup "$live" "$backup"; then
+            if ! "$bin" backup "$live" "$backup_path"; then
                 warning "备份正式配置失败（$description），正式配置未修改（配置引擎）"
-                rm -f "$backup"
+                rm -f "$backup_path"
                 CM_TX_BACKUP_PATH=""
                 return 1
             fi
