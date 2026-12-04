@@ -105,6 +105,27 @@ bytes is what makes disk and memory agree again, and reloading here would apply 
 configuration that was just judged untrustworthy. That is deliberately different from the
 existing reload-failure rollback, which does reload because it must.
 
+### A residual the worker path carries, and why it was not "fixed" here
+
+`sbox-cm-ops::_commit_failed` maps a failed commit onto the M1 failure matrix using
+`CM_TX_PHASE`. The exit-4 rollback sets `CM_TX_PHASE="rollback"` — the same phase the
+reload-failure rollback sets — so the worker would describe it as
+"reload/健康检查失败，已自动回滚", which is the wrong cause: nothing was reloaded.
+
+The distinction is **already available** in the existing structured result, without any
+schema change: `phase=rollback` together with `reload_performed=false` is the unverified
+replace, while `reload_performed=true` is the reload failure. So the fix is a consumer
+change, not a format change, and it is deliberately left out of this PR:
+
+- the path is unreachable today — `SB_CONFIG_ENGINE` defaults to `shell`, and the worker
+  never sets it, so `commit_server_config` cannot reach exit 4 in the worker;
+- changing the phase vocabulary or the result schema is a change to a frozen format, and
+  doing that in a Draft PR to serve an unreachable branch is the wrong order of work.
+
+**UM-H prerequisite:** before the Go backend becomes the default, `_commit_failed` must
+read `reload_performed` to tell the two rollback causes apart. Recorded here so it cannot
+be lost.
+
 ---
 
 ## 4. Credential transport
