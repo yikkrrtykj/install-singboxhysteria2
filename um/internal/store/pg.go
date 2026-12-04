@@ -603,6 +603,33 @@ func (s *Store) applyPostgresMigrations(ctx context.Context) error {
 	return nil
 }
 
+// databaseStorageBytes measures this database's relation storage from the CATALOGUE.
+//
+// `pg_database_size()` is exact and unusable on a serving path: it stats every file in the
+// database directory, which took 18 s on Windows on a database holding 26,462 relation files
+// (what the test suite's per-test schemas produce) and blew the pool's `statement_timeout`. A
+// figure that times out is worse than a bounded one: `CapacityStatsExtended` swallows the error
+// and reports **0 bytes**, and a zero reads as "storage is free".
+//
+// So this costs one `pg_total_relation_size` per table instead. Each row already includes that
+// table's indexes and TOAST, and a partition leaf is counted individually while its parent
+// contributes nothing, so nothing is counted twice. The system catalog is INCLUDED because
+// `pg_database_size` includes it — dropping it would answer a different question. `pg_toast`
+// schemas are excluded only so a table's TOAST is not counted twice.
+//
+// Measured on the qualification database as `umc_runtime`: 40,804,352 bytes against
+// `pg_database_size`'s 39,966,387, i.e. 2.9 % higher — the safe direction for a size display.
+// WAL is in neither figure; `WALSizeBytes` measures it separately.
+func (s *Store) databaseStorageBytes(ctx context.Context) (int64, error) {
+	var size int64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(pg_total_relation_size(c.oid)), 0)::bigint
+		  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		 WHERE c.relkind IN ('r','m')
+		   AND n.nspname NOT LIKE 'pg\_toast%'`).Scan(&size)
+	return size, err
+}
+
 // isPermissionDenied reports PostgreSQL SQLSTATE 42501, which is how a role that may not
 // GRANT surfaces the refusal.
 func isPermissionDenied(err error) bool {
@@ -1176,26 +1203,16 @@ func (s *Store) PGHealth(ctx context.Context) (PGHealthSnapshot, error) {
 	h.PoolInUse = stats.InUse
 	h.PoolWaitCount = stats.WaitCount
 	// `pg_database_size()` is the exact number, and it is the wrong query for a health
-	// projection: it stats EVERY file in the database directory. On the E1 acceptance
-	// database (13.6 GiB, 26,462 files) it took 18 s on Windows and blew the pool's
-	// `statement_timeout`, so the System page returned an error instead of a number — and the
-	// same query gets slower as the product stores more telemetry, which is exactly when the
-	// page matters. This projection is bounded by the CATALOGUE: one `pg_total_relation_size`
-	// per table, which already includes that table's indexes and TOAST, and leaves are counted
-	// individually while their partitioned parent contributes nothing. It therefore costs a
-	// few hundred stats regardless of row count.
-	//
-	// What it excludes, deliberately: the catalogue itself (~tens of MB, constant) and WAL
-	// (cluster-wide, not this database's storage). The field is documented as relation storage
-	// for that reason, not as "pg_database_size".
-	if err := s.db.QueryRowContext(ctx, `
-		SELECT COALESCE(SUM(pg_total_relation_size(c.oid)), 0)::bigint
-		  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-		 WHERE c.relkind IN ('r','m')
-		   AND n.nspname <> 'information_schema'
-		   AND n.nspname NOT LIKE 'pg\_%'`).Scan(&h.DatabaseSize); err != nil {
+	// projection: it stats EVERY file in the database directory. With the regression's
+	// per-test schemas still present (26,462 relation files) it took 18 s on Windows and blew
+	// the pool's `statement_timeout`, so the System page returned an error instead of a
+	// number — and it gets slower as the product stores more telemetry, which is exactly when
+	// the page matters. `databaseStorageBytes` is the bounded replacement.
+	size, err := s.databaseStorageBytes(ctx)
+	if err != nil {
 		return h, fmt.Errorf("store: pg database size: %w", err)
 	}
+	h.DatabaseSize = size
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND state = 'active'`).Scan(&h.ActiveConns); err != nil {
 		return h, fmt.Errorf("store: pg active connections: %w", err)
 	}

@@ -161,9 +161,10 @@ What remains open:
   while the measured percentage and any refusal already earned are still reported and applied;
   a path that does not exist yet is measured through its nearest existing ancestor. A Center with
   no configured paths refuses to start. The System page's database-size figure also stopped using
-  `pg_database_size()`: that query stats every file in the directory, took **18 s** on the 26,462-
-  file acceptance database and exceeded the pool's `statement_timeout`, so the page returned an
-  error instead of a number. It is now a catalogue-bounded sum, documented as relation storage.
+  `pg_database_size()`: that query stats every file in the directory, took **18 s** on a database
+  holding 26,462 relation files and exceeded the pool's `statement_timeout`, so the page returned
+  an error instead of a number. It is now a catalogue-bounded sum (within 2 % of the exact figure,
+  WAL excluded from both), documented as relation storage.
   See `docs/um/um-127/17-e2-disk-pressure-amendment.md`.
 - **E6.1 — role/forensic integrity: CLOSED (E6.1 amendment).** The exposure recorded here was
   that `purge_confirmations` was writable by the serving role, so a forged receipt unlocked

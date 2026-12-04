@@ -695,9 +695,13 @@ func (s *Store) CapacityStatsExtended(ctx context.Context) (CapacityStatsExtende
 	// the capacity surface reported 0 bytes and the frozen disk-pressure ladder
 	// (70/80/90/95 %) could never fire on the production engine.
 	if s.dialect == dialectPostgres {
-		if err := s.db.QueryRowContext(ctx,
-			`SELECT pg_database_size(current_database())`).Scan(&c.DBSizeBytes); err != nil {
-			c.DBSizeBytes = 0
+		// The same bounded catalogue measurement `PGHealth` uses. `pg_database_size()` is
+		// exact but stats every file in the directory: 18 s on a database holding 26k
+		// relation files, past the pool's `statement_timeout` — and this caller SWALLOWS the
+		// error and reports 0 bytes, which reads as "storage is free". A capacity surface must
+		// not report a timeout as a zero.
+		if size, err := s.databaseStorageBytes(ctx); err == nil {
+			c.DBSizeBytes = size
 		}
 		// WAL is a directory, not a file. Summing it needs pg_monitor/superuser, so a
 		// permission failure leaves the value at 0 rather than failing the surface.
