@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/configengine"
@@ -89,7 +90,7 @@ func commitOnce(txn *Transaction, live, cand, backup string) error {
 	if err := txn.Backup(live, backup); err != nil {
 		return fmt.Errorf("backup: %w", err)
 	}
-	if err := txn.Replace(cand, live); err != nil {
+	if err := txn.Replace(cand, live, ReplaceOptions{}); err != nil {
 		return fmt.Errorf("replace: %w", err)
 	}
 	return nil
@@ -168,7 +169,7 @@ func TestReplaceReAuditsTheCandidate(t *testing.T) {
 	if err := os.WriteFile(cand, []byte(notCommittable), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := txn.Replace(cand, live)
+	err := txn.Replace(cand, live, ReplaceOptions{})
 	if !errors.Is(err, ErrNotCommittable) {
 		t.Fatalf("Replace must refuse a candidate that changed after the audit; got %v", err)
 	}
@@ -192,7 +193,7 @@ func TestReplaceRefusesASymlinkCandidate(t *testing.T) {
 	if err := os.Symlink(real, cand); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
-	err := Default().Replace(cand, live)
+	err := Default().Replace(cand, live, ReplaceOptions{})
 	if err == nil {
 		t.Fatal("Replace accepted a symlink candidate; renaming it would move the link, not the bytes")
 	}
@@ -245,6 +246,184 @@ func TestRestoreRoundTripsAtBothModes(t *testing.T) {
 	}
 	if err := Default().Restore("/tmp/a", "/tmp/b", 0o666); err == nil {
 		t.Fatal("Restore accepted a mode outside {0600,0644,0755}")
+	}
+}
+
+// TestRestoreKeepsTheBinaryExecutable names the Phase-D contract explicitly. The same
+// step restores a 0600 config and a 0755 binary, so a mode that round-trips for the
+// config but loses the execute bit would break the rollback of a binary and nothing in
+// the config tests would notice.
+func TestRestoreKeepsTheBinaryExecutable(t *testing.T) {
+	dir, live, _ := setup(t, candidateConfig)
+	backup := filepath.Join(dir, "sing-box.prev")
+	// A stand-in for the previous binary: the bytes are irrelevant, the mode is not.
+	if err := os.WriteFile(backup, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Default().Restore(backup, live, 0o755); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		return // the execute bit is synthesised there; nothing to assert
+	}
+	fi, err := os.Stat(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("the restored binary is not executable (mode %#o)", fi.Mode().Perm())
+	}
+	if fi.Mode().Perm() != 0o755 {
+		t.Fatalf("restored mode is %#o, want 0755", fi.Mode().Perm())
+	}
+}
+
+// TestReplaceRefusesAWorldWritableLiveDirectory pins the one precondition the steps
+// cannot compensate for. Whoever can write into the live directory can perform the same
+// rename this package performs, with no audit and no journal, so a "verified" commit
+// there proves nothing. The refusal must leave the live config and the candidate alone:
+// this is an environment fault, not a decision about the candidate.
+func TestReplaceRefusesAWorldWritableLiveDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits carry no information on Windows; the check reports unknown")
+	}
+	dir, live, cand := setup(t, candidateConfig)
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	err := Default().Replace(cand, live, ReplaceOptions{})
+	if err == nil {
+		t.Fatal("Replace committed into a directory that group and others can write")
+	}
+	if errors.Is(err, ErrNotCommittable) || errors.Is(err, ErrUnverifiable) {
+		t.Fatalf("an unusable directory is neither a decision about the candidate nor an "+
+			"unverified result; got %v", err)
+	}
+	if got := readOrFail(t, live); !bytes.Equal(got, []byte(liveConfig)) {
+		t.Fatal("the live config changed even though the replace was refused")
+	}
+	if _, statErr := os.Stat(cand); statErr != nil {
+		t.Fatalf("a refused replace consumed the candidate: %v", statErr)
+	}
+}
+
+// TestRestoreRefusesAWorldWritableLiveDirectory is the same precondition on the rollback
+// path. It matters more there: a restore that writes into a directory somebody else can
+// write is a rollback that reports success over bytes an attacker chose.
+func TestRestoreRefusesAWorldWritableLiveDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits carry no information on Windows; the check reports unknown")
+	}
+	dir, live, _ := setup(t, candidateConfig)
+	backup := filepath.Join(dir, "backup.json")
+	if err := os.WriteFile(backup, []byte(liveConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	if err := Default().Restore(backup, live, 0o600); err == nil {
+		t.Fatal("Restore wrote into a directory that group and others can write")
+	}
+}
+
+// TestReplaceRequiresTheValidatedBytes is the difference between "we validated a
+// candidate" and "we committed the file we validated". The substitute below is a
+// perfectly CONSISTENT document, so the structural audit accepts it: only the digest
+// comparison can notice that it is not the one the caller validated.
+func TestReplaceRequiresTheValidatedBytes(t *testing.T) {
+	other := strings.Replace(candidateConfig, "newpass", "otherpass", 1)
+	if other == candidateConfig {
+		t.Fatal("the fixture did not change; the test would prove nothing")
+	}
+	validated := sha256Hex([]byte(candidateConfig))
+
+	_, live, cand := setup(t, candidateConfig)
+	// A consistent document with different bytes: exactly the swap an attacker with
+	// write access in the audit->rename window would make.
+	if err := os.WriteFile(cand, []byte(other), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := Default().Replace(cand, live, ReplaceOptions{ExpectSHA256: validated})
+	if !errors.Is(err, ErrNotCommittable) {
+		t.Fatalf("Replace committed a candidate that is not the validated one; got %v", err)
+	}
+	if got := readOrFail(t, live); !bytes.Equal(got, []byte(liveConfig)) {
+		t.Fatalf("the live config changed despite the refusal:\n%s", got)
+	}
+	// Nothing moved, so the candidate is still there and still wrong: the caller must
+	// discard it, and it must not have been silently deleted by a failed replace.
+	if _, err := os.Stat(cand); err != nil {
+		t.Fatalf("the refused candidate was removed: %v", err)
+	}
+}
+
+// TestReplaceAcceptsTheValidatedBytes is the other half: the same call succeeds when the
+// digest matches, so the check above cannot pass by refusing everything.
+func TestReplaceAcceptsTheValidatedBytes(t *testing.T) {
+	_, live, cand := setup(t, candidateConfig)
+	validated := sha256Hex([]byte(candidateConfig))
+	if err := Default().Replace(cand, live, ReplaceOptions{ExpectSHA256: validated}); err != nil {
+		t.Fatalf("Replace refused the validated candidate: %v", err)
+	}
+	if got := readOrFail(t, live); !bytes.Equal(got, []byte(candidateConfig)) {
+		t.Fatalf("the live config is not the validated bytes:\n%s", got)
+	}
+}
+
+// TestReplaceRefusesAHardLinkedCandidate: a rename moves the NAME. If the candidate
+// shares storage with a path outside the transaction, the verified live config stays
+// writable through that other link.
+func TestReplaceRefusesAHardLinkedCandidate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hard links need a privilege this test does not require")
+	}
+	dir, live, cand := setup(t, candidateConfig)
+	other := filepath.Join(dir, "other-link")
+	if err := os.Link(cand, other); err != nil {
+		t.Skipf("this filesystem cannot create a hard link: %v", err)
+	}
+	err := Default().Replace(cand, live, ReplaceOptions{})
+	if err == nil {
+		t.Fatal("Replace committed a hard-linked candidate")
+	}
+	if got := readOrFail(t, live); !bytes.Equal(got, []byte(liveConfig)) {
+		t.Fatalf("the live config changed despite the refusal:\n%s", got)
+	}
+}
+
+// TestBackupRefusesToOverwriteAnExistingBackup covers the two sides of the mktemp
+// placeholder: an empty file is the path `new_backup_path` just created and must be
+// usable, while a file that already holds bytes is a backup we would be destroying.
+func TestBackupRefusesToOverwriteAnExistingBackup(t *testing.T) {
+	dir, live, _ := setup(t, candidateConfig)
+
+	// The placeholder: exactly what mktemp leaves behind.
+	placeholder := filepath.Join(dir, "config.json.bak.placeholder")
+	if err := os.WriteFile(placeholder, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Default().Backup(live, placeholder); err != nil {
+		t.Fatalf("Backup refused the empty mktemp placeholder: %v", err)
+	}
+	if got := readOrFail(t, placeholder); !bytes.Equal(got, []byte(liveConfig)) {
+		t.Fatal("the backup is not the live bytes")
+	}
+
+	// An existing backup with content.
+	occupied := filepath.Join(dir, "config.json.bak.occupied")
+	if err := os.WriteFile(occupied, []byte("an earlier backup"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Default().Backup(live, occupied); err == nil {
+		t.Fatal("Backup overwrote an existing backup")
+	}
+	if got := readOrFail(t, occupied); string(got) != "an earlier backup" {
+		t.Fatalf("the existing backup was modified: %q", got)
 	}
 }
 

@@ -196,10 +196,21 @@ func runBackup(args []string) error {
 }
 
 func runReplace(args []string) error {
-	if len(args) != 2 {
+	fs := newFlagSet("replace")
+	// --expect-sha256 is the digest of the candidate the CALLER validated with the real
+	// sing-box check. It is optional so the step is usable on its own, but the production
+	// orchestrator always supplies it: without it, "we validated a candidate" and "we
+	// committed the file we validated" are different claims.
+	expect := fs.String("expect-sha256", "", "digest of the candidate bytes the caller validated")
+	// Flags must precede the positional arguments; the caller does exactly that.
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 2 {
 		return usageError{errors.New("replace needs a candidate path and a live path")}
 	}
-	return configtxn.Default().Replace(args[0], args[1])
+	pos := fs.Args()
+	return configtxn.Default().Replace(pos[0], pos[1], configtxn.ReplaceOptions{ExpectSHA256: *expect})
 }
 
 func runRestore(args []string) error {

@@ -43,15 +43,28 @@
 // directory handle, so DurableDirectorySync is false there and the promise narrows to
 // "atomic and verified", not "durable". The product runs on Linux; the difference is
 // recorded rather than hidden.
+//
+// # PRECONDITIONS
+//
+// The steps refuse rather than degrade. A candidate that is not a regular file, a
+// candidate with more than one hard link, a backup path that already holds bytes, and a
+// live directory that group or others can write are all refused, because in each case
+// the guarantees below would be about a file somebody else can change. Refusing is the
+// only honest answer: a commit that succeeded under those conditions would be a commit
+// whose verification had already expired.
 package configtxn
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/configengine"
 )
@@ -245,6 +258,22 @@ func (t *Transaction) Backup(live, backup string) error {
 	if live == "" || backup == "" {
 		return errors.New("configtxn: backup needs both a live path and a backup path")
 	}
+	// EXISTING-BACKUP PROTECTION. `new_backup_path` uses mktemp, which CREATES the file,
+	// so an empty regular file is the expected placeholder and must be allowed. Anything
+	// else at that path is a backup we would be destroying: a symlink (which would make
+	// us write through it), a non-regular file, or a file that already holds bytes.
+	if fi, err := t.ops.Lstat(backup); err == nil {
+		if !fi.Mode().IsRegular() {
+			return fmt.Errorf("configtxn: backup path %s is %s, not a regular file",
+				backup, fi.Mode().Type())
+		}
+		if fi.Size() != 0 {
+			return fmt.Errorf("configtxn: backup path %s already holds %d bytes; "+
+				"refusing to overwrite an existing backup", backup, fi.Size())
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("configtxn: backup path %s is not usable: %w", backup, err)
+	}
 	src, err := t.ops.ReadFile(live)
 	if err != nil {
 		return fmt.Errorf("configtxn: reading live config %s: %w", live, err)
@@ -282,6 +311,33 @@ func (t *Transaction) Backup(live, backup string) error {
 	return nil
 }
 
+// checkLiveDirectory refuses to write a live path inside a directory that group or
+// others can write.
+//
+// This is not defence in depth for its own sake. Every other guarantee in this package
+// is about the instant of the commit; a writable live directory makes that instant
+// meaningless, because the same rename this package performs can be performed by anyone
+// else a moment later, with no audit and no journal. The check is a precondition, so a
+// failure here means "this deployment cannot be committed to safely", not "the engine
+// is broken".
+func (t *Transaction) checkLiveDirectory(live string) error {
+	dir := filepath.Dir(live)
+	fi, err := t.ops.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("configtxn: live directory %s is not usable: %w", dir, err)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("configtxn: live directory %s is not a directory", dir)
+	}
+	if unsafe, known := unsafeDirectoryMode(fi); known && unsafe {
+		return fmt.Errorf("configtxn: live directory %s has mode %#o, so group or others can "+
+			"write into it; anyone who can write there can replace %s outside this "+
+			"transaction, which would make a verified commit unprovable, so it is refused",
+			dir, fi.Mode().Perm(), filepath.Base(live))
+	}
+	return nil
+}
+
 // VerifyLive is the post-replace check: the live file must parse and must pass the full
 // audit. It is what makes "the bytes moved" different from "the product works".
 func (t *Transaction) VerifyLive(live string) error {
@@ -305,33 +361,87 @@ func (t *Transaction) VerifyLive(live string) error {
 	return nil
 }
 
+// ReplaceOptions carries the identity of the bytes the CALLER validated.
+type ReplaceOptions struct {
+	// ExpectSHA256 is the lowercase-hex SHA-256 of the candidate bytes that were
+	// validated -- in production, the exact bytes the real `sing-box check` accepted.
+	//
+	// It exists because the audit and the rename are two separate reads of a path on
+	// disk. Without it, "we validated a candidate" and "we committed the file we
+	// validated" are different claims: anything with write access in between can swap
+	// the bytes, and a structural audit still passes on a document that is consistent
+	// but is not the one the validator accepted.
+	//
+	// Empty means no external identity was captured. The structural audit still
+	// applies; only this stronger guarantee is absent.
+	ExpectSHA256 string
+}
+
 // Replace is step 10 of the commit engine: the atomic move of the candidate onto the
 // live path.
 //
 // It RE-AUDITS the candidate first. The Shell relies on `commit_server_config` having
 // audited it moments earlier, and between those two points the file is a path on disk
-// that anything with write access could have changed. Auditing again at the last moment
-// before the rename is the difference between "we validated a candidate" and "we
-// committed the file we validated".
+// that anything with write access could have changed.
+//
+// It then proves IDENTITY, not just validity. A structurally consistent document is not
+// evidence that this is the document the validator approved, so the caller can supply
+// the digest of the bytes it validated and the rename is refused unless the file still
+// hashes to it. After the rename the live bytes are hashed again and compared with the
+// digest actually captured before the rename, which is what makes "the live file is the
+// candidate" a checked fact rather than an assumption about rename(2).
 //
 // After the rename it verifies the live file. A verification failure is returned as
 // ErrUnverifiable and the caller must roll back: the bytes are in place but the product
 // is not known to work, which is precisely the state the rollback path exists for.
-func (t *Transaction) Replace(candidate, live string) error {
+func (t *Transaction) Replace(candidate, live string, opts ReplaceOptions) error {
 	if candidate == "" || live == "" {
 		return errors.New("configtxn: replace needs both a candidate path and a live path")
+	}
+	if err := t.checkLiveDirectory(live); err != nil {
+		return err
 	}
 	if err := t.AuditCandidate(candidate); err != nil {
 		return err
 	}
-	// The candidate must be a regular file. Renaming a symlink would move the link, not
-	// the bytes, and the live path would then point wherever the link pointed.
-	if fi, err := t.ops.Lstat(candidate); err != nil {
+	// The candidate must be a regular file with a single link. Renaming a symlink would
+	// move the link, not the bytes; renaming a hard-linked file moves a NAME that shares
+	// storage with a path outside this transaction, so the verified live config would
+	// stay writable through the other link.
+	fi, err := t.ops.Lstat(candidate)
+	if err != nil {
 		return fmt.Errorf("configtxn: candidate %s is not usable: %w", candidate, err)
-	} else if !fi.Mode().IsRegular() {
+	}
+	if !fi.Mode().IsRegular() {
 		return fmt.Errorf("configtxn: candidate %s is %s, not a regular file",
 			candidate, fi.Mode().Type())
 	}
+	if n, known := linkCount(fi); known && n > 1 {
+		return fmt.Errorf("configtxn: candidate %s has %d hard links; refusing to commit a file "+
+			"that shares storage outside the transaction", candidate, n)
+	}
+
+	// Capture the identity of the bytes we are about to move. This is the digest that
+	// the post-rename check compares against.
+	before, err := t.ops.ReadFile(candidate)
+	if err != nil {
+		return fmt.Errorf("configtxn: reading candidate %s: %w", candidate, err)
+	}
+	digest := sha256Hex(before)
+	if opts.ExpectSHA256 != "" && !strings.EqualFold(opts.ExpectSHA256, digest) {
+		// The file is not the one that was validated. Nothing has moved, so this is a
+		// refusal about the candidate, not an engine failure.
+		return fmt.Errorf("%w: candidate %s changed after it was validated "+
+			"(validated %s, found %s)", ErrNotCommittable, candidate,
+			shortDigest(opts.ExpectSHA256), shortDigest(digest))
+	}
+	// Make the candidate durable before its name is what the live path points at. The
+	// directory sync after the rename covers the NEW name; without this the CONTENT can
+	// still be in the page cache at that point.
+	if err := t.ops.SyncFile(candidate); err != nil {
+		return fmt.Errorf("configtxn: syncing candidate %s before the replace: %w", candidate, err)
+	}
+
 	if err := t.ops.Rename(candidate, live); err != nil {
 		return fmt.Errorf("configtxn: atomic replace of %s: %w", live, err)
 	}
@@ -341,7 +451,34 @@ func (t *Transaction) Replace(candidate, live string) error {
 		return fmt.Errorf("%w: syncing the live directory after the replace: %v",
 			ErrUnverifiable, err)
 	}
+	// BYTE IDENTITY: the live file must be exactly the bytes captured above. A rename
+	// that landed on a different inode -- or a filesystem that did something other than
+	// what rename(2) promises -- is caught here rather than by the next reload.
+	after, err := t.ops.ReadFile(live)
+	if err != nil {
+		return fmt.Errorf("%w: reading back the live config: %v", ErrUnverifiable, err)
+	}
+	if got := sha256Hex(after); got != digest {
+		return fmt.Errorf("%w: the live config is not the candidate that was validated "+
+			"(want %s, got %s)", ErrUnverifiable, shortDigest(digest), shortDigest(got))
+	}
 	return t.VerifyLive(live)
+}
+
+// sha256Hex is the digest form used for candidate identity. Lowercase hex, the same
+// shape the Shell's `sha256sum` produces, so the orchestrator and the engine can compare
+// without a translation step.
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// shortDigest keeps an error message readable without hiding which digest it is.
+func shortDigest(d string) string {
+	if len(d) <= 12 {
+		return d
+	}
+	return d[:12]
 }
 
 // Restore is the rollback step: put the backup bytes back at the live path, atomically,
@@ -359,6 +496,9 @@ func (t *Transaction) Restore(backup, live string, mode os.FileMode) error {
 	case 0o600, 0o644, 0o755:
 	default:
 		return fmt.Errorf("configtxn: refusing an unexpected restore mode %#o", mode)
+	}
+	if err := t.checkLiveDirectory(live); err != nil {
+		return err
 	}
 	fi, err := t.ops.Lstat(backup)
 	if err != nil {
