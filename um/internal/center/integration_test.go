@@ -80,12 +80,12 @@ type testCenter struct {
 	dbPath string
 }
 
+// startTestCenterAt opens the Center on whichever engine the test harness
+// selected (PostgreSQL when UM_TEST_POSTGRES_DSN is set, SQLite otherwise).
+// dbPath is only meaningful on SQLite; the PostgreSQL path is engine-managed.
 func startTestCenterAt(t *testing.T, dbPath string) *testCenter {
 	t.Helper()
-	st, err := store.Open(dbPath)
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
+	st := store.OpenForTestAt(t, dbPath)
 	schemas, err := schema.Load(contractsDir)
 	if err != nil {
 		t.Fatalf("load schemas: %v", err)

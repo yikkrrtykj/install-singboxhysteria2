@@ -17,6 +17,7 @@ import (
 // --- P1-01: strict numeric storage and migration fail-closed ---------------
 
 func TestStrictNumericTablesRejectNonIntegerStorage(t *testing.T) {
+	skipSQLiteOnly(t, "asserts SQLite type affinity")
 	s := openTestStore(t, tempStorePath(t))
 	ctx := testContext()
 	mustCreateNode(t, s, "node-a", "event-a", NodeClassLinuxVPS)
@@ -175,7 +176,7 @@ func TestMigrationNewerThanSupportedFailsClosed(t *testing.T) {
 	if err := raw.Close(); err != nil {
 		t.Fatalf("close raw: %v", err)
 	}
-	if s, err := Open(path); err == nil {
+	if s, err := OpenSQLite(path); err == nil {
 		_ = s.Close()
 		t.Fatal("Open accepted a database with a newer schema version")
 	} else if !strings.Contains(err.Error(), "newer than supported") {
@@ -217,7 +218,7 @@ func TestLegacyV1DatabaseIsMigratedWithoutSilentLoss(t *testing.T) {
 		t.Fatalf("close raw: %v", err)
 	}
 
-	s, err := Open(path)
+	s, err := OpenSQLite(path)
 	if err != nil {
 		t.Fatalf("Open legacy v1: %v", err)
 	}
@@ -258,6 +259,7 @@ func checkPragmas(t *testing.T, q interface {
 }
 
 func TestConnectionReplacementKeepsPragmas(t *testing.T) {
+	skipSQLiteOnly(t, "asserts SQLite PRAGMA durability settings")
 	path := tempStorePath(t)
 	s := openTestStore(t, path)
 	ctx := context.Background()
@@ -288,7 +290,7 @@ func TestConnectionReplacementKeepsPragmas(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
 	}
-	reopened, err := Open(path)
+	reopened, err := OpenSQLite(path)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}

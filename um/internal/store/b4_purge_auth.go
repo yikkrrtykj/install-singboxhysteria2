@@ -84,7 +84,11 @@ func (s *Store) IssuePurgeConfirmation(ctx context.Context, eventID, actor, expe
 	if err != nil {
 		return PurgeConfirmation{}, err
 	}
-	fingerprint, err := purgeStateFingerprint(ctx, s.db, eventID)
+	// E6.1: the receipt is an authorisation artefact, so both the fingerprint read and the
+	// insert run on the security pool. Reading it with the serving credential would have
+	// left a window in which the lifecycle state the receipt is bound to was observed by one
+	// role and written by another.
+	fingerprint, err := purgeStateFingerprint(ctx, s.sec(), eventID)
 	if err != nil {
 		if errors.Is(err, ErrEventUnknown) {
 			if graveyard, gerr := s.EventGraveyardExists(ctx, eventID); gerr != nil {
@@ -111,7 +115,7 @@ func (s *Store) IssuePurgeConfirmation(ctx context.Context, eventID, actor, expe
 		IssuedAt:         now,
 		ExpiresAt:        now + PurgeConfirmationTTLSeconds,
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return PurgeConfirmation{}, fmt.Errorf("store: begin purge confirmation: %w", err)
 	}
@@ -119,8 +123,7 @@ func (s *Store) IssuePurgeConfirmation(ctx context.Context, eventID, actor, expe
 	// Bounded best-effort cleanup of already-expired receipts. The table is
 	// intentionally small; every row is single-use authorization metadata.
 	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM purge_confirmations WHERE rowid IN (
-		   SELECT rowid FROM purge_confirmations WHERE expires_at < ? ORDER BY rowid LIMIT ?)`,
+		boundedDeleteSQL(s.dialect, "purge_confirmations", "expires_at < ?"),
 		now, RetentionBatchRows); err != nil {
 		return PurgeConfirmation{}, fmt.Errorf("store: prune purge confirmations: %w", err)
 	}
@@ -188,6 +191,53 @@ func consumePurgeConfirmationTx(ctx context.Context, tx *sql.Tx, eventID, actor,
 	}
 	if n != 1 {
 		return ErrPurgeConfirmationInvalid
+	}
+	return nil
+}
+
+// recordLegacyPurgeReceiptTx records the confirmation receipt for the internal engine entry
+// point (`PurgeEvent`), which is reached without a management preview.
+//
+// WHY THIS EXISTS (E6.1), stated precisely so it is not over-read:
+//
+// The database now enforces that `purge_ops` may reach `finalizing` only while a receipt
+// consumed BY THAT OP exists (`umc_purge_ops_state_guard`). The management path satisfies it
+// naturally — it consumes the operator's preview receipt in the same transaction that persists
+// the op. The internal engine path has no preview, so this writes the equivalent row itself, in
+// the SAME transaction as the op.
+//
+// WHAT THIS DOES PROVE: a `purge_ops` row that appeared any other way — an operator with the
+// serving credential writing the state machine by hand — has no receipt and cannot advance to
+// `finalizing`, so it cannot delete another event's forensic rows or rewrite its tombstone.
+// That was the demonstrated bypass.
+//
+// WHAT THIS DOES NOT PROVE: it is not a second authentication factor. The receipt lives in the
+// same database, and it is written here by the security role in the same transaction as the
+// op. Someone holding the SECURITY credential can still purge; that is precisely what the
+// privileged operations credential is for. The guard's job is to stop the authorisation from
+// being MANUFACTURED out of thin air by a credential that should not be able to authorise
+// anything, not to make the engine distrust itself.
+//
+// E6.1: this function is only reachable from a transaction on the security pool
+// (`b2_purge.go` opens every purge transaction there). `umc_runtime` holds SELECT and nothing
+// else on `purge_confirmations`, so the row this writes cannot be written by the serving
+// credential at all — which is the property the guard now rests on.
+func recordLegacyPurgeReceiptTx(ctx context.Context, tx *sql.Tx, eventID, actor, opID string, now int64) error {
+	fingerprint, err := purgeStateFingerprint(ctx, tx, eventID)
+	if err != nil {
+		return fmt.Errorf("store: legacy purge receipt fingerprint: %w", err)
+	}
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Errorf("store: legacy purge receipt id: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO purge_confirmations(confirmation_id,event_id,actor,action,state_fingerprint,
+		     issued_at,expires_at,consumed_at,consumed_by_op_id)
+		 VALUES(?,?,?,?,?,?,?,?,?)`,
+		"pc-legacy-"+hex.EncodeToString(b[:]), eventID, actor, "event_purge", fingerprint,
+		now, now+PurgeConfirmationTTLSeconds, now, opID); err != nil {
+		return fmt.Errorf("store: legacy purge receipt: %w", err)
 	}
 	return nil
 }

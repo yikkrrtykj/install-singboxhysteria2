@@ -23,8 +23,21 @@ func TestB2F4NeverEnabledSourceCannotBorrowLaterAuthorization(t *testing.T) {
 	db := rawDB(t, tc)
 	// Remove the synthetic enabled history and leave only a fail-closed initial
 	// config; an old report must not borrow a later/other authorization.
+	// This fixture clears protected history. On PostgreSQL the shipped schema installs a
+	// forensic trigger that refuses it, so the trigger is disabled for the statement and
+	// re-enabled immediately (failing loudly rather than weakening the guard). SQLite has no
+	// such trigger, so the ALTER would error there and is skipped.
+	disabled := false
+	if _, err := db.Exec(`ALTER TABLE node_config_history DISABLE TRIGGER node_config_history_no_delete`); err == nil {
+		disabled = true
+	}
 	if _, err := db.Exec(`DELETE FROM node_config_history WHERE node_id=?`, a.nodeID); err != nil {
 		t.Fatalf("delete history: %v", err)
+	}
+	if disabled {
+		if _, err := db.Exec(`ALTER TABLE node_config_history ENABLE TRIGGER node_config_history_no_delete`); err != nil {
+			t.Fatalf("re-enable the forensic trigger: %v", err)
+		}
 	}
 	// Make the node's current config fail-closed, then preserve it as the only
 	// initial history row.

@@ -71,13 +71,30 @@ cat > "$ADMIN_AUTH" <<JSON
  "tokens":[{"sha256":"$ADMIN_HASH","principal_id":"linux-lab-admin"}]}
 JSON
 chmod 0600 "$ADMIN_TOKEN" "$ADMIN_AUTH"
+# The production Center refuses a non-postgres DSN. This lab deliberately
+# exercises the legacy SQLite compatibility runtime, so it opts in for its
+# own child process only; nothing else in CI is affected.
+export UM_CENTER_ALLOW_SQLITE_RUNTIME=1
+# UM-E: the Center refuses to serve when disk pressure cannot be measured, so the
+# lab declares the volume it protects. Everything this lab persists (database,
+# ledger, work area) lives under $ROOT, and the probe de-duplicates by volume.
+export UM_CENTER_DISK_PATHS="$ROOT"
+# UM-E: mandatory independent security ledger, outside the database.
 "$ROOT/um-center" -contracts "$REPO/docs/um/contracts/v1" -db "$DB" \
+  -ledger "$(dirname "$DB")/security-ledger.jsonl" \
   -ingest "$INGEST" -admin "$ADMIN" -admin-auth-file "$ADMIN_AUTH" >"$CENTER_LOG" 2>&1 &
 CENTER_PID=$!
+ready=0
 for _ in $(seq 1 50); do
-  if curl -fsS "http://$ADMIN/api/health" >/dev/null 2>&1; then break; fi
+  if curl -fsS "http://$ADMIN/api/health" >/dev/null 2>&1; then ready=1; break; fi
   sleep 0.2
 done
+if [ "$ready" -ne 1 ]; then
+  # Surface the real startup error instead of an opaque curl failure.
+  echo "[center] did not become healthy; log follows:" >&2
+  sed 's/^/[center] /' "$CENTER_LOG" >&2 || true
+  exit 1
+fi
 curl -fsS "http://$ADMIN/api/health" >/dev/null
 "$ROOT/um-center" admin --url "http://$ADMIN" --token-file "$ADMIN_TOKEN" --json \
   event create --event-id "$EVENT" --name "linux-agent-lab" >/dev/null

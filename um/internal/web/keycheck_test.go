@@ -14,10 +14,7 @@ import (
 
 func TestUMCMasterKeySentinelAndExplicitUpgrade(t *testing.T) {
 	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, "private", "center.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	st := openKeycheckStore(t, filepath.Join(dir, "private", "center.db"))
 	defer st.Close()
 	ctx := context.Background()
 	correct := make([]byte, umcauth.MasterKeyBytes)
@@ -37,10 +34,7 @@ func TestUMCMasterKeySentinelAndExplicitUpgrade(t *testing.T) {
 
 	// Simulate an upgraded v12 database with encrypted TOTP state but no sentinel:
 	// recreate a clean DB/auth state and avoid calling VerifyMasterKey.
-	st2, err := store.Open(filepath.Join(dir, "private", "upgrade.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	st2 := openKeycheckStore(t, filepath.Join(dir, "private", "upgrade.db"))
 	defer st2.Close()
 	now := time.Now().Unix()
 	hash := "$argon2id$v=19$m=65536,t=3,p=2$c2FsdHNhbHRzYWx0c2FsdA$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -72,10 +66,11 @@ func TestUMCMasterKeySentinelAndExplicitUpgrade(t *testing.T) {
 
 func TestUMCMasterKeyRefusesAutomaticBindingForExistingAccounts(t *testing.T) {
 	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, "private", "center.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Engine-agnostic like the other two master-key tests: the sentinel behaviour must
+	// hold on the production engine too. (An earlier pass converted tests 1 and 2 but
+	// left this one opening SQLite unconditionally, while the acceptance matrix claimed
+	// `internal/web` was ported.)
+	st := openKeycheckStore(t, filepath.Join(dir, "private", "center.db"))
 	defer st.Close()
 	ctx := context.Background()
 	now := time.Now().Unix()
@@ -96,4 +91,18 @@ func TestUMCMasterKeyRefusesAutomaticBindingForExistingAccounts(t *testing.T) {
 	if err := web.VerifyMasterKey(ctx, st, key); err != nil {
 		t.Fatalf("VerifyMasterKey after explicit init: %v", err)
 	}
+}
+
+// openKeycheckStore opens the same logical database on whichever engine is running.
+func openKeycheckStore(t *testing.T, path string) *store.Store {
+	t.Helper()
+	if store.TestEngineFromEnv() == store.TestEnginePostgres {
+		return store.OpenForTestAt(t, "keycheck:"+path)
+	}
+	st, err := store.OpenSQLite(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
 }

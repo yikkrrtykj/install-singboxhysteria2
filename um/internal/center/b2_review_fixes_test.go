@@ -22,12 +22,7 @@ import (
 
 func rawDB(t *testing.T, tc *testCenter) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("sqlite", tc.dbPath+"?_pragma=busy_timeout(5000)")
-	if err != nil {
-		t.Fatalf("open raw: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	return db
+	return store.RawForTest(t, tc.store)
 }
 
 func rawCount(t *testing.T, db *sql.DB, q string, args ...any) int {

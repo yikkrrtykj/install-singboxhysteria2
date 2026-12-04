@@ -6,7 +6,10 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,13 +18,16 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/center"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/fileguard"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/ledger"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/management"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/recovery"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/store"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/umcauth"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/web"
@@ -60,7 +66,7 @@ func run() error {
 	var (
 		ingestAddr          = flag.String("ingest", envOr("UM_CENTER_INGEST_ADDR", ""), "machine-ingest listen address (required; loopback preferred)")
 		adminAddr           = flag.String("admin", envOr("UM_CENTER_ADMIN_ADDR", ""), "isolated admin listen address (required)")
-		dbPath              = flag.String("db", envOr("UM_CENTER_DB", ""), "SQLite database path (required)")
+		dbPath              = flag.String("db", envOr("UM_CENTER_DB", ""), "Center database: postgres:// DSN (production). A plain path selects the retired SQLite runtime and requires UM_CENTER_ALLOW_SQLITE_RUNTIME=1")
 		contractDir         = flag.String("contracts", envOr("UM_CENTER_CONTRACTS", ""), "explicit trusted path to docs/um/contracts/v1 (required)")
 		adminAuthFile       = flag.String("admin-auth-file", envOr("UM_CENTER_ADMIN_AUTH_FILE", ""), "protected 0600 local admin auth JSON; enables /api/v1 management API")
 		webAddr             = flag.String("web", envOr("UM_CENTER_WEB_ADDR", ""), "UM-C web listener (loopback only; Access + local session)")
@@ -70,6 +76,10 @@ func run() error {
 		webTLSKey           = flag.String("web-tls-key", envOr("UM_CENTER_WEB_TLS_KEY", ""), "Web TLS private key")
 		webOrigin           = flag.String("web-origin", envOr("UM_CENTER_WEB_ORIGIN", ""), "comma-separated allowed https Web origins")
 		masterKeyFile       = flag.String("master-key", envOr("UM_CENTER_MASTER_KEY", ""), "protected UM-C master-key file")
+		quarantineConfirm   = flag.String("quarantine-confirmation", envOr("UM_CENTER_QUARANTINE_CONFIRMATION", ""), "path to an owner-signed quarantine-release confirmation (JSON, 0600)")
+		checkpointKeyFile   = flag.String("checkpoint-key", envOr("UM_CENTER_CHECKPOINT_KEY_FILE", ""), "Ed25519 PRIVATE key file (hex) used to sign ledger checkpoints; the public half must be published to verifiers")
+		checkpointInterval  = flag.Duration("checkpoint-interval", envOrDuration("UM_CENTER_CHECKPOINT_INTERVAL", 5*time.Minute), "how often to publish a signed ledger checkpoint (0 disables the periodic writer)")
+		ledgerPath          = flag.String("ledger", envOr("UM_CENTER_LEDGER", ""), "independent append-only security ledger path (outside the database; required to start)")
 		accessIssuer        = flag.String("access-issuer", envOr("UM_CENTER_ACCESS_ISSUER", ""), "Cloudflare Access issuer")
 		accessAudienceience = flag.String("access-audience", envOr("UM_CENTER_ACCESS_AUDIENCE", ""), "Cloudflare Access audience")
 		accessJWKS          = flag.String("access-jwks", envOr("UM_CENTER_ACCESS_JWKS", ""), "trusted Cloudflare Access JWKS URL")
@@ -81,22 +91,178 @@ func run() error {
 	)
 	flag.Parse()
 
-	if *dbPath == "" || *contractDir == "" {
-		return errors.New("-db and -contracts are required (or UM_CENTER_DB / UM_CENTER_CONTRACTS)")
+	if *dbPath == "" || *contractDir == "" || *ledgerPath == "" {
+		// The security ledger is not optional: starting without it would mean
+		// running the Center with an unverifiable security history.
+		return errors.New("-db, -contracts and -ledger are required (or UM_CENTER_DB / UM_CENTER_CONTRACTS / UM_CENTER_LEDGER)")
+	}
+	// The Center's production database is PostgreSQL. A non-postgres DSN is
+	// refused unless the operator explicitly opts into the retired SQLite runtime
+	// (local recovery CLI / one-shot compatibility runs). There is no silent
+	// fallback in either direction.
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(*dbPath)), "postgres://") &&
+		!strings.HasPrefix(strings.ToLower(strings.TrimSpace(*dbPath)), "postgresql://") &&
+		!store.SQLiteRuntimeAllowed() {
+		return errors.New("-db must be a postgres:// DSN: the SQLite Center runtime is retired. " +
+			"Set UM_CENTER_ALLOW_SQLITE_RUNTIME=1 only for local migration/recovery work")
 	}
 	st, err := store.Open(*dbPath)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer st.Close()
+	// The independent security ledger is loaded and fully verified BEFORE the
+	// service starts serving: a tampered or unreadable ledger must fail closed,
+	// never degrade into "audit disabled". The ledger lives outside the database
+	// precisely so a database restore cannot rewind revocations/purges.
+	securityLedger, err := ledger.Open(*ledgerPath)
+	if err != nil {
+		return fmt.Errorf("open security ledger: %w", err)
+	}
+	// Wire the independent ledger as the store's fact sink. From here on EVERY
+	// security mutation appends its fact to this file (fsynced) BEFORE the database
+	// commit, so after a restore the ledger can prove which revocations happened even
+	// though the database rewind lost them. Without this the ledger stays empty and
+	// the restore gate has nothing to reconcile against.
+	st.SetLedgerAppender(securityLedger)
+
+	ledgerSeq, ledgerHead := securityLedger.Head()
+	log.Printf("um-center: security ledger verified seq=%d head=%s engine=%s",
+		ledgerSeq, ledgerHead[:16], st.RuntimeDialect())
+
+	// Restore quarantine (contract 05 §6.3). A restore is a point-in-time rollback:
+	// it can resurrect identities or data revoked/purged AFTER the backup was taken.
+	// The ledger is the authority for those facts, so the database must be reconciled
+	// against it BEFORE the Center serves machine ingest. Anything that cannot be
+	// proven keeps the Center out of service rather than silently permissive.
+	startupCtx, startupCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer startupCancel()
+	// Restore quarantine is ENFORCED when either the restore runbook left a pending
+	// marker next to the ledger, or the operator set UM_CENTER_REQUIRE_QUARANTINE=1
+	// (the production requirement). A routine start of an un-restored database is not
+	// a restore, so it is not blocked — but the state is always ASSESSED and logged so
+	// the operator System page shows the real gate result either way.
+	enforceQuarantine := strings.TrimSpace(os.Getenv("UM_CENTER_REQUIRE_QUARANTINE")) == "1" ||
+		restoreMarkerPresent(*ledgerPath)
+	quarantineDecision, err := assessRestoreQuarantine(startupCtx, st, securityLedger, *ledgerPath, *quarantineConfirm)
+	if err != nil {
+		return fmt.Errorf("restore quarantine: %w", err)
+	}
+	if enforceQuarantine && !quarantineDecision.IngestEnabled {
+		return fmt.Errorf("refusing to serve: restore quarantine is not released (%s); "+
+			"reconcile the restored database with the independent security ledger before starting",
+			quarantineDecision.Summary())
+	}
+	if !enforceQuarantine {
+		log.Printf("um-center: restore quarantine NOT enforced (no restore marker and "+
+			"UM_CENTER_REQUIRE_QUARANTINE is not set); assessed state: %s", quarantineDecision.Summary())
+	} else {
+		log.Printf("um-center: restore quarantine released (%s)", quarantineDecision.Summary())
+	}
+
+	// Publish a SIGNED checkpoint so a restored Center can prove the ledger it was
+	// handed is the newest state (a chain that merely verifies only proves a known
+	// prefix).
+	//
+	// ORDER IS LOAD-BEARING: this runs only AFTER the assessment. Publishing first
+	// would re-sign the (possibly rewound) local head with the trusted key and thereby
+	// DESTROY the evidence the gate needs — a truncated ledger could then never be
+	// detected as stale.
+	stopCheckpoints := startCheckpointPublisher(securityLedger, *ledgerPath, *checkpointKeyFile, *checkpointInterval)
+	defer stopCheckpoints()
 	if *ingestAddr == "" || *adminAddr == "" {
 		return errors.New("-ingest and -admin are required (or UM_CENTER_INGEST_ADDR / UM_CENTER_ADMIN_ADDR)")
 	}
+	// DISK PRESSURE ENFORCEMENT (E2; contract 05, ladder 70/80/90/95 %).
+	//
+	// The ladder is only an enforcement if the serving path consults it, so the Center installs
+	// the decision source here, and the System page reports the SAME source. Two independent
+	// computations would let the dashboard say "emergency" while ingest kept accepting data.
+	//
+	// MEASUREMENT IS REAL. The used side comes from the filesystem the configured paths live on
+	// (`statfs` Bavail on Unix, GetDiskFreeSpaceEx on Windows), deduplicated by volume, not from
+	// `pg_database_size` over an operator-supplied constant. The database's bytes say nothing
+	// about the WAL, the ledger, the backup target or the temporary workspace sharing the volume,
+	// so that ratio could report a comfortable percentage while the filesystem was full.
+	//
+	// A CENTER WITH NO CONFIGURED PATHS DOES NOT START. Owner decision B forbids running a
+	// production Center with disk-pressure protection silently absent, and the previous behaviour
+	// — log a warning and carry on — is exactly that. The escape hatch is explicit and loud, and
+	// exists only for the SQLite compatibility path and the process-level tests.
+	// diskPressureMonitor, when non-nil, is the measured source the System page reports. It is
+	// declared here because the gate is armed before the management service is constructed.
+	var diskPressureMonitor *store.DiskSpaceMonitor
+	diskPaths := management.DiskPressurePathsFromEnv(os.Getenv("UM_CENTER_DISK_PATHS"))
+	if len(diskPaths) == 0 {
+		if !management.DiskPressureUnconfiguredAllowsStart() {
+			return errors.New("refusing to serve: UM_CENTER_DISK_PATHS is not set, so disk " +
+				"pressure cannot be measured and the 70/80/90/95 ladder cannot be enforced. " +
+				"Set it to the comma-separated paths whose volume the Center must protect " +
+				"(the PostgreSQL data directory, the WAL directory, the security ledger, the " +
+				"backup target and the maintenance workspace), or set " +
+				"UM_CENTER_ALLOW_UNPROTECTED_DISK=1 to run with NO disk protection — which is " +
+				"not a healthy configuration and is reported as `unknown`")
+		}
+		log.Printf("um-center: DISK PRESSURE UNPROTECTED: UM_CENTER_ALLOW_UNPROTECTED_DISK is " +
+			"set and UM_CENTER_DISK_PATHS is empty, so the 70/80/90/95 ladder is NOT enforced. " +
+			"This configuration cannot detect a filling volume")
+	} else {
+		interval := time.Duration(management.DiskSampleIntervalFromEnv(
+			os.Getenv("UM_CENTER_DISK_SAMPLE_SECONDS"))) * time.Second
+		monitor := store.NewDiskSpaceMonitor(diskPaths, interval,
+			management.DiskPressureThresholds())
+		monitorCtx, cancelMonitor := context.WithCancel(context.Background())
+		defer cancelMonitor()
+		// Sample once BEFORE serving, so the first request is judged on a real reading rather
+		// than on a zero value that would look like an empty disk.
+		snapshot := monitor.Sample()
+		for _, volume := range snapshot.Volumes {
+			log.Printf("um-center: disk volume %s (%s): %d of %d bytes available (%d%% used)",
+				volume.ID, strings.Join(volume.Paths, ","),
+				volume.AvailableBytes, volume.TotalBytes, volume.UsedPercent())
+		}
+		for _, failure := range snapshot.Failures {
+			log.Printf("um-center: disk measurement FAILED for %s; the ladder treats an "+
+				"unmeasurable volume as `unknown`, not as healthy", failure)
+		}
+		monitor.Start(monitorCtx)
+		st.SetDiskPolicySource(monitor.Policy)
+		decision := monitor.Policy()
+		log.Printf("um-center: disk pressure gate armed: class=%s used=%d%% "+
+			"binding_volume=%q hysteresis=%d points",
+			decision.Class, decision.UsedPercent, decision.BindingVolumeID,
+			monitor.Thresholds().Hysteresis)
+		if decision.Unmeasured {
+			log.Printf("um-center: disk pressure is UNMEASURED: %s", decision.Reason)
+		}
+		// Hand the same monitor to the System page. The page must never compute a second answer.
+		diskPressureMonitor = monitor
+	}
+
 	var mgmtSvc *management.Service
 	if *adminAuthFile != "" || *webAddr != "" {
 		mgmtSvc, err = management.NewService(st)
 		if err != nil {
 			return err
+		}
+		// Surface the REAL gate decision on the operator System page instead of the
+		// "no restore detected" default.
+		quarantine := quarantineDecision
+		mgmtSvc.SetQuarantineProvider(func() management.QuarantineState {
+			return management.QuarantineState{
+				State:         string(quarantine.State),
+				Reasons:       quarantine.Reasons,
+				IngestEnabled: quarantine.IngestEnabled,
+			}
+		})
+		// Report the MEASURED disk decision on the System page. With no monitor (an explicitly
+		// unprotected deployment) the provider is left unset, which reports `unknown` — never
+		// `normal`.
+		if diskPressureMonitor != nil {
+			monitor := diskPressureMonitor
+			mgmtSvc.SetDiskPressureProvider(func() management.DiskPressure {
+				return management.DiskPressureFromPolicy(monitor.Policy())
+			})
 		}
 	}
 	cfg := center.Config{
@@ -231,11 +397,27 @@ func run() error {
 	defer stop()
 	// Bounded maintenance: rotate expirations and policy-B retention. The sweep
 	// itself is repeatable, bounded and never deletes node_boot.
+	//
+	// E2: under disk pressure the due retention is run PROMPTLY instead of waiting for the hourly
+	// tick. That is the whole content of the 80 % rung — reclaim what has ALREADY expired — and
+	// it is the only sense in which pressure makes retention more eager. It never shortens a
+	// window: the sweep prunes exactly what the contract says has expired, on the same clock.
 	maintCtx, cancelMaint := context.WithCancel(context.Background())
 	defer cancelMaint()
 	go func() {
 		ticker := time.NewTicker(time.Hour)
 		defer ticker.Stop()
+		// The pressure check is a cheap read of the cached sample, not a filesystem call, so a
+		// one-minute tick costs nothing.
+		pressureTicker := time.NewTicker(time.Minute)
+		defer pressureTicker.Stop()
+		lastRetention := time.Now()
+		runRetention := func() {
+			lastRetention = time.Now()
+			if _, err := st.RunRetentionB2(maintCtx, time.Now().Unix()); err != nil {
+				log.Printf("um-center maintenance: retention: %v", err)
+			}
+		}
 		for {
 			select {
 			case <-maintCtx.Done():
@@ -244,12 +426,34 @@ func run() error {
 				if _, err := st.AbortExpiredRotations(maintCtx, time.Now().Unix()); err != nil {
 					log.Printf("um-center maintenance: abort rotations: %v", err)
 				}
-				if _, err := st.RunRetentionB2(maintCtx, time.Now().Unix()); err != nil {
-					log.Printf("um-center maintenance: retention: %v", err)
-				}
-				if _, err := st.CleanupAuthState(maintCtx, time.Now().Unix()); err != nil {
+				runRetention()
+				// E2, 80 %: the optional auth-state sweep is deferred while the volume is under
+				// pressure. Retention above is NOT optional (it is the legal-expiry sweep) and
+				// partition creation is not either, so this is the only hourly job that can wait.
+				skipped, err := st.RunOptionalAuthCleanup(maintCtx, time.Now().Unix())
+				if err != nil {
 					log.Printf("um-center maintenance: auth cleanup: %v", err)
+				} else if skipped {
+					p := st.DiskPolicy()
+					log.Printf("um-center maintenance: skipped the optional auth-state sweep "+
+						"while the volume is at %s (%d%% used); expired rows are still rejected "+
+						"on read, so this defers reclamation and nothing else", p.Class, p.UsedPercent)
 				}
+			case <-pressureTicker.C:
+				policy := st.DiskPolicy()
+				if !policy.RunDueRetention {
+					continue
+				}
+				// Five minutes is the floor: running the sweep on every tick would make a full
+				// disk into a busy loop of delete transactions competing with the writes that are
+				// still being admitted.
+				if time.Since(lastRetention) < 5*time.Minute {
+					continue
+				}
+				log.Printf("um-center maintenance: running due retention early under disk "+
+					"pressure (class=%s used=%d%%); this prunes only what has already expired",
+					policy.Class, policy.UsedPercent)
+				runRetention()
 			}
 		}
 	}()
@@ -298,4 +502,191 @@ func isLoopbackHostPort(addr string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// assessRestoreQuarantine reconciles the opened database against the independent
+// ledger. The signed checkpoint next to the ledger proves latestness; without it
+// the gate reports an unproven ledger and refuses to release.
+func assessRestoreQuarantine(ctx context.Context, st *store.Store, securityLedger *ledger.Ledger,
+	ledgerPath, confirmationPath string) (recovery.Decision, error) {
+
+	checkpoint, checkpointKey, err := loadLedgerCheckpoint(ledgerPath)
+	if err != nil {
+		// A missing checkpoint is not fatal to the assessment: it is precisely the
+		// condition that keeps the Center quarantined, which is the safe outcome.
+		log.Printf("um-center: no verified ledger checkpoint (%v); quarantine cannot release automatically", err)
+		checkpoint, checkpointKey = nil, nil
+	}
+	assessment, err := recovery.Assess(ctx, recovery.Options{
+		Ledger:        securityLedger,
+		Checkpoint:    checkpoint,
+		CheckpointKey: checkpointKey,
+		Observer: func(ctx context.Context, fact recovery.SecurityFact) (bool, error) {
+			return st.SecurityFactReflected(ctx, fact.Action, fact.Target)
+		},
+	})
+	if err != nil {
+		return recovery.Decision{}, err
+	}
+	// Owner-confirmed release (contract 05 §6.3). A genuine restore the owner has
+	// approved would otherwise be refused forever, because the ledger can never
+	// "prove" that an operator deliberately rewound the database. The confirmation is
+	// validated against THIS assessment (verified checkpoint + matching ledger head +
+	// every required acknowledgement) and the release is audited loudly.
+	confirmation, err := loadQuarantineConfirmation(strings.TrimSpace(confirmationPath))
+	if err != nil {
+		return recovery.Decision{}, err
+	}
+	decision := recovery.Decide(assessment, confirmation)
+	if decision.ManualRelease {
+		c := *confirmation
+		log.Printf("um-center: QUARANTINE RELEASED BY OWNER CONFIRMATION operator=%q at=%d backup=%q ledger_seq=%d note=%q",
+			c.Operator, c.At, c.BackupIdentity, c.LedgerSeq, c.Note)
+	}
+	return decision, nil
+}
+
+// loadQuarantineConfirmation reads the owner's release record. A missing path means
+// "no manual release", which is the normal case. A path that exists but is invalid
+// is a hard error: a half-valid confirmation must never silently fall through to
+// "no confirmation" and then be reported as a plain quarantine.
+func loadQuarantineConfirmation(path string) (*recovery.Confirmation, error) {
+	if path == "" {
+		return nil, nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("quarantine confirmation: %w", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("quarantine confirmation %s must not be group/world accessible (mode %o)",
+			path, info.Mode().Perm())
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("quarantine confirmation: %w", err)
+	}
+	var confirmation recovery.Confirmation
+	if err := json.Unmarshal(raw, &confirmation); err != nil {
+		return nil, fmt.Errorf("quarantine confirmation: parse: %w", err)
+	}
+	return &confirmation, nil
+}
+
+// loadLedgerCheckpoint reads the signed checkpoint published next to the ledger.
+// The verification key comes from UM_CENTER_LEDGER_CHECKPOINT_KEY (hex-encoded
+// Ed25519 public key) — never from the ledger itself, so a forged checkpoint cannot
+// vouch for itself.
+func loadLedgerCheckpoint(ledgerPath string) (*ledger.Checkpoint, []byte, error) {
+	keyHex := strings.TrimSpace(os.Getenv("UM_CENTER_LEDGER_CHECKPOINT_KEY"))
+	if keyHex == "" {
+		return nil, nil, errors.New("UM_CENTER_LEDGER_CHECKPOINT_KEY is not set")
+	}
+	key, err := hex.DecodeString(keyHex)
+	if err != nil || len(key) != ed25519.PublicKeySize {
+		return nil, nil, errors.New("UM_CENTER_LEDGER_CHECKPOINT_KEY must be a hex Ed25519 public key")
+	}
+	checkpointPath := ledgerPath + ".checkpoint.json"
+	checkpoint, err := ledger.ReadCheckpoint(checkpointPath, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &checkpoint, key, nil
+}
+
+// restoreMarkerPresent reports whether the restore runbook marked this database as
+// awaiting reconciliation. The marker lives beside the ledger so it survives a
+// database restore (which is exactly the event it describes).
+func restoreMarkerPresent(ledgerPath string) bool {
+	_, err := os.Stat(ledgerPath + ".restore-pending")
+	return err == nil
+}
+
+// startCheckpointPublisher publishes a signed ledger checkpoint at startup and then
+// periodically. It returns a stop function.
+//
+// With no key file configured it does nothing and logs that fact: an unsigned or
+// missing checkpoint must never be silently treated as "latest".
+func startCheckpointPublisher(l *ledger.Ledger, ledgerPath, keyFile string, interval time.Duration) func() {
+	keyFile = strings.TrimSpace(keyFile)
+	if keyFile == "" {
+		log.Printf("um-center: no -checkpoint-key configured; the ledger checkpoint is NOT being published, " +
+			"so restore-quarantine cannot prove latestness and cannot release automatically")
+		return func() {}
+	}
+	key, err := loadCheckpointPrivateKey(keyFile)
+	if err != nil {
+		// Fail closed at the caller: a configured-but-unusable key is a config error,
+		// not something to paper over.
+		log.Fatalf("um-center: load checkpoint key: %v", err)
+	}
+	publish := func() {
+		now := time.Now().Unix()
+		cp, err := l.SignCheckpoint(now, "um-center", key)
+		if err != nil {
+			log.Printf("um-center: sign ledger checkpoint: %v", err)
+			return
+		}
+		if err := ledger.WriteCheckpoint(checkpointPathFor(ledgerPath), cp); err != nil {
+			log.Printf("um-center: publish ledger checkpoint: %v", err)
+			return
+		}
+		log.Printf("um-center: published signed ledger checkpoint seq=%d at=%d", cp.Seq, cp.At)
+	}
+	publish()
+	if interval <= 0 {
+		return func() {}
+	}
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				publish()
+			}
+		}
+	}()
+	return func() { close(done) }
+}
+
+// checkpointPathFor is the canonical checkpoint location beside the ledger; the
+// verifier and the backup tool both use it.
+func checkpointPathFor(ledgerPath string) string { return ledgerPath + ".checkpoint.json" }
+
+// loadCheckpointPrivateKey reads a hex-encoded Ed25519 private key from a file that
+// must not be world readable.
+func loadCheckpointPrivateKey(path string) (ed25519.PrivateKey, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("checkpoint key file %s must not be group/world accessible (mode %o)", path, info.Mode().Perm())
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	decoded, err := hex.DecodeString(strings.TrimSpace(string(raw)))
+	if err != nil || len(decoded) != ed25519.PrivateKeySize {
+		return nil, errors.New("checkpoint key must be a hex Ed25519 private key (64 bytes)")
+	}
+	return ed25519.PrivateKey(decoded), nil
+}
+
+// envOrDuration parses a duration from the environment with a default.
+func envOrDuration(name string, fallback time.Duration) time.Duration {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return fallback
+	}
+	parsed, err := time.ParseDuration(raw)
+	if err != nil {
+		return fallback
+	}
+	return parsed
 }

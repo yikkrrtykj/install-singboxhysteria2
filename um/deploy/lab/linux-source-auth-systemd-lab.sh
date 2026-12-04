@@ -443,8 +443,19 @@ with open(path, "w", encoding="utf-8") as handle:
 PY
 chmod 0600 "$ADMIN_AUTH"
 
+# The production Center refuses a non-postgres DSN. This lab deliberately
+# exercises the legacy SQLite compatibility runtime, so it opts in for its
+# own child process only; nothing else in CI is affected.
+export UM_CENTER_ALLOW_SQLITE_RUNTIME=1
+# UM-E: the Center refuses to serve when disk pressure cannot be measured, so the
+# lab declares the volume it protects. The database, the ledger and the work area
+# all live under $WORKDIR, and the probe de-duplicates by volume.
+export UM_CENTER_DISK_PATHS="$WORKDIR"
+# UM-E: the independent security ledger is mandatory and lives outside the
+# database, so the lab gets its own file next to the lab database.
+LEDGER="$WORKDIR/center/security-ledger.jsonl"
 "$CENTER_BIN" -ingest "127.0.0.1:$INGEST_PORT" -admin "127.0.0.1:$ADMIN_PORT" \
-  -db "$CENTER_DB" -contracts "$ROOT/docs/um/contracts/v1" \
+  -db "$CENTER_DB" -ledger "$LEDGER" -contracts "$ROOT/docs/um/contracts/v1" \
   -admin-auth-file "$ADMIN_AUTH" \
   -monitor-export-source-audit "UM-LT-SOURCE-AUDIT-v1" \
   >"$WORKDIR/logs/center.log" 2>&1 &

@@ -41,7 +41,7 @@ func TestUMCAuthLocalBootstrapAndRecoveryCLI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
-	st, err := store.Open(dbPath)
+	st, err := store.OpenSQLite(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestUMCAuthLocalBootstrapAndRecoveryCLI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("recover: %v", err)
 	}
-	st, err = store.Open(dbPath)
+	st, err = store.OpenSQLite(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestUMCAuthKeyInitUpgradeVerifiesExistingTOTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(dbPath)
+	st, err := store.OpenSQLite(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestUMCAuthKeyInitUpgradeVerifiesExistingTOTP(t *testing.T) {
 	if err := runAuthCLI([]string{"key-init", "--db", dbPath, "--master-key", keyPath}); err != nil {
 		t.Fatalf("key-init: %v", err)
 	}
-	st, err = store.Open(dbPath)
+	st, err = store.OpenSQLite(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestUMCAuthBootstrapDoesNotCreateUserWhenSentinelMismatch(t *testing.T) {
 	if err := runAuthCLI([]string{"init-key", "--path", keyB}); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(dbPath)
+	st, err := store.OpenSQLite(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestUMCAuthBootstrapDoesNotCreateUserWhenSentinelMismatch(t *testing.T) {
 	if err == nil {
 		t.Fatal("bootstrap with mismatched sentinel unexpectedly succeeded")
 	}
-	st, err = store.Open(dbPath)
+	st, err = store.OpenSQLite(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestUMCAuthBootstrapDoesNotBindSentinelForExistingAccountDB(t *testing.T) {
 	if err := runAuthCLI([]string{"init-key", "--path", keyPath}); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(dbPath)
+	st, err := store.OpenSQLite(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestUMCAuthBootstrapDoesNotBindSentinelForExistingAccountDB(t *testing.T) {
 	if err == nil {
 		t.Fatal("bootstrap unexpectedly succeeded for an existing-account database")
 	}
-	st, err = store.Open(dbPath)
+	st, err = store.OpenSQLite(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}

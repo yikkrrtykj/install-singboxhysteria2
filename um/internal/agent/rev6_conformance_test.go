@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/store"
 	_ "modernc.org/sqlite"
 )
 
@@ -458,14 +459,27 @@ func TestRev6AMENDREC27F(t *testing.T) {
 	if err := tc.st.VerifyChain(ctx); err != nil {
 		t.Fatalf("F gap audit ledger: %v", err)
 	}
-	db, err := sql.Open("sqlite", tc.st.Path())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
+	// Read through the ENGINE THAT IS RUNNING. Opening the SQLite file directly works
+	// only when SQLite is the engine; on PostgreSQL the file does not exist and the
+	// in-DB mirror lives in the current schema.
 	var gapAudits int
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM security_ledger WHERE kind = ?`, c.Expected.GapAudit).Scan(&gapAudits); err != nil {
-		t.Fatalf("F gap audit query: %v", err)
+	if store.TestEngineFromEnv() == store.TestEnginePostgres {
+		if err := tc.st.DBForTest().QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM security_ledger WHERE kind = $1`, c.Expected.GapAudit).
+			Scan(&gapAudits); err != nil {
+			t.Fatalf("F gap audit query: %v", err)
+		}
+	} else {
+		db, openErr := sql.Open("sqlite", tc.st.Path())
+		if openErr != nil {
+			t.Fatal(openErr)
+		}
+		defer db.Close()
+		if err := db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM security_ledger WHERE kind = ?`, c.Expected.GapAudit).
+			Scan(&gapAudits); err != nil {
+			t.Fatalf("F gap audit query: %v", err)
+		}
 	}
 	if gapAudits < 1 {
 		t.Fatalf("F gap audit %q rows=%d, want >=1", c.Expected.GapAudit, gapAudits)

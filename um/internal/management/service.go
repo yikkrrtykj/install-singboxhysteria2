@@ -29,6 +29,41 @@ const (
 type Service struct {
 	st  *store.Store
 	Now func() time.Time
+	// quarantine is the restore-quarantine gate status provider. It is nil in
+	// tests and in a Center that has not been restored, which is reported as
+	// "released" so a fresh install is not blocked; a Center that WAS restored
+	// wires the real gate here and it can only report quarantined until the gate
+	// proves the security state is current.
+	quarantine func() QuarantineState
+	// diskPressure is the measured disk-pressure decision provider (E2). It is nil in tests and
+	// on the SQLite compatibility path, which is reported as `unknown` with a controlled
+	// protection state — never as `normal`, because "not measured" is not an all-clear.
+	//
+	// This package is platform-scoped (see the build tag on disk_pressure.go and
+	// system_status.go): the disk ladder is defined only where a filesystem can be measured.
+	diskPressure func() DiskPressure
+}
+
+// QuarantineState is the minimal gate view the service needs.
+type QuarantineState struct {
+	State         string
+	Reasons       []string
+	IngestEnabled bool
+}
+
+// SetQuarantineProvider wires the restore-quarantine gate into the service.
+// The Center calls this at startup; tests may leave it unset.
+func (s *Service) SetQuarantineProvider(provider func() QuarantineState) {
+	s.quarantine = provider
+}
+
+// QuarantineStatus returns the current gate status. With no provider wired the
+// Center reports "released" (a fresh install has nothing to reconcile).
+func (s *Service) QuarantineStatus() QuarantineState {
+	if s.quarantine == nil {
+		return QuarantineState{State: "released", Reasons: []string{"no_restore_detected"}, IngestEnabled: true}
+	}
+	return s.quarantine()
 }
 
 func NewService(st *store.Store) (*Service, error) {

@@ -20,10 +20,19 @@ func insertAdminAuditAt(t *testing.T, s *Store, at int64, eventID *string) {
 	}
 }
 
+// THE SIMULATED CLOCK MUST NOT BE IN THE FUTURE.
+//
+// `admin_audit` pruning is authorised by a server-side boundary (the DELETE guard clamps the
+// caller-declared cutoff to `now() - 180d`), because a caller-declared setting is not a
+// credential — see schema_postgres.sql. A simulated FUTURE clock therefore cannot be honoured:
+// honouring it is exactly the privilege escalation the clamp removes. These fixtures used
+// 1_800_000_000 (2027) and were moved to 1_700_000_000 (2023), which is still in the past
+// relative to any realistic run date. Every assertion is unchanged: the rows are inserted
+// relative to `now`, so the boundary semantics under test are identical.
 func TestB4AdminAuditRetentionBoundedAgeAndIsolation(t *testing.T) {
 	s := openTestStore(t, tempStorePath(t))
 	ctx := context.Background()
-	now := int64(1_800_000_000)
+	now := int64(1_700_000_000)
 	cutoff := now - SecurityRetentionSeconds
 
 	// Strict boundary: rows older than 180d are eligible; the row exactly at
@@ -73,7 +82,7 @@ func TestB4AdminAuditRetentionBoundedAgeAndIsolation(t *testing.T) {
 func TestB4AdminAuditRetentionBatchesAndInterruption(t *testing.T) {
 	s := openTestStore(t, tempStorePath(t))
 	ctx := context.Background()
-	now := int64(1_800_000_000)
+	now := int64(1_700_000_000)
 	cutoff := now - SecurityRetentionSeconds
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -130,7 +139,7 @@ func TestB4AdminAuditRetentionBatchesAndInterruption(t *testing.T) {
 func TestB4AdminAuditRetentionPreservesArchivedAndPurgedEventAudit(t *testing.T) {
 	s := openTestStore(t, tempStorePath(t))
 	ctx := context.Background()
-	now := int64(1_800_000_000)
+	now := int64(1_700_000_000)
 	archivedEvent := "33333333-3333-4333-8333-333333333333"
 	purgedEvent := "44444444-4444-4444-8444-444444444444"
 	if _, err := s.CreateEvent(ctx, archivedEvent, "archived", now); err != nil {

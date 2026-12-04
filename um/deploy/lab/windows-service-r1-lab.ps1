@@ -119,7 +119,18 @@ Set-Content -LiteralPath $adminAuth -Value $authDoc -Encoding ascii
 $adminOwner = "*$(([Security.Principal.WindowsIdentity]::GetCurrent()).User.Value)"
 Invoke-Native 'icacls' @($adminToken, '/inheritance:r', '/grant:r', "$($adminOwner):(F)", 'SYSTEM:(F)', 'Administrators:(F)')
 Invoke-Native 'icacls' @($adminAuth, '/inheritance:r', '/grant:r', "$($adminOwner):(F)", 'SYSTEM:(F)', 'Administrators:(F)')
-$centerProc = Start-Process -FilePath $center -ArgumentList @('-contracts', $contracts, '-db', $db, '-ingest', '127.0.0.1:18080', '-admin', '127.0.0.1:18081', '-admin-auth-file', $adminAuth) -RedirectStandardOutput $centerLog -RedirectStandardError ($centerLog + '.err') -PassThru
+# UM-E: the independent security ledger is mandatory and lives outside the database.
+$ledger = Join-Path (Split-Path -Parent $db) 'security-ledger.jsonl'
+# The production Center refuses a non-postgres DSN; this lab deliberately
+# exercises the legacy SQLite compatibility runtime for its own child only.
+$env:UM_CENTER_ALLOW_SQLITE_RUNTIME = '1'
+# UM-E: the Center refuses to serve when disk pressure cannot be measured, so the
+# lab declares the volume it protects. Every path this lab persists lives under
+# $lab, and the probe de-duplicates by volume.
+$env:UM_CENTER_DISK_PATHS = $lab
+$centerProc = Start-Process -FilePath $center -ArgumentList @('-contracts', $contracts, '-db', $db, '-ledger', $ledger, '-ingest', '127.0.0.1:18080', '-admin', '127.0.0.1:18081', '-admin-auth-file', $adminAuth) -RedirectStandardOutput $centerLog -RedirectStandardError ($centerLog + '.err') -PassThru
+Remove-Item Env:\UM_CENTER_ALLOW_SQLITE_RUNTIME -ErrorAction SilentlyContinue
+Remove-Item Env:\UM_CENTER_DISK_PATHS -ErrorAction SilentlyContinue
 $deadline = (Get-Date).AddSeconds(30)
 $healthy = $false
 while ((Get-Date) -lt $deadline) {

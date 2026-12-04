@@ -1,0 +1,8 @@
+﻿2026-11-30 00:22:59.188 +03 [13100] LOG:  checkpoint complete: wrote 3200 buffers (19.5%); 0 WAL file(s) added, 0 removed, 26 recycled; write=269.503 s, sync=5.178 s, total=278.661 s; sync files=11239, longest=0.022 s, average=0.001 s; distance=422568 kB, estimate=422568 kB; lsn=0/27308F78, redo lsn=0/27308EE8
+2026-11-30 00:28:55.220 +03 [13100] LOG:  checkpoint complete: wrote 325 buffers (2.0%); 0 WAL file(s) added, 0 removed, 0 recycled; write=34.496 s, sync=0.491 s, total=35.022 s; sync files=942, longest=0.003 s, average=0.001 s; distance=3259 kB, estimate=380637 kB; lsn=0/27969C50, redo lsn=0/27637EB8
+2026-11-30 00:38:10.622 +03 [13100] LOG:  checkpoint complete: wrote 3819 buffers (23.3%); 0 WAL file(s) added, 0 removed, 14 recycled; write=269.493 s, sync=18.364 s, total=290.068 s; sync files=40131, longest=0.009 s, average=0.001 s; distance=237511 kB, estimate=366324 kB; lsn=0/370677B0, redo lsn=0/35E29BA8
+2026-11-30 10:02:26.943 +03 [5604] LOG:  database system was not properly shut down; automatic recovery in progress
+2026-11-30 10:02:26.949 +03 [5604] LOG:  redo starts at 0/35E29BA8
+2026-11-30 10:02:28.403 +03 [5604] LOG:  redo done at 0/37067828 system usage: CPU: user: 0.09 s, system: 0.78 s, elapsed: 1.45 s
+2026-11-30 10:02:28.531 +03 [27276] LOG:  checkpoint complete: wrote 1339 buffers (8.2%); 0 WAL file(s) added, 2 removed, 0 recycled; write=0.026 s, sync=0.078 s, total=0.125 s; sync files=81, longest=0.003 s, average=0.001 s; distance=18679 kB, estimate=18679 kB; lsn=0/37067860, redo lsn=0/37067860
+2026-11-30 10:02:28.571 +03 [9660] LOG:  database system is ready to accept connections

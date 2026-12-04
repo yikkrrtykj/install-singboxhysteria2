@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -122,10 +121,7 @@ func b2CloseCenter(t *testing.T, tc *testCenter) {
 
 func b2FaultService(t *testing.T, dbPath string, failOnce bool) (*testCenter, *center.Server) {
 	t.Helper()
-	st, err := store.Open(dbPath)
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
+	st := openEngineTestStore(t, dbPath)
 	schemas, err := schema.Load(contractsDir)
 	if err != nil {
 		t.Fatalf("schemas: %v", err)
@@ -410,11 +406,7 @@ func TestB2REC20RotateExpired(t *testing.T) {
 		t.Fatalf("REC-20 create: %d %v", status, first)
 	}
 	// Advance the intent expiry directly in SQLite to avoid a 300s wall clock.
-	db, err := sql.Open("sqlite", tc.dbPath+"?_pragma=busy_timeout(5000)")
-	if err != nil {
-		t.Fatalf("open raw: %v", err)
-	}
-	defer db.Close()
+	db := store.RawForTest(t, tc.store)
 	if _, err := db.Exec(`UPDATE key_rotations SET expires_at=? WHERE node_id=? AND nonce=?`, time.Now().Unix()-1, a.nodeID, nonce); err != nil {
 		t.Fatalf("expire rotation: %v", err)
 	}

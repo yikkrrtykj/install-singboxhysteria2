@@ -335,9 +335,22 @@ func runRECProtocol(t *testing.T, c recCase) {
 
 func newCenter(t *testing.T, setup recSetup) *store.Store {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "private", "center.db"))
-	if err != nil {
-		t.Fatalf("open store: %v", err)
+	// Engine-agnostic: this suite asserts the FROZEN WIRE CONTRACT, so it must run
+	// on the production engine too. It opens PostgreSQL when UM_TEST_POSTGRES_DSN is
+	// set and SQLite otherwise (the oracle).
+	var (
+		st  *store.Store
+		err error
+	)
+	if store.TestEngineFromEnv() == store.TestEnginePostgres {
+		// OpenForTestAt keys the private schema by name so a test can CLOSE and
+		// REOPEN the same database (REC-14 / REC-28 assert restart behaviour).
+		st = store.OpenForTestAt(t, centerKey(t))
+	} else {
+		st, err = store.OpenSQLite(filepath.Join(t.TempDir(), "private", "center.db"))
+		if err != nil {
+			t.Fatalf("open store: %v", err)
+		}
 	}
 	if err := st.CreateNode(t.Context(), store.Node{
 		NodeID: testNodeID, EventID: testEventID, NodeClass: store.NodeClassLinuxVPS,
@@ -381,17 +394,48 @@ func reportStatusForFixture(result string) (store.ReportStatus, error) {
 	}
 }
 
-func runREC14(t *testing.T, c recCase) {
+// centerKey is the stable reopen key for this test.
+func centerKey(t *testing.T) string {
 	t.Helper()
-	st := newCenter(t, c.Setup)
+	return "conformance-" + sanitizeKey(t.Name())
+}
+
+// sanitizeKey maps a test name onto a schema-safe identifier.
+func sanitizeKey(name string) string {
+	out := make([]byte, 0, len(name))
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+			out = append(out, c)
+		default:
+			out = append(out, '_')
+		}
+	}
+	return string(out)
+}
+
+// reopenCenter closes st and opens the SAME database again.
+func reopenCenter(t *testing.T, st *store.Store) *store.Store {
+	t.Helper()
 	path := st.Path()
 	if err := st.Close(); err != nil {
 		t.Fatalf("close center: %v", err)
 	}
-	st, err := store.Open(path)
+	if store.TestEngineFromEnv() == store.TestEnginePostgres {
+		return store.OpenForTestAt(t, centerKey(t))
+	}
+	reopened, err := store.OpenSQLite(path)
 	if err != nil {
 		t.Fatalf("reopen center: %v", err)
 	}
+	return reopened
+}
+
+func runREC14(t *testing.T, c recCase) {
+	t.Helper()
+	st := newCenter(t, c.Setup)
+	st = reopenCenter(t, st)
 	defer st.Close()
 	cur, err := st.GetBoot(t.Context(), testNodeID)
 	if err != nil {
@@ -433,14 +477,7 @@ func runREC28(t *testing.T, c recCase) {
 		t.Fatalf("REC-28 fixture attempts=%d, want 2", len(c.Attempts))
 	}
 	st := newCenter(t, c.Setup)
-	path := st.Path()
-	if err := st.Close(); err != nil {
-		t.Fatalf("close center: %v", err)
-	}
-	st, err := store.Open(path)
-	if err != nil {
-		t.Fatalf("reopen center: %v", err)
-	}
+	st = reopenCenter(t, st)
 
 	run := func(a recAttempt) protocol.Result {
 		att := attemptForFixture(a)
@@ -509,13 +546,7 @@ func runREC28(t *testing.T, c recCase) {
 	if err != nil || res.Outcome != protocol.Duplicate {
 		t.Fatalf("post-commit retry = (%+v,%v), want duplicate", res, err)
 	}
-	if err := st.Close(); err != nil {
-		t.Fatalf("close center: %v", err)
-	}
-	st, err = store.Open(path)
-	if err != nil {
-		t.Fatalf("final reopen: %v", err)
-	}
+	st = reopenCenter(t, st)
 	if _, ok, err := st.ReportSeen(t.Context(), testNodeID, "r-uncommitted"); err != nil || !ok {
 		t.Fatalf("committed report not persistent after restart: ok=%v err=%v", ok, err)
 	}

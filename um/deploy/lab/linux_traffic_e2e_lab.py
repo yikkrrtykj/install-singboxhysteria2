@@ -733,10 +733,10 @@ class Lab:
         self.measurements[name] = value
 
     # -- process management --------------------------------------------------
-    def _start_process(self, name: str, command: list, cwd=None) -> lab.ManagedProcess:
+    def _start_process(self, name: str, command: list, cwd=None, env=None) -> lab.ManagedProcess:
         log_path = os.path.join(self.logs_dir, name + ".log")
         process = lab.ManagedProcess(name=name, command=command,
-                                     log_path=log_path, cwd=cwd).start()
+                                     log_path=log_path, cwd=cwd, env=env).start()
         time.sleep(0.1)
         if process.returncode() is not None:
             raise lab.LabError(
@@ -895,7 +895,13 @@ class Lab:
         lab.write_bytes(self.master_key_file, os.urandom(32), 0o600)
         self.web_static_dir = lab.ensure_dir(
             os.path.join(self.center_dir, "web-static"))
-        self.center_db = os.path.join(self.center_dir, "center.db")
+        # UM-E: the Center's only production engine is PostgreSQL. When the caller
+        # supplies UM_E_LAB_POSTGRES_DSN the lab runs the real Center against PostgreSQL
+        # and verifies rows through psql; otherwise it keeps the legacy SQLite file so
+        # existing invocations still work.
+        postgres_dsn = (os.environ.get("UM_E_LAB_POSTGRES_DSN") or "").strip()
+        self.center_postgres_dsn = postgres_dsn or None
+        self.center_db = postgres_dsn or os.path.join(self.center_dir, "center.db")
 
     def prepare_monitor(self) -> None:
         # --traffic-export helpers must exist in the integrated monitor-v2.
@@ -991,6 +997,9 @@ class Lab:
             "-ingest", "127.0.0.1:%d" % self.ports.center_ingest,
             "-admin", "127.0.0.1:%d" % self.ports.center_admin,
             "-db", self.center_db,
+            # UM-E: the independent security ledger is mandatory and lives outside
+            # the database; the lab gets its own file next to the lab database.
+            "-ledger", os.path.join(self.center_dir, "security-ledger.jsonl"),
             "-contracts", CONTRACTS_DIR,
             "-admin-auth-file", self.center_auth_file,
             "-web", "127.0.0.1:%d" % self.ports.center_web,
@@ -1002,7 +1011,19 @@ class Lab:
             "-web-static", self.web_static_dir,
             "-monitor-export-source-audit", "UM-LT-SOURCE-AUDIT-v1",
         ]
-        self.center_proc = self._start_process("um-center", command)
+        # Engine selection:
+        #   * PostgreSQL (UM_E_LAB_POSTGRES_DSN set): the REAL production runtime. No
+        #     SQLite opt-in is passed — the Center must accept the DSN as-is, which is
+        #     the whole point of this mode.
+        #   * otherwise: the retired SQLite compatibility runtime, opt-in on this child
+        #     process only.
+        child_env = {} if self.center_postgres_dsn else {"UM_CENTER_ALLOW_SQLITE_RUNTIME": "1"}
+        # UM-E: the Center refuses to serve when disk pressure cannot be measured,
+        # so the lab declares the volume it protects. Every path this lab persists
+        # (database, ledger, work area) lives under center_dir, and the probe
+        # de-duplicates by volume.
+        child_env["UM_CENTER_DISK_PATHS"] = self.center_dir
+        self.center_proc = self._start_process("um-center", command, env=child_env)
         for name, port in (("ingest", self.ports.center_ingest),
                            ("admin", self.ports.center_admin),
                            ("web", self.ports.center_web)):
@@ -1459,6 +1480,8 @@ class Lab:
         return config
 
     def db_rows(self) -> dict:
+        if self.center_postgres_dsn:
+            return self.db_rows_postgres()
         connection = lab.open_sqlite_readonly(self.center_db)
         try:
             reports = lab.fetch_traffic_reports(connection)
@@ -1479,6 +1502,28 @@ class Lab:
             connection.close()
         return {"reports": reports, "observations": observations,
                 "schema_version": version, "columns": columns}
+
+    def db_rows_postgres(self) -> dict:
+        """Verify the Center's rows through psql against the PostgreSQL engine.
+
+        This is the UM-E path: PostgreSQL is the only production Center engine, so the
+        lab must be able to assert against it. Read-only, credentials via libpq env.
+        """
+        import um_lt_pg_verify as pgv
+        psql = lab.require_postgres_client()
+        dsn = self.center_postgres_dsn
+        present = {
+            "reports": pgv.table_exists(psql, dsn, lab.TRAFFIC_REPORT_TABLE),
+            "observations": pgv.table_exists(psql, dsn, lab.TRAFFIC_OBSERVATION_TABLE),
+        }
+        columns = {
+            "reports": pgv.table_columns(psql, dsn, lab.TRAFFIC_REPORT_TABLE) if present["reports"] else [],
+            "observations": pgv.table_columns(psql, dsn, lab.TRAFFIC_OBSERVATION_TABLE) if present["observations"] else [],
+        }
+        reports = pgv.traffic_reports(psql, dsn) if present["reports"] else []
+        observations = pgv.traffic_observations(psql, dsn) if present["observations"] else []
+        return {"reports": reports, "observations": observations,
+                "schema_version": pgv.schema_version(psql, dsn), "columns": columns}
 
     def traffic_tables_present(self) -> dict:
         rows = self.db_rows()

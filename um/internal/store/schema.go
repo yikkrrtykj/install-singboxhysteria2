@@ -56,14 +56,83 @@ const (
 // than by assuming a single physical connection lives forever; Open verifies the
 // actual PRAGMA values and every new pooled connection is initialised by the
 // driver with the same DSN pragmas.
+type dialect int
+
+const (
+	dialectSQLite dialect = iota
+	dialectPostgres
+)
+
+// ledgerAppender is the process-wide INDEPENDENT security ledger. The in-database
+// security_ledger table is a mirror only: contract 14 §6.5 makes the external,
+// signed, append-only file the authority across a restore. This interface lets the
+// store write that authority without importing the ledger package.
+type ledgerAppender interface {
+	// AppendFact durably appends one fact and returns only after the record is
+	// fsynced. It MUST be called BEFORE the database commit.
+	AppendFact(at int64, kind, subject, detailSHA string) error
+}
+
+// idempotentLedgerAppender is the OPTIONAL stronger contract: an appender that can
+// recognise a replay of a fact it has already made durable.
+//
+// The store needs this for E2.6. A retried transaction replays its ledger append, and the
+// fact may already be on disk from the attempt that failed after the fsync. `opID` is the
+// stable identity of the logical write, so the appender can answer "already applied"
+// without comparing against the chain head (which a concurrent append could have moved).
+//
+// *ledger.Ledger implements it. An appender that does not is still usable — it simply gets
+// the older, head-equality-only protection.
+type idempotentLedgerAppender interface {
+	AppendFactOnce(opID string, at int64, kind, subject, detailSHA string) error
+}
+
+// LedgerAppender is the EXPORTED form of the appender contract, so a caller outside
+// this package (the Center, and integration tests that need to observe the seam) can
+// supply one. It is identical to the internal interface by construction.
+type LedgerAppender = ledgerAppender
+
+// SetLedgerAppender wires the independent ledger. The Center sets this at startup.
+// A nil appender means only the in-DB mirror is written — acceptable for tests,
+// never for the production runtime.
+func (s *Store) SetLedgerAppender(appender ledgerAppender) { s.ledgerAppender = appender }
+
 type Store struct {
 	db   *sql.DB
 	path string
+	// secDB is the SECURITY pool (E6.1): the privileged operations role. nil means the
+	// deployment has one credential, and `sec()` falls back to `db` — correct for SQLite,
+	// for a developer cluster and for a test schema, never for production (the role-matrix
+	// gate proves the production configuration is the split one).
+	//
+	// The point of the second pool is that a write to the authorisation chain cannot be
+	// performed with the credential that serves traffic. See `pg_grants.go`.
+	secDB *sql.DB
+	// dialect selects the storage engine. SQLite is retained only for the
+	// offline migration tool and compatibility/oracle tests; the production
+	// Center runtime always opens PostgreSQL.
+	dialect      dialect
+	pgConfig     PGConfig
+	pgDurability PGDurability
+	// pgDSN is retained only so tests can open an independent connection for
+	// fault injection without starving the runtime pool.
+	pgDSN string
 	// retentionHook is a test-only fault injection point for bounded retention.
 	retentionHook func(string) error
 	// ingestHook is a test-only fault injection point inside the authenticated
 	// ingest transaction (after high-water/dedupe writes, before commit).
 	ingestHook func(string) error
+	// ledgerAppender is the INDEPENDENT security ledger (the authority across a
+	// restore). nil means only the in-database mirror is written, which the Center
+	// runtime never allows for production.
+	ledgerAppender ledgerAppender
+	// diskPolicy reports the current disk-pressure decision (see disk_pressure.go and
+	// disk_space.go). nil means no pressure protection is configured: correct for tests and for
+	// the SQLite compatibility path, and refused in production by `cmd/um-center`.
+	//
+	// It is a function, not a value, so the decision is taken at the moment of the operation
+	// rather than at startup: pressure is a property of the volume right now.
+	diskPolicy func() DiskPolicy
 	// overlapBudgetOverride is a test-only active-only planning basis override.
 	overlapBudgetOverride int64
 	// purgeMu guards purgeLocks; purgeLocks serializes PurgeEvent per event.
@@ -73,6 +142,30 @@ type Store struct {
 
 // Path returns the filesystem path of the database.
 func (s *Store) Path() string { return s.path }
+
+// sec returns the pool that SECURITY-AUTHORISING writes must use (E6.1).
+//
+// Every function that writes the authorisation chain — credentials, sessions, scopes, purge
+// receipts and purge state, forensic pruning — must go through this accessor rather than
+// `s.db`. The two differ only when the deployment provisions the privileged role; when it
+// does, `s.db` genuinely cannot perform the write and the call fails closed with SQLSTATE
+// 42501 rather than silently succeeding as the wrong role.
+//
+// The fallback is not a hole, it is the single-role configuration: SQLite has no roles at
+// all, and a test schema owned by one superuser has nothing to separate. What makes the
+// fallback safe is that the production deployment is REQUIRED to supply the second
+// credential and the role-matrix gate asserts the split is real.
+func (s *Store) sec() *sql.DB {
+	if s.secDB != nil {
+		return s.secDB
+	}
+	return s.db
+}
+
+// SecurityPoolIsSplit reports whether this Store actually runs security operations on a
+// separate credential. The System page and the startup log report it, so an operator can see
+// the difference between "the split is configured" and "it is silently one role".
+func (s *Store) SecurityPoolIsSplit() bool { return s.secDB != nil }
 
 type migration struct {
 	version    int
@@ -942,7 +1035,7 @@ var migrations = []migration{
 // applies the durability/isolation PRAGMAs through the driver's per-connection
 // DSN initialisation, verifies the actual PRAGMA values and migrates the schema
 // to SchemaVersion. Calling Open again on the same path is idempotent.
-func Open(path string) (*Store, error) {
+func OpenSQLite(path string) (*Store, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, &InvalidArgumentError{Field: "path", Detail: "must not be empty"}
 	}
@@ -1046,7 +1139,11 @@ func (s *Store) verifyPragmas(ctx context.Context) error {
 // has never been migrated reports version 0.
 func (s *Store) SchemaVersion(ctx context.Context) (int, error) {
 	var version int
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&version)
+	table := "schema_migrations"
+	if s.dialect == dialectPostgres {
+		table = "pg_schema_migrations"
+	}
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 0) FROM `+table).Scan(&version)
 	if err != nil {
 		// Only reachable for a raw connection that bypassed Open; Open always
 		// creates the table. Report "unmigrated" rather than an opaque error.
@@ -1063,8 +1160,15 @@ func (s *Store) Close() error {
 	if s == nil || s.db == nil {
 		return nil
 	}
+	var secErr error
+	if s.secDB != nil {
+		secErr = s.secDB.Close()
+	}
 	if err := s.db.Close(); err != nil {
 		return fmt.Errorf("store: close database: %w", err)
+	}
+	if secErr != nil {
+		return fmt.Errorf("store: close security pool: %w", secErr)
 	}
 	return nil
 }
@@ -1122,8 +1226,4 @@ func (s *Store) applyMigration(ctx context.Context, m migration) error {
 
 func isNoSuchTable(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "no such table")
-}
-
-func isUniqueViolation(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
 }

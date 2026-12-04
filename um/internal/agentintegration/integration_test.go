@@ -2,7 +2,6 @@ package agentintegration
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -24,12 +23,8 @@ type realCenter struct {
 
 func startRealCenter(t *testing.T, class, eventID string) *realCenter {
 	t.Helper()
-	dir := t.TempDir()
-	db := filepath.Join(dir, "private", "center.db")
-	st, err := store.Open(db)
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
+	_ = t.TempDir()
+	st := store.OpenForTestOnly(t)
 	schemas, err := schema.Load(contractsDir)
 	if err != nil {
 		t.Fatalf("schema.Load: %v", err)
@@ -40,7 +35,7 @@ func startRealCenter(t *testing.T, class, eventID string) *realCenter {
 	}
 	srv, err := center.NewServer(center.Config{
 		IngestAddr: "127.0.0.1:0", AdminAddr: "127.0.0.1:0",
-		DBPath: db, ContractDir: contractsDir, RateLimitPerSecond: -1,
+		DBPath: store.EngineLabelForTest(st), ContractDir: contractsDir, RateLimitPerSecond: -1,
 	}, svc)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)

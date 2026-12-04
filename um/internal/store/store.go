@@ -231,14 +231,54 @@ type execQuerier interface {
 // bounded/validated operations. Methods never start their own transaction and
 // must only be used with the transaction from WithTx/ApplyTransport.
 type Tx struct {
-	tx *sql.Tx
+	tx      *sql.Tx
+	dialect dialect
+	// store is the owning Store. It is needed by transaction helpers that must
+	// reach process-wide facilities — above all the INDEPENDENT security ledger,
+	// which must be appended (and fsynced) BEFORE the database commit.
+	store *Store
+	// op is the stable identity of the logical write this transaction belongs to.
+	// A replayed attempt carries the SAME op, so an append that already reached the
+	// independent ledger is recognised instead of being duplicated. See txretry.go.
+	op txOperation
 }
 
 // WithTx runs fn inside one SQLite transaction. On any error the transaction is
 // rolled back; on success it is committed only after fn returns nil. This is the
 // B2 entry point for combining nonce/report/seq/boot decisions with payload
 // writes atomically.
+// contractTransactionAttempts bounds the retry of a transaction that failed with a
+// retryable serialization/deadlock error (contract `14` E2.6: "bounded retry").
+//
+// SCOPE: this bound applies to `WithTx` AND to the two production write paths,
+// `ApplyIngest` and `ApplyTransport`. All three run through `runBoundedWrite` (txretry.go),
+// which is what makes replaying an ingest safe: the operation carries a stable identity
+// and write-time clock, the independent ledger append recognises a replay of a fact it
+// already fsynced, and an ambiguous commit is resolved against authoritative state instead
+// of being retried blindly.
+const contractTransactionAttempts = 3
+
 func (s *Store) WithTx(ctx context.Context, fn func(*Tx) error) error {
+	op := newTxOperation()
+	return s.runBoundedWrite(ctx, op, func(ctx context.Context, op txOperation) error {
+		return s.withTxOnce(ctx, op, fn)
+	}, s.landedCheckNone)
+}
+
+// landedCheckNone is the verifier for a generic transaction: there is no per-operation
+// state to look for, so an ambiguous commit cannot be resolved and the engine surfaces it
+// rather than guessing.
+func (s *Store) landedCheckNone(context.Context) (bool, error) {
+	return false, errors.New("store: no authoritative witness for this transaction")
+}
+
+// withTxOnce runs exactly one attempt.
+//
+// IMPORTANT (contract gate E2.6): the retry re-executes `fn` from the beginning, so every
+// validation inside it — including the boot high-water check — runs again on the new
+// transaction. A retry can never "skip ahead" of a high-water decision made by the
+// aborted attempt, because that attempt's work was rolled back.
+func (s *Store) withTxOnce(ctx context.Context, op txOperation, fn func(*Tx) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: begin transaction: %w", err)
@@ -249,14 +289,32 @@ func (s *Store) WithTx(ctx context.Context, fn func(*Tx) error) error {
 			_ = tx.Rollback()
 		}
 	}()
-	if err := fn(&Tx{tx: tx}); err != nil {
+	if err := fn(&Tx{tx: tx, dialect: s.dialect, store: s, op: op}); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("store: commit transaction: %w", err)
+		return fmt.Errorf("store: commit transaction: %w", markAmbiguousCommit(err))
 	}
 	committed = true
 	return nil
+}
+
+// isRetryableTransactionError reports whether the transaction may be replayed.
+//
+// Only PostgreSQL's transient concurrency errors qualify:
+//
+//	40001 serialization_failure and 40P01 deadlock_detected.
+//
+// Nothing else is retried — a constraint violation or a domain rejection must surface.
+func isRetryableTransactionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := err.Error()
+	return strings.Contains(message, "40001") ||
+		strings.Contains(message, "40P01") ||
+		strings.Contains(strings.ToLower(message), "deadlock detected") ||
+		strings.Contains(strings.ToLower(message), "could not serialize access")
 }
 
 // CheckOrInsertNonce classifies a nonce inside the caller's transaction.
@@ -663,6 +721,53 @@ func (s *Store) ApplyTransport(ctx context.Context, nodeID string, attempt proto
 		return protocol.Result{}, err
 	}
 
+	if err := s.admitIngest(); err != nil {
+		return protocol.Result{}, err
+	}
+	op := newTxOperation()
+	var out protocol.Result
+	// conflictErr carries a DECIDED protocol refusal out of the attempt.
+	//
+	// A conflict is not a failed transaction: the attempt committed nothing, the protocol
+	// evaluated the message and reached an outcome, and the caller needs that outcome to answer
+	// the node (stale generation, boot identity mismatch, sequence gap). Returning a zero
+	// Result here would erase the decision the protocol just made — which is a regression the
+	// retry wiring introduced and the B1 transport conformance suite caught. A transaction
+	// FAILURE, by contrast, must still return no Result at all, so the two are kept apart.
+	var conflictErr error
+	err = s.runBoundedWrite(ctx, op, func(ctx context.Context, op txOperation) error {
+		res, err := s.applyTransportOnce(ctx, op, nodeID, a, genValue, seqValue, apply)
+		out = res
+		if err != nil {
+			var conflict *TransportConflictError
+			if errors.As(err, &conflict) {
+				// Decided, not failed: do not retry, but keep the outcome.
+				conflictErr = err
+				return nil
+			}
+			return err
+		}
+		return nil
+	}, func(ctx context.Context) (bool, error) {
+		return s.landedWrite(ctx, nodeID, a)
+	})
+	if conflictErr != nil {
+		// The attempt was decided against the node. Report the outcome AND the reason.
+		return out, conflictErr
+	}
+	if err != nil {
+		// A failed operation never reports a Result: no caller may mistake a
+		// rolled-back or abandoned attempt for a committed success.
+		return protocol.Result{}, err
+	}
+	return out, nil
+}
+
+// applyTransportOnce runs exactly one attempt of ApplyTransport inside its own
+// transaction. It is separated from the retry engine so that a replay re-runs the
+// whole attempt — including the high-water read and the protocol evaluation — rather
+// than resuming from a decision made by the aborted attempt.
+func (s *Store) applyTransportOnce(ctx context.Context, op txOperation, nodeID string, a protocol.Attempt, genValue, seqValue int64, apply func(*Tx) error) (protocol.Result, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return protocol.Result{}, fmt.Errorf("store: begin transport transaction: %w", err)
@@ -738,7 +843,7 @@ func (s *Store) ApplyTransport(ctx context.Context, nodeID string, attempt proto
 			return protocol.Result{}, fmt.Errorf("store: update node last seen: %w", err)
 		}
 		if apply != nil {
-			if err := apply(&Tx{tx: tx}); err != nil {
+			if err := apply(&Tx{tx: tx, dialect: s.dialect, store: s, op: op}); err != nil {
 				// Deferred rollback reverts the high-water writes above. Return
 				// a zero Result: no caller may mistake this for a committed
 				// success or emit an ACK.
@@ -746,7 +851,7 @@ func (s *Store) ApplyTransport(ctx context.Context, nodeID string, attempt proto
 			}
 		}
 		if err := tx.Commit(); err != nil {
-			return protocol.Result{}, fmt.Errorf("store: commit transport transaction: %w", err)
+			return protocol.Result{}, fmt.Errorf("store: commit transport transaction: %w", markAmbiguousCommit(err))
 		}
 		committed = true
 		return result, nil
@@ -824,7 +929,7 @@ func (s *Store) createMappingVersion(ctx context.Context, eventID, windowsNodeID
 	defer func() { _ = tx.Rollback() }()
 	// A mapping write is a normal event mutation: it must obey the same durable
 	// purge/graveyard/archive lifecycle gate as ingest/enrollment/config writes.
-	if _, err := (&Tx{tx: tx}).EventActiveTx(ctx, eventID); err != nil {
+	if _, err := (&Tx{tx: tx, dialect: s.dialect, store: s}).EventActiveTx(ctx, eventID); err != nil {
 		return err
 	}
 
@@ -920,7 +1025,7 @@ func (s *Store) createMappingVersion(ctx context.Context, eventID, windowsNodeID
 	// UM-B4: the mapping write is an administrative security-state change. Record
 	// it in the hash-chained ledger and the scoped admin audit in the same
 	// transaction, naming the operator that created it.
-	if _, err := appendLedgerTx(ctx, tx, now, "route_mapping_created", eventID,
+	if _, err := appendLedgerTx(ctx, tx, s, now, "route_mapping_created", eventID,
 		ledgerDetailHash(fmt.Sprintf("%s|%d|%s", windowsNodeID, version, createdBy))); err != nil {
 		return err
 	}
@@ -1095,7 +1200,11 @@ func (s *Store) VerifyChain(ctx context.Context) error {
 // archive engine are UM-B2 responsibilities and must include a capacity
 // upper-bound validation before the center is put into operation.
 func (s *Store) RunRetention(ctx context.Context, now int64) (map[string]int64, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	// E6.1: this sweep deletes dedupe and activity rows, and `umc_runtime` holds no DELETE on
+	// `nonce_dedupe`, `report_dedupe` or `report_activity` — those tables are append/refresh
+	// only for the serving path. Deletion is maintenance, so it runs as the security role,
+	// exactly like `RunRetentionB2PolicyB`.
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("store: begin retention: %w", err)
 	}

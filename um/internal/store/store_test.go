@@ -35,9 +35,15 @@ func tempStorePath(t *testing.T) string {
 
 func openTestStore(t *testing.T, path string) *Store {
 	t.Helper()
-	s, err := Open(path)
+	// Engine-agnostic: the store's behaviour must hold on the production engine.
+	// The per-call SQLite path doubles as the private-schema key, so a test that
+	// opens the same path twice sees the same database.
+	if TestEngineFromEnv() == TestEnginePostgres {
+		return OpenForTestAt(t, "store:"+path)
+	}
+	s, err := OpenSQLite(path)
 	if err != nil {
-		t.Fatalf("Open(%q): %v", path, err)
+		t.Fatalf("OpenSQLite(%q): %v", path, err)
 	}
 	t.Cleanup(func() {
 		if err := s.Close(); err != nil {
@@ -87,6 +93,7 @@ func sha256Hex(text string) string {
 }
 
 func TestOpenSetsDurabilityPragmas(t *testing.T) {
+	skipSQLiteOnly(t, "asserts SQLite PRAGMA durability settings")
 	path := filepath.Join(t.TempDir(), "nested", "deeper", "um.db")
 	s := openTestStore(t, path)
 	ctx := testContext()
@@ -125,6 +132,7 @@ func TestOpenSetsDurabilityPragmas(t *testing.T) {
 }
 
 func TestMigrationIdempotentAndSchemaTables(t *testing.T) {
+	skipSQLiteOnly(t, "asserts the SQLite schema/migration bookkeeping")
 	path := tempStorePath(t)
 	ctx := testContext()
 	s := openTestStore(t, path)
@@ -238,6 +246,7 @@ func TestNodeAndBootRoundTrip(t *testing.T) {
 }
 
 func TestNumericBoundRoundTrip(t *testing.T) {
+	skipSQLiteOnly(t, "asserts SQLite type affinity")
 	s := openTestStore(t, tempStorePath(t))
 	ctx := testContext()
 	mustCreateNode(t, s, "node-a", "event-a", NodeClassLinuxVPS)
@@ -738,7 +747,7 @@ func TestDedupeNonceAndReport(t *testing.T) {
 func TestRestartPersistence(t *testing.T) {
 	path := tempStorePath(t)
 	ctx := testContext()
-	s, err := Open(path)
+	s, err := OpenSQLite(path)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -757,7 +766,7 @@ func TestRestartPersistence(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	reopened, err := Open(path)
+	reopened, err := OpenSQLite(path)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -841,7 +850,11 @@ func TestLedgerChainAndTamper(t *testing.T) {
 	}
 
 	// Tampering with a committed row must break verification.
-	if _, err := s.db.ExecContext(ctx,
+	// The shipped schema refuses UPDATE on security_ledger, so the tamper has to disable the
+	// guard for this statement: proving that verification DETECTS tampering requires actually
+	// tampering. Routing it through the fixture helper keeps the guard in force everywhere
+	// else.
+	if err := s.ExecTestFixtureUpdate(ctx,
 		`UPDATE security_ledger SET detail_sha256 = 'tampered' WHERE seq = 2`); err != nil {
 		t.Fatalf("tamper ledger: %v", err)
 	}
@@ -960,5 +973,17 @@ func TestRetentionSweep(t *testing.T) {
 		if count != 0 {
 			t.Fatalf("second sweep deleted %d rows from %s, want 0", count, table)
 		}
+	}
+}
+
+// skipSQLiteOnly marks an assertion that is meaningful ONLY on the SQLite engine
+// (PRAGMA durability, type affinity, sqlite_master catalogs, file permissions,
+// legacy schema migration). It keeps the suite honest: the test is SKIPPED on
+// PostgreSQL with an explicit reason instead of being silently deleted or made
+// vacuous.
+func skipSQLiteOnly(t *testing.T, reason string) {
+	t.Helper()
+	if TestEngineFromEnv() == TestEnginePostgres {
+		t.Skipf("SQLite-only assertion: %s", reason)
 	}
 }

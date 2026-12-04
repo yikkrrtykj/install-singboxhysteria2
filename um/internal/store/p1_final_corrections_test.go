@@ -32,6 +32,7 @@ func TestMappingBackdateRelativeToNowRejected(t *testing.T) {
 // existing rows and verifies the failed statement did not silently coerce or
 // replace the stored value. This cannot pass via a primary-key conflict.
 func TestStrictUpdateConstraints(t *testing.T) {
+	skipSQLiteOnly(t, "asserts SQLite typeof() storage classes")
 	s := openTestStore(t, tempStorePath(t))
 	ctx := context.Background()
 	mustCreateNode(t, s, "node-a", "event-a", NodeClassLinuxVPS)

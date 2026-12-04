@@ -51,6 +51,479 @@ jobs:
         run: go test -count=1 -v -run 'TestCenterCommandProcessStartStop|TestServerStartShutdownRealListeners|TestB2SyntheticLoadSmoke|TestB2SustainedSyntheticAgent' ./internal/center
       - run: go build -trimpath ./...
 
+  postgres:
+    # UM-E: the Center's production database is PostgreSQL, so the SAME behaviour
+    # suites must run against a real PostgreSQL server, not only SQLite. The
+    # service container is ephemeral and isolated; no production database is
+    # reachable from CI.
+    name: postgres (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: 'https://proxy.golang.org,direct'
+      GOSUMDB: 'sum.golang.org'
+      # The durability settings are asserted by the Center at startup: a cluster
+      # with fsync/synchronous_commit off would refuse to start, so the service
+      # command pins them explicitly.
+      UM_TEST_POSTGRES_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/um_ci?sslmode=disable
+      # Non-superuser runtime role: the privilege gate uses it when set, and
+      # reports NOT-RUN when only a superuser credential is available.
+      UM_TEST_POSTGRES_RUNTIME_DSN: postgres://um_runtime_ci:um_runtime_ci_pw@127.0.0.1:5432/um_ci?sslmode=disable
+    services:
+      postgres:
+        image: postgres:17.8
+        env:
+          POSTGRES_USER: um_ci
+          POSTGRES_PASSWORD: um_ci_password
+          POSTGRES_DB: um_ci
+        ports:
+          - 5432:5432
+        # `options` are docker create flags, not postgres arguments. The image's
+        # defaults (fsync=on, synchronous_commit=on, full_page_writes=on) already
+        # satisfy the durability contract, and the step below PROVES it rather
+        # than assuming it.
+        options: >-
+          --health-cmd "pg_isready -U um_ci -d um_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    defaults:
+      run:
+        working-directory: um
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: true
+          cache-dependency-path: um/go.sum
+      - name: create a least-privilege runtime role and verify the privilege split
+        env:
+          PGPASSWORD: um_ci_password
+        run: |
+          set -euo pipefail
+          # The official image's POSTGRES_USER is a superuser. Create a dedicated
+          # non-superuser runtime role so the privilege gate can actually run
+          # instead of reporting NOT-RUN.
+          psql -h 127.0.0.1 -U um_ci -d um_ci -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'um_runtime_ci') THEN
+              CREATE ROLE um_runtime_ci LOGIN PASSWORD 'um_runtime_ci_pw' NOSUPERUSER NOCREATEDB NOCREATEROLE;
+            END IF;
+          END
+          $$;
+          GRANT CONNECT ON DATABASE um_ci TO um_runtime_ci;
+          SQL
+          # Prove the bootstrap user IS superuser (so the test's skip is honest),
+          # then prove the new role is not.
+          test "$(psql -h 127.0.0.1 -U um_ci -d um_ci -tAc "SELECT rolsuper FROM pg_roles WHERE rolname='um_ci'")" = "t"
+          test "$(psql -h 127.0.0.1 -U um_ci -d um_ci -tAc "SELECT rolsuper FROM pg_roles WHERE rolname='um_runtime_ci'")" = "f"
+      # GUARD (independent review finding): `go test -run '<regex>'` exits 0 with
+      # "no tests to run" when the regex stops matching, so a gate step silently goes green
+      # after a rename. This wrapper requires at least one test to have actually RUN and
+      # PASSED, and fails if the gate was SKIPPED (an unset opt-in env var would otherwise
+      # count as green).
+      - name: Install the gate runner
+        run: |
+          cat > "$RUNNER_TEMP/run_gate.sh" <<'GATE'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if ! out="$(go test -count=1 -v -timeout "${GATE_TIMEOUT:-600s}" -run "$1" "${2:-./internal/store}" 2>&1)"; then
+            echo "$out"
+            echo "GATE FAILED: go test exited non-zero"; exit 1
+          fi
+          echo "$out"
+          # Require at least one PASS. This catches BOTH failure modes at once:
+          #   - the regex stopped matching after a rename (nothing ran at all),
+          #   - every matching test skipped because an opt-in env var was unset (an
+          #     all-skip result has no PASS). A package where some tests pass and some
+          #     are legitimately opt-in still passes, which is what we want.
+          if ! grep -q -- '--- PASS' <<<"$out"; then
+            echo "GATE FAILED: no test PASSED for -run '$1' (renamed away, or every matching test skipped)"; exit 1
+          fi
+          GATE
+          chmod +x "$RUNNER_TEMP/run_gate.sh"
+
+      - name: verify durability settings are what the Center requires
+        run: |
+          set -euo pipefail
+          PGPASSWORD=um_ci_password psql -h 127.0.0.1 -U um_ci -d um_ci -tAc "show fsync" | grep -qx on
+          PGPASSWORD=um_ci_password psql -h 127.0.0.1 -U um_ci -d um_ci -tAc "show synchronous_commit" | grep -qx on
+          PGPASSWORD=um_ci_password psql -h 127.0.0.1 -U um_ci -d um_ci -tAc "show full_page_writes" | grep -qx on
+      - run: go build -trimpath ./...
+      - run: go vet ./...
+      # Every behaviour suite, now on PostgreSQL (the harness switches engine on
+      # UM_TEST_POSTGRES_DSN).
+      - name: full suite on PostgreSQL
+        run: go test -count=1 -timeout 30m ./...
+      - name: PostgreSQL parity and migration gates
+        run: GATE_TIMEOUT=1800s bash "$RUNNER_TEMP/run_gate.sh" 'TestPostgres|TestMigration' ./internal/store
+      - name: install a PostgreSQL 17 client matching the service container
+        run: |
+          set -euo pipefail
+          # The runner ships an older pg_dump, and pg_dump refuses to dump a NEWER
+          # server ("server version mismatch"), so install the matching major.
+          sudo install -d /usr/share/postgresql-common/pgdg
+          # A transport blip fetching the PGDG key must not red the whole
+          # PostgreSQL gate (it has done so repeatedly). Retry in a LOOP rather
+          # than relying on curl's own --retry, and fall back to the runner's
+          # already-present client if the repository stays unreachable.
+          key_ok=0
+          for attempt in 1 2 3 4 5 6; do
+            if sudo curl -fsSL --connect-timeout 20 --max-time 120 \
+                -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+                https://www.postgresql.org/media/keys/ACCC4CF8.asc; then
+              key_ok=1; break
+            fi
+            echo "key fetch attempt ${attempt} failed; sleeping"; sleep 10
+          done
+          if [ "$key_ok" -ne 1 ]; then
+            echo '::warning::PGDG key unreachable; using the runner-provided client'
+            if [ -x /usr/lib/postgresql/17/bin/pg_dump ]; then
+              # Keep going so the version check below still runs; the drill will use
+              # whatever matching client the image provides.
+              /usr/lib/postgresql/17/bin/pg_dump --version
+              exit 0
+            fi
+            exit 1
+          fi
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
+            https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo $VERSION_CODENAME)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq -o Acquire::Retries=5
+          # `pg_verifybackup` shells out to `pg_waldump`, which ships in the SERVER
+          # package (postgresql-17) rather than in postgresql-client-17. Without it the
+          # physical-backup gate fails with "pg_waldump is needed by pg_verifybackup".
+          sudo apt-get install -y -qq -o Acquire::Retries=5 postgresql-client-17 postgresql-17
+          /usr/lib/postgresql/17/bin/pg_dump --version
+      # E5.1's PHYSICAL backup clause, which this repo previously never attempted: an
+      # independent review pointed out that `pg_verifybackup` ships in the
+      # `postgresql-client-17` package installed above, so "not available in this build"
+      # was true of the local Windows portable build but NOT of CI. Here it is actually run:
+      # a real `pg_basebackup` of the running cluster, then `pg_verifybackup` against it.
+      # E6.1 — the ROLE MATRIX GATE, on a genuinely EMPTY database, using the documented
+      # deploy order. An independent review found that NO workflow ran `roles.sql` or the
+      # role-matrix test at all, which is precisely why a fresh-deploy over-grant survived
+      # review: the script aborted on a missing relation and the revoke never ran.
+      #
+      # So this step provisions a brand-new database in the documented order
+      # (roles.sql FIRST, then the migrator applies the schema) and then asserts, executably,
+      # that the serving role cannot touch the forensic set.
+      # E6.1 — THE ROLE MATRIX ON A FRESHLY PROVISIONED DATABASE, IN THE DOCUMENTED ORDER.
+      #
+      # An earlier revision of this step applied the schema as the SUPERUSER `um_ci` while its
+      # own comment claimed the migrator did it. That made the gate vacuous: the runtime role
+      # ended with ZERO table privileges ('sel=0 ins=0 upd=0 del=0'), so every "cannot
+      # UPDATE/DELETE" assertion passed for the wrong reason. A gate that is green on an
+      # unusable database is worse than no gate.
+      #
+      # It therefore now:
+      #   1. creates an empty database,
+      #   2. runs roles.sql on it (documented first step),
+      #   3. applies the schema AS `umc_migrator` (SET ROLE, the documented second step),
+      #   4. re-runs roles.sql so the forensic triggers attach to the new relations,
+      #   5. asserts the SERVING role can still mutate what it needs (positive case), and
+      #   6. asserts the forensic set refuses misuse as that same role.
+      - name: role matrix on a fresh database (E6.1)
+        env:
+          UM_E_FORENSIC_GRANTS: '1'
+          UM_E_SUPERUSER_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/um_roles?sslmode=disable
+          UM_RUNTIME_DSN: postgres://umc_runtime:ci_rt_pw@127.0.0.1:5432/um_roles?sslmode=disable
+          # E6.1: the SECOND credential. The Center holds both; the boundary is what each one
+          # can do ON ITS OWN. A gate that only provisions `umc_runtime` cannot tell the split
+          # apart from a single-role deployment.
+          UM_E_SECURITY_DSN: postgres://umc_security:ci_sec_pw@127.0.0.1:5432/um_roles?sslmode=disable
+          UM_E_MIGRATOR_DSN: postgres://umc_migrator:ci_mg_pw@127.0.0.1:5432/um_roles?sslmode=disable
+          UM_E_ROLE_PASSWORDS: runtime=ci_rt_pw;security=ci_sec_pw;migrator=ci_mg_pw;backup=ci_bk_pw;restore=ci_rs_pw;readonly_ops=ci_ro_pw
+          UM_E_ROLE_MATRIX: '1'
+          UM_E_GRANT_MATRIX: '1'
+          UM_E_APPLY_MATRIX: '1'
+          UM_E_SPLIT_POOLS: '1'
+        run: |
+          set -euo pipefail
+          export PGPASSWORD=um_ci_password
+          psql -h 127.0.0.1 -U um_ci -d um_ci -v ON_ERROR_STOP=1 <<'SQL'
+          DROP DATABASE IF EXISTS um_roles;
+          CREATE DATABASE um_roles;
+          SQL
+          ROLES="$GITHUB_WORKSPACE/um/deploy/postgres/roles.sql"
+          SCHEMA="$GITHUB_WORKSPACE/um/internal/store/schema_postgres.sql"
+          # 2. roles.sql FIRST, on an EMPTY database (the documented step 1).
+          psql -h 127.0.0.1 -U um_ci -d um_roles -v ON_ERROR_STOP=1 -q \
+            -v umc_runtime_password=ci_rt_pw -v umc_security_password=ci_sec_pw \
+            -v umc_migrator_password=ci_mg_pw \
+            -v umc_backup_password=ci_bk_pw -v umc_restore_password=ci_rs_pw \
+            -v umc_readonly_ops_password=ci_ro_pw -v app_schema=public -f "$ROLES"
+          echo "roles.sql ran clean on an EMPTY database"
+          # 3. the MIGRATOR applies the schema — not the superuser. This is the step the
+          #    previous version got wrong, and it is what makes the default privileges real.
+          psql -h 127.0.0.1 -U um_ci -d um_roles -v ON_ERROR_STOP=1 -q \
+            -c "SET ROLE umc_migrator" -f "$SCHEMA"
+          psql -h 127.0.0.1 -U um_ci -d um_roles -v ON_ERROR_STOP=1 -q \
+            -c "INSERT INTO pg_schema_migrations(version,applied_at,description) VALUES (1,1,'ci') ON CONFLICT DO NOTHING;"
+          # 4. re-run roles.sql so the forensic triggers attach to the now-existing tables.
+          psql -h 127.0.0.1 -U um_ci -d um_roles -v ON_ERROR_STOP=1 -q \
+            -v umc_runtime_password=ci_rt_pw -v umc_security_password=ci_sec_pw \
+            -v umc_migrator_password=ci_mg_pw \
+            -v umc_backup_password=ci_bk_pw -v umc_restore_password=ci_rs_pw \
+            -v umc_readonly_ops_password=ci_ro_pw -v app_schema=public -f "$ROLES"
+          # 4b. E6.1: APPLY THE PRIVILEGE MATRIX, through the real migration path.
+          #
+          # roles.sql deliberately grants NO table privileges any more: the per-table matrix in
+          # `pg_grants.go` is the single source of truth, and it is installed by the migrator
+          # (migration 5, re-applied after every later migration). Without this step the serving
+          # role would have nothing at all, which is the fail-closed default working as designed
+          # — and would also make every deny assertion below pass for the wrong reason.
+          UM_E_MIGRATOR_DSN="postgres://umc_migrator:ci_mg_pw@127.0.0.1:5432/um_roles?sslmode=disable" \
+            bash "$RUNNER_TEMP/run_gate.sh" 'TestMigratorAppliesTheGrantMatrix' ./internal/store
+          # Non-vacuity guard AND the boundary itself, in one query. The old version of this
+          # check required `runtime UPDATE >= 30 tables`, which the matrix deliberately makes
+          # impossible: the serving role no longer updates the purge, lifecycle or identity
+          # tables at all. Asserting a big number would now either force the grants back open or
+          # be quietly lowered until it proved nothing.
+          CENSUS=$(psql -h 127.0.0.1 -U um_ci -d um_roles -tAc "
+            SELECT count(*) FILTER (WHERE has_table_privilege('umc_runtime', c.oid,'UPDATE'))::text
+                ||'/'||count(*) FILTER (WHERE has_table_privilege('umc_runtime', c.oid,'INSERT')
+                                        OR has_table_privilege('umc_runtime', c.oid,'UPDATE')
+                                        OR has_table_privilege('umc_runtime', c.oid,'DELETE'))::text
+            FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='public' AND c.relkind='r'")
+          echo "runtime UPDATE / write grants: $CENSUS tables"
+          test "${CENSUS%%/*}" -ge 10 || { echo "GATE FAILED: the serving role can UPDATE only $CENSUS; the deployment would not serve"; exit 1; }
+          test "${CENSUS##*/}" -ge 20 || { echo "GATE FAILED: the serving role can write only $CENSUS; the deployment would not serve"; exit 1; }
+          # The authorisation chain must be UNWRITABLE by the serving role. This is the property
+          # the whole gate exists for, so it is asserted on the shipped tables by name rather
+          # than inferred from a count.
+          CHAIN=$(psql -h 127.0.0.1 -U um_ci -d um_roles -tAc "
+            SELECT count(*) FROM unnest(ARRAY['umc_users','umc_sessions','umc_preauth',
+                       'umc_recovery_codes','umc_totp_counters','umc_user_event_scopes','umc_meta',
+                       'purge_ops','purge_confirmations','purge_tombstones','event_catalog',
+                       'security_replay_state','event_graveyard']) t(name)
+            WHERE has_table_privilege('umc_runtime', t.name, 'INSERT')
+               OR has_table_privilege('umc_runtime', t.name, 'UPDATE')
+               OR has_table_privilege('umc_runtime', t.name, 'DELETE')")
+          echo "runtime write grants on the authorisation chain: $CHAIN (must be 0)"
+          test "$CHAIN" -eq 0 || { echo "GATE FAILED: the serving role can write $CHAIN authorisation table(s); a stolen serving credential could manufacture its own authorisation"; exit 1; }
+          # 5+6. behavioural assertions as the real serving role, and as the security role.
+          bash "$RUNNER_TEMP/run_gate.sh" \
+            'TestServingRoleCanStillMutateOrdinaryTables|TestForensicAbsoluteRelationsRefuseUpdateAndDelete|TestAdminAuditRetentionDeleteBelongsToTheSecurityRole|TestForgedPurgeStateCannotUnlockForensicDeletion|TestForgedReceiptIsRefused|TestServingRoleCannotForgeAnIdentity|TestConsumedReceiptStillAuthorisesAPurge|TestSplitPoolsServeTheWholeProduct|TestGrantMatrixIsApplied' \
+            ./internal/store
+          # NOTE ON TEST SELECTION: this gate runs against ONE shared `public` schema, so tests
+          # that assert exact global row counts (e.g. "event_purged audit rows == 1") are NOT
+          # included — they need per-test isolation and would fail for that reason alone. What
+          # this gate proves is exactly what needs the real schema: that the shipped triggers
+          # exist and behave, that the serving role can still do its job, and that retention and
+          # purge keep working. Those are the properties that private-schema tests cannot see.
+          #
+          # F6: the shipped enforcement only exists in the REAL schema. Every other test runs
+          # in a private per-test schema (um_t_<suffix>) where the production triggers do not
+          # exist, so those green results cannot see it. This gate runs the retention and purge
+          # tests against the actual `public` schema of a database provisioned by the shipped
+          # files, which is the only way to prove the guarantees hold where they are installed.
+          psql -h 127.0.0.1 -U um_ci -d um_ci -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS um_pub" \
+            || true
+          psql -h 127.0.0.1 -U um_ci -d um_ci -v ON_ERROR_STOP=1 -c "CREATE DATABASE um_pub"
+          # E6.1: `um_pub` is provisioned the SAME way as `um_roles` — roles.sql, the schema AS
+          # the migrator, roles.sql again, then the matrix — because three of the tests below
+          # assert as the real `umc_runtime` and `umc_security` roles. Before this, they had no
+          # DSN to connect with, so `openRuntimeAndAdmin` SKIPPED them; `run_gate.sh` only
+          # requires one PASS in the group, so the gate stayed green while three of its eight
+          # tests proved nothing at all. A gate whose required half is skipped is worse than no
+          # gate: it reports the guarantee as covered.
+          psql -h 127.0.0.1 -U um_ci -d um_pub -v ON_ERROR_STOP=1 -q \
+            -v umc_runtime_password=ci_rt_pw -v umc_security_password=ci_sec_pw \
+            -v umc_migrator_password=ci_mg_pw \
+            -v umc_backup_password=ci_bk_pw -v umc_restore_password=ci_rs_pw \
+            -v umc_readonly_ops_password=ci_ro_pw -v app_schema=public -f "$ROLES"
+          psql -h 127.0.0.1 -U um_ci -d um_pub -v ON_ERROR_STOP=1 -q \
+            -c "SET ROLE umc_migrator" -f "$SCHEMA"
+          psql -h 127.0.0.1 -U um_ci -d um_pub -v ON_ERROR_STOP=1 -q \
+            -c "INSERT INTO pg_schema_migrations(version,applied_at,description) VALUES (1,1,'ci') ON CONFLICT DO NOTHING;"
+          psql -h 127.0.0.1 -U um_ci -d um_pub -v ON_ERROR_STOP=1 -q \
+            -v umc_runtime_password=ci_rt_pw -v umc_security_password=ci_sec_pw \
+            -v umc_migrator_password=ci_mg_pw \
+            -v umc_backup_password=ci_bk_pw -v umc_restore_password=ci_rs_pw \
+            -v umc_readonly_ops_password=ci_ro_pw -v app_schema=public -f "$ROLES"
+          UM_E_APPLY_MATRIX=1 \
+            UM_E_MIGRATOR_DSN="postgres://umc_migrator:ci_mg_pw@127.0.0.1:5432/um_pub?sslmode=disable" \
+            bash "$RUNNER_TEMP/run_gate.sh" 'TestMigratorAppliesTheGrantMatrix' ./internal/store
+          UM_E_TEST_PUBLIC_SCHEMA=1 \
+            UM_E_FORENSIC_GRANTS='1' \
+            UM_E_SUPERUSER_DSN="postgres://um_ci:um_ci_password@127.0.0.1:5432/um_pub?sslmode=disable" \
+            UM_RUNTIME_DSN="postgres://umc_runtime:ci_rt_pw@127.0.0.1:5432/um_pub?sslmode=disable" \
+            UM_E_SECURITY_DSN="postgres://umc_security:ci_sec_pw@127.0.0.1:5432/um_pub?sslmode=disable" \
+            UM_TEST_POSTGRES_DSN="postgres://um_ci:um_ci_password@127.0.0.1:5432/um_pub?sslmode=disable" \
+            GATE_TIMEOUT=900s bash "$RUNNER_TEMP/run_gate.sh" \
+              'TestB2RetentionRunsBoundedAndLatestFK|TestImmutableTriggerSetMatchesContract|TestPurgeExceptionAllowsMappingDelete|TestServingRoleCanStillMutateOrdinaryTables|TestForensicAbsoluteRelationsRefuseUpdateAndDelete|TestAdminAuditRecentRowsAreProtected|TestRetentionAndPurgePathsStillWork|TestRouteMappingPurgeDeleteBelongsToTheSecurityRole' \
+              ./internal/store
+          # And the five-role matrix, as the bootstrap superuser (it provisions from roles.sql).
+          UM_TEST_POSTGRES_DSN="postgres://um_ci:um_ci_password@127.0.0.1:5432/um_roles?sslmode=disable" \
+            bash "$RUNNER_TEMP/run_gate.sh" 'TestRoleMatrixIsEnforced' ./internal/store
+
+      - name: physical base backup + pg_verifybackup (E5.1)
+        run: |
+          set -euo pipefail
+          BIN=/usr/lib/postgresql/17/bin
+          test -x "$BIN/pg_basebackup" || { echo "pg_basebackup missing"; exit 1; }
+          test -x "$BIN/pg_verifybackup" || { echo "pg_verifybackup missing"; exit 1; }
+          "$BIN/pg_basebackup" --version
+          "$BIN/pg_verifybackup" --version
+          # The service container ships a pg_hba.conf with no `replication` entry, so a
+          # base backup is refused ("no pg_hba.conf entry for replication connection from
+          # host 172.18.0.1"). Grant it INSIDE the container, then reload over SQL (which the
+          # runner can already do as the bootstrap superuser).
+          CONTAINER="$(docker ps --format '{{.ID}} {{.Image}}' | awk '/postgres/{print $1; exit}')"
+          if [ -z "$CONTAINER" ]; then
+            echo "GATE FAILED: no postgres service container found; cannot grant replication"; exit 1
+          fi
+          echo "postgres service container: $CONTAINER"
+          docker exec -u root "$CONTAINER" bash -c '
+            PGDATA="$(ls -d /var/lib/postgresql/*/docker 2>/dev/null | head -n1)"
+            if [ -z "$PGDATA" ]; then PGDATA=/var/lib/postgresql/data; fi
+            echo "PGDATA=$PGDATA"
+            echo "host replication all 0.0.0.0/0 scram-sha-256" >> "$PGDATA/pg_hba.conf"
+            echo "host replication all ::1/128 scram-sha-256" >> "$PGDATA/pg_hba.conf"
+            tail -n 3 "$PGDATA/pg_hba.conf"
+          '
+          PGPASSWORD=um_ci_password psql -h 127.0.0.1 -U um_ci -d um_ci -tAc "SELECT pg_reload_conf()"
+          sleep 2
+          OUT="$RUNNER_TEMP/basebackup"
+          rm -rf "$OUT"
+          # A real non-superuser-requirement path: use the bootstrap superuser because this
+          # job's cluster has no REPLICATION role (the role matrix gate provisions one
+          # elsewhere). The point of THIS step is the artifact + verification, not privilege
+          # separation.
+          PGPASSWORD=um_ci_password "$BIN/pg_basebackup" \
+            -h 127.0.0.1 -U um_ci -D "$OUT" -X stream -c fast -F plain
+          test -s "$OUT/backup_manifest" || { echo "no backup_manifest produced"; exit 1; }
+          # The decisive assertion: pg_verifybackup must ACCEPT the artifact we just took.
+          "$BIN/pg_verifybackup" "$OUT"
+          echo "pg_verifybackup accepted the base backup"
+          # Non-vacuity: a TAMPERED artifact must be REJECTED. Without this, "verify passed"
+          # would be indistinguishable from "verify does nothing".
+          TAMPERED="$RUNNER_TEMP/basebackup-tampered"
+          rm -rf "$TAMPERED"
+          cp -a "$OUT" "$TAMPERED"
+          # Append a byte to a data file so its checksum no longer matches the manifest.
+          DATAFILE="$(find "$TAMPERED" -name '*.gz' -o -name 'pg_filenode.map' | head -n 1)"
+          if [ -z "$DATAFILE" ]; then DATAFILE="$(find "$TAMPERED" -type f -name 'PG_VERSION' | head -n 1)"; fi
+          printf 'tampered\n' >> "$DATAFILE"
+          if "$BIN/pg_verifybackup" "$TAMPERED" >/dev/null 2>&1; then
+            echo "pg_verifybackup ACCEPTED a tampered backup: verification is not effective"; exit 1
+          fi
+          echo "pg_verifybackup rejected the tampered backup (verification is effective)"
+
+      - name: backup mechanics and restore drill (E3)
+        env:
+          UM_E_BACKUP: '1'
+          UM_PG_BIN_DIR: /usr/lib/postgresql/17/bin
+        run: |
+          set -euo pipefail
+          # Two dedicated databases: a populated source and an EMPTY restore target.
+          export PGPASSWORD=um_ci_password
+          psql -h 127.0.0.1 -U um_ci -d um_ci -v ON_ERROR_STOP=1 <<'SQL'
+          DROP DATABASE IF EXISTS um_backup_src;
+          DROP DATABASE IF EXISTS um_backup_dst;
+          CREATE DATABASE um_backup_src OWNER um_ci;
+          CREATE DATABASE um_backup_dst OWNER um_ci;
+          SQL
+          export UM_TEST_POSTGRES_DSN="postgres://um_ci:um_ci_password@127.0.0.1:5432/um_backup_src?sslmode=disable"
+          export UM_TEST_POSTGRES_RESTORE_DSN="postgres://um_ci:um_ci_password@127.0.0.1:5432/um_backup_dst?sslmode=disable"
+          # TestManifestRecordsPartitionedParents is named explicitly because the `TestBackup`
+          # pattern does not match it, and it covers a gap that pattern never saw: since
+          # migration 2 the six telemetry tables are partitioned PARENTS, and the manifest
+          # query filtered relkind='r', so it recorded no row count for snapshots,
+          # report_metrics, report_events, report_event_reports, traffic_observation_reports
+          # or traffic_observations — the tables a restore most needs to compare.
+          bash "$RUNNER_TEMP/run_gate.sh" \
+            'TestBackup|TestManifestRecordsPartitionedParents' ./internal/backup
+      - name: retention and maintenance gates
+        env:
+          UM_E_RETENTION: '1'
+        run: bash "$RUNNER_TEMP/run_gate.sh" 'TestPostgresRetention|TestPostgresMaintenance|TestPostgresDiskPressure' ./internal/store
+      - name: capacity measurement, breakdown and rev-7 traffic (E1)
+        env:
+          UM_E_CAPACITY: '1'
+        # The traffic measurement is named TestPostgresTrafficCapacityMeasurement, which
+        # the previous `-run 'TestPostgresCapacity'` regex did NOT match — so the
+        # "measured" traffic figure had never actually run in CI. Anchor the alternation
+        # explicitly.
+        run: GATE_TIMEOUT=1800s bash "$RUNNER_TEMP/run_gate.sh" 'TestPostgresCapacity|TestPostgresTrafficCapacity' ./internal/store
+      - name: database-outage honesty (E6)
+        env:
+          # Use the service superuser for provisioning + the DSN: creating a throwaway
+          # database needs CREATEDB, which the non-superuser runtime role deliberately
+          # does not have.
+          UM_E_DB_DOWN_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/um_ci_dbdown?sslmode=disable
+          PGADMIN_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/postgres?sslmode=disable
+        # Prove the System page alarms honestly when the database is unreachable, and
+        # that disk pressure never reports a false "normal" during the outage.
+        run: |
+          set -euo pipefail
+          psql "$PGADMIN_DSN" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS um_ci_dbdown' || true
+          psql "$PGADMIN_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE um_ci_dbdown'
+          bash "$RUNNER_TEMP/run_gate.sh" 'TestSystemStatusAlarmsWhenDatabaseIsUnreachable' ./internal/management
+      - name: restore quarantine rehearsal (E3, capstone)
+        env:
+          UM_E_CAPSTONE: '1'
+          UM_TEST_POSTGRES_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/um_ci_capstone?sslmode=disable
+          PGADMIN_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/postgres?sslmode=disable
+          UM_PG_BIN_DIR: /usr/lib/postgresql/17/bin
+        # The strongest E3 evidence was manual-only. Run it: a real Center must refuse to
+        # serve after a rewind that lost a revocation the external ledger still proves,
+        # and it must refuse for reasons=pending_security_replay specifically.
+        run: |
+          set -euo pipefail
+          psql "$PGADMIN_DSN" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS um_ci_capstone' || true
+          psql "$PGADMIN_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE um_ci_capstone'
+          GATE_TIMEOUT=900s bash "$RUNNER_TEMP/run_gate.sh" 'TestCapstoneRestoreQuarantine' ./cmd/um-center
+
+      - name: PostgreSQL lab verification helpers
+        env:
+          # The Go tests migrate into PRIVATE per-test schemas, so the public schema of
+          # the shared CI database has no Center tables. These helpers assert against the
+          # public schema (which is what a real Center database looks like), so give them
+          # their own migrated database instead of pointing at the shared one.
+          PGADMIN_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/postgres?sslmode=disable
+          UM_TEST_POSTGRES_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/um_ci_labverify?sslmode=disable
+          UM_PG_BIN_DIR: /usr/lib/postgresql/17/bin
+        # These tests guard the lab's PostgreSQL reader shape AND the CI wiring itself;
+        # they were never wired into any workflow, so the guard could not catch a typo.
+        run: |
+          set -euo pipefail
+          psql "$PGADMIN_DSN" -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS um_ci_labverify' || true
+          psql "$PGADMIN_DSN" -v ON_ERROR_STOP=1 -c 'CREATE DATABASE um_ci_labverify'
+          psql "$UM_TEST_POSTGRES_DSN" -v ON_ERROR_STOP=1 -q -f "$GITHUB_WORKSPACE/um/internal/store/schema_postgres.sql"
+          # Run the file directly: `unittest discover` requires an importable package,
+          # and um/deploy/lab is a plain script directory (no __init__.py). Anchor the
+          # path on GITHUB_WORKSPACE because this job runs with cwd=um/.
+          cd "$GITHUB_WORKSPACE/um/deploy/lab"
+          python3 um_lt_pg_verify_test.py
+
+      - name: soak gate (E4, shortened for CI)
+        env:
+          UM_E_SOAK: '1'
+          UM_E_SOAK_SECONDS: '120'
+        run: GATE_TIMEOUT=900s bash "$RUNNER_TEMP/run_gate.sh" 'TestPostgresSoak' ./internal/store
+      - name: lock ordering under contention (E2, contract 13 §6)
+        # Proves the documented lock order survives real contention with ZERO deadlocks,
+        # and first proves the 40P01 detector itself works (otherwise the gate could pass
+        # without detecting anything).
+        run: bash "$RUNNER_TEMP/run_gate.sh" 'TestLockOrder|TestDeadlockDetector|TestNoTransactionTakesTwoBootLocks|TestPurgeAndEnrollDoNotDeadlock' ./internal/store
+
+      - name: load, concurrency and ambiguous-commit gates (E4)
+        env:
+          UM_E_LOAD: '1'
+        run: GATE_TIMEOUT=1200s bash "$RUNNER_TEMP/run_gate.sh" 'TestPostgresConcurrentIngest|TestPostgresIngestUnderQueryPressure|TestPostgresAmbiguousCommit' ./internal/store
+
   race:
     name: linux-race
     runs-on: ubuntu-24.04

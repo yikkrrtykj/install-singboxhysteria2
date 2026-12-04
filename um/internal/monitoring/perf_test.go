@@ -66,7 +66,7 @@ func TestMonitoringPerformance(t *testing.T) {
 		t.Skip("set UM_D_PERF=1 to run the real-SQLite monitoring performance test")
 	}
 	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, "private", "perf.db"))
+	st, err := store.OpenSQLite(filepath.Join(dir, "private", "perf.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

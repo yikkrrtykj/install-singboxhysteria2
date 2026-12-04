@@ -433,7 +433,9 @@ func (s *Store) CreateEvent(ctx context.Context, eventID, displayName string, no
 	if err != nil {
 		return EventRecord{}, err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	// E6.1: creating an event writes the lifecycle row that retention later reads to decide
+	// when the event's history may be deleted, so it runs on the security pool.
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return EventRecord{}, fmt.Errorf("store: begin event create: %w", err)
 	}
@@ -469,7 +471,7 @@ func (s *Store) CreateEvent(ctx context.Context, eventID, displayName string, no
 		}
 		return EventRecord{}, fmt.Errorf("store: create event catalog: %w", err)
 	}
-	if _, err := appendLedgerTx(ctx, tx, now, "event_created", eventID, ledgerDetailHash(name)); err != nil {
+	if _, err := appendLedgerTx(ctx, tx, s, now, "event_created", eventID, ledgerDetailHash(name)); err != nil {
 		return EventRecord{}, err
 	}
 	if err := appendAuditFromContextTxFields(ctx, tx, "ok", "event", eventID); err != nil {
@@ -493,7 +495,8 @@ func (s *Store) RenameEvent(ctx context.Context, eventID, displayName string, no
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	// E6.1: `display_name` lives on the lifecycle row, which the serving role may not write.
+	tx, err := s.sec().BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: begin event rename: %w", err)
 	}
@@ -961,7 +964,7 @@ func (s *Store) RevokeEnrollToken(ctx context.Context, eventID, tokenHash string
 		return ErrTokenUsed
 	}
 	actor := auditActorFromContext(ctx, "admin")
-	if _, err := appendLedgerTx(ctx, tx, now, "enroll_token_revoked", eventID,
+	if _, err := appendLedgerTx(ctx, tx, s, now, "enroll_token_revoked", factTargetEventToken(eventID, tokenHash),
 		ledgerDetailHash(tokenHash+"|"+actor)); err != nil {
 		return err
 	}
@@ -1023,7 +1026,7 @@ func (s *Store) SetAlias(ctx context.Context, eventID, targetType, targetKey, di
 		return Alias{}, fmt.Errorf("store: begin alias write: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := (&Tx{tx: tx}).EventActiveTx(ctx, eventID); err != nil {
+	if _, err := (&Tx{tx: tx, dialect: s.dialect, store: s}).EventActiveTx(ctx, eventID); err != nil {
 		return Alias{}, err
 	}
 	if targetType == AliasTargetNode {
@@ -1145,7 +1148,7 @@ func (s *Store) DeleteAlias(ctx context.Context, eventID, targetType, targetKey,
 		return fmt.Errorf("store: begin alias delete: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := (&Tx{tx: tx}).EventActiveTx(ctx, eventID); err != nil {
+	if _, err := (&Tx{tx: tx, dialect: s.dialect, store: s}).EventActiveTx(ctx, eventID); err != nil {
 		return err
 	}
 	result, err := tx.ExecContext(ctx,

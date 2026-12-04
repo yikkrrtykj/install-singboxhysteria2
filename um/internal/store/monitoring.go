@@ -125,7 +125,10 @@ func monitoringScopeClause(column string, scope []string) (string, []any) {
 		return "", nil
 	}
 	if len(scope) == 0 {
-		return "0", nil
+		// Deny-all. Must be a PORTABLE boolean: PostgreSQL rejects a bare integer in an
+		// AND expression ("argument of AND must be type boolean"), the same defect class
+		// already fixed for the traffic scope.
+		return "1=0", nil
 	}
 	placeholders := make([]string, len(scope))
 	args := make([]any, len(scope))

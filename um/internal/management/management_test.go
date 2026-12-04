@@ -52,11 +52,7 @@ func writeProtected(t *testing.T, path string, data []byte) {
 func startB4Center(t *testing.T) *b4Center {
 	t.Helper()
 	dir := t.TempDir()
-	db := filepath.Join(dir, "private", "center.db")
-	st, err := store.Open(db)
-	if err != nil {
-		t.Fatal(err)
-	}
+	st := store.OpenForTestOnly(t)
 	schemas, err := schema.Load(contractsDir)
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +100,7 @@ func startB4Center(t *testing.T) *b4Center {
 		t.Fatal(err)
 	}
 	cfg := center.Config{IngestAddr: "127.0.0.1:0", AdminAddr: "127.0.0.1:0",
-		DBPath: db, ContractDir: contractsDir, RateLimitPerSecond: -1, AdminAPI: api}
+		DBPath: store.EngineLabelForTest(st), ContractDir: contractsDir, RateLimitPerSecond: -1, AdminAPI: api}
 	srv, err := center.NewServer(cfg, svc)
 	if err != nil {
 		t.Fatal(err)

@@ -122,6 +122,13 @@ func (s *Store) CreateEnrollToken(ctx context.Context, tokenHash, eventID, nodeC
 	if expiresAt <= now {
 		return invalidArgument("expires_at", "must be in the future")
 	}
+	// Disk pressure: a token is the first half of admitting a permanent new data stream, so it
+	// is refused at the same rung as the enrolment itself. Refusing only at `Enroll` would let an
+	// operator mint a token under pressure and then discover at redemption time that it cannot be
+	// used — the worst moment, because the node is already on site. See disk_pressure.go.
+	if err := s.admitNewNode(); err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: begin enrollment token: %w", err)
@@ -130,7 +137,7 @@ func (s *Store) CreateEnrollToken(ctx context.Context, tokenHash, eventID, nodeC
 	if err := lockCapacity(ctx, tx); err != nil {
 		return err
 	}
-	if _, err := ensureEventActiveTx(ctx, tx, eventID, now); err != nil {
+	if _, err := s.ensureEventActiveTx(ctx, tx, eventID, now); err != nil {
 		return err
 	}
 	if err := checkNodeQuotaTx(ctx, tx, eventID); err != nil {
@@ -145,7 +152,7 @@ func (s *Store) CreateEnrollToken(ctx context.Context, tokenHash, eventID, nodeC
 		}
 		return fmt.Errorf("store: create enrollment token: %w", err)
 	}
-	if _, err := appendLedgerTx(ctx, tx, now, "enroll_token_created", eventID, ledgerDetailHash(tokenHash+"|"+nodeClass)); err != nil {
+	if _, err := appendLedgerTx(ctx, tx, s, now, "enroll_token_created", eventID, ledgerDetailHash(tokenHash+"|"+nodeClass)); err != nil {
 		return err
 	}
 	if err := appendAuditFromContextTxFields(ctx, tx, "ok", "enroll_token", eventID); err != nil {
@@ -168,6 +175,12 @@ func (s *Store) Enroll(ctx context.Context, tokenHash, nodeClass, hostOS, public
 	}
 	if !hostMatchesClass(nodeClass, hostOS) {
 		return EnrolledIdentity{}, ErrTokenScopeMismatch
+	}
+	// Disk pressure: enrolment creates a node that will produce data for as long as it exists,
+	// so it is a permanent capacity commitment and is refused at the stop rung. See
+	// disk_pressure.go. Judged before the transaction opens so a refusal costs nothing.
+	if err := s.admitNewNode(); err != nil {
+		return EnrolledIdentity{}, err
 	}
 	pubRaw, err := base64.RawURLEncoding.DecodeString(publicKey)
 	if err != nil || len(pubRaw) != 32 {
@@ -227,7 +240,7 @@ func (s *Store) Enroll(ctx context.Context, tokenHash, nodeClass, hostOS, public
 		// insert) must not be consumed or create a node with an invalid response.
 		return EnrolledIdentity{}, ErrTokenInvalid
 	}
-	if _, err := ensureEventActiveTx(ctx, tx, tokenEvent, now); err != nil {
+	if _, err := s.ensureEventActiveTx(ctx, tx, tokenEvent, now); err != nil {
 		return EnrolledIdentity{}, err
 	}
 	if err := checkNodeQuotaTx(ctx, tx, tokenEvent); err != nil {
@@ -264,7 +277,7 @@ func (s *Store) Enroll(ctx context.Context, tokenHash, nodeClass, hostOS, public
 	if err := insertNodeConfig(ctx, tx, cfg); err != nil {
 		return EnrolledIdentity{}, err
 	}
-	if _, err := appendLedgerTx(ctx, tx, now, "node_enrolled", nodeID,
+	if _, err := appendLedgerTx(ctx, tx, s, now, "node_enrolled", nodeID,
 		ledgerDetailHash(tokenEvent+"|"+nodeClass+"|"+keyID)); err != nil {
 		return EnrolledIdentity{}, err
 	}
@@ -503,7 +516,7 @@ func (t *Tx) AbortRotationTx(ctx context.Context, nodeID, nonce string, now int6
 		RotationAborted, nodeID, nonce); err != nil {
 		return fmt.Errorf("store: abort rotation: %w", err)
 	}
-	if _, err := appendLedgerTx(ctx, t.tx, now, "rotation_aborted", nodeID, ledgerDetailHash(nonce+"|"+r.NewKeyID)); err != nil {
+	if _, err := appendLedgerTx(ctx, t.tx, t.store, now, "rotation_aborted", nodeID, ledgerDetailHash(nonce+"|"+r.NewKeyID), t.op); err != nil {
 		return err
 	}
 	return nil
@@ -513,7 +526,7 @@ func (t *Tx) AbortRotationTx(ctx context.Context, nodeID, nonce string, now int6
 // It must be used instead of Store.AppendLedger while a transaction is open (the
 // store has one SQLite writer connection).
 func (t *Tx) AppendLedger(ctx context.Context, at int64, kind, subject, detailSHA string) error {
-	_, err := appendLedgerTx(ctx, t.tx, at, kind, subject, detailSHA)
+	_, err := appendLedgerTx(ctx, t.tx, t.store, at, kind, subject, detailSHA, t.op)
 	return err
 }
 
@@ -580,7 +593,7 @@ func (t *Tx) CreateRotationTx(ctx context.Context, r RotationRecord, newPublicKe
 		}
 		return fmt.Errorf("store: create rotation: %w", err)
 	}
-	if _, err := appendLedgerTx(ctx, t.tx, r.CreatedAt, "rotation_started", r.NodeID, ledgerDetailHash(r.Nonce+"|"+keyID)); err != nil {
+	if _, err := appendLedgerTx(ctx, t.tx, t.store, r.CreatedAt, "rotation_started", r.NodeID, ledgerDetailHash(r.Nonce+"|"+keyID), t.op); err != nil {
 		return err
 	}
 	return nil
@@ -621,7 +634,7 @@ func (t *Tx) ConfirmRotationTx(ctx context.Context, nodeID, nonce string, now in
 	}
 	r.State = RotationConfirmed
 	r.ConfirmedAt = &now
-	if _, err := appendLedgerTx(ctx, t.tx, now, "rotation_confirmed", nodeID, ledgerDetailHash(nonce+"|"+r.NewKeyID)); err != nil {
+	if _, err := appendLedgerTx(ctx, t.tx, t.store, now, "rotation_confirmed", nodeID, ledgerDetailHash(nonce+"|"+r.NewKeyID), t.op); err != nil {
 		return RotationRecord{}, err
 	}
 	return r, nil
@@ -662,7 +675,7 @@ func (s *Store) AbortExpiredRotations(ctx context.Context, now int64) (int, erro
 			RotationAborted, e.node, e.nonce); err != nil {
 			return 0, err
 		}
-		if _, err := appendLedgerTx(ctx, tx, now, "rotation_aborted", e.node,
+		if _, err := appendLedgerTx(ctx, tx, s, now, "rotation_aborted", e.node,
 			ledgerDetailHash(e.nonce)); err != nil {
 			return 0, err
 		}
@@ -707,7 +720,7 @@ func (s *Store) RevokeNode(ctx context.Context, nodeID string, now int64) error 
 		return fmt.Errorf("store: abort node rotations: %w", err)
 	}
 	actor := auditActorFromContext(ctx, "admin")
-	if _, err := appendLedgerTx(ctx, tx, now, "node_revoked", nodeID, ledgerDetailHash(actor)); err != nil {
+	if _, err := appendLedgerTx(ctx, tx, s, now, "node_revoked", nodeID, ledgerDetailHash(actor)); err != nil {
 		return err
 	}
 	if err := appendAuditFromContextTxFields(ctx, tx, "ok", "node", eventID); err != nil {
@@ -748,7 +761,7 @@ func (s *Store) RevokeKey(ctx context.Context, nodeID, keyID string, now int64) 
 		RotationAborted, nodeID, keyID, keyID, RotationAwaitingProof); err != nil {
 		return fmt.Errorf("store: abort key rotation: %w", err)
 	}
-	if _, err := appendLedgerTx(ctx, tx, now, "key_revoked", nodeID, ledgerDetailHash(keyID)); err != nil {
+	if _, err := appendLedgerTx(ctx, tx, s, now, "key_revoked", factTargetNodeKey(nodeID, keyID), ledgerDetailHash(keyID)); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -896,7 +909,7 @@ func (s *Store) GetNodeConfig(ctx context.Context, nodeID string) (NodeConfig, e
 		return NodeConfig{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	return (&Tx{tx: tx}).ConfigTx(ctx, nodeID)
+	return (&Tx{tx: tx, dialect: s.dialect}).ConfigTx(ctx, nodeID)
 }
 
 // UpdateNodeConfig applies an admin config update and increments config_version.
@@ -911,7 +924,7 @@ func (s *Store) UpdateNodeConfig(ctx context.Context, nodeID string, sources map
 		return NodeConfig{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	t := &Tx{tx: tx}
+	t := &Tx{tx: tx, dialect: s.dialect}
 	node, err := t.NodeTx(ctx, nodeID)
 	if err != nil {
 		return NodeConfig{}, err
@@ -963,7 +976,7 @@ func (s *Store) UpdateNodeConfig(ctx context.Context, nodeID string, sources map
 		nodeID, node.EventID, cfg.ConfigVersion, now, string(src), string(tagsJSON), cfg.CadenceSeconds, cfg.DeviceSalt); err != nil {
 		return NodeConfig{}, fmt.Errorf("store: insert config history: %w", err)
 	}
-	if _, err := appendLedgerTx(ctx, tx, now, "config_update", nodeID, ledgerDetailHash(fmt.Sprintf("v%d", cfg.ConfigVersion))); err != nil {
+	if _, err := appendLedgerTx(ctx, tx, s, now, "config_update", nodeID, ledgerDetailHash(fmt.Sprintf("v%d", cfg.ConfigVersion))); err != nil {
 		return NodeConfig{}, err
 	}
 	if err := appendAuditFromContextTxFields(ctx, tx, "ok", "node_config", node.EventID); err != nil {
@@ -1080,7 +1093,27 @@ func ledgerDetailHash(value string) string {
 }
 
 // appendLedgerTx appends a security-ledger entry inside an existing transaction.
-func appendLedgerTx(ctx context.Context, tx *sql.Tx, at int64, kind, subject, detailSHA string) (string, error) {
+// appendLedgerTx writes one security fact. It writes BOTH the in-database mirror
+// (participating in the caller's transaction) and — when a ledger appender is
+// wired — the independent ledger, which is fsynced before the caller commits.
+//
+// DURABLE-ACK ORDERING: if the independent append fails the mutation is aborted,
+// so the Center can never report a security change the authority did not record.
+// The reverse (ledger written, DB commit fails) is safe: the fact stays pending and
+// the restore gate quarantines.
+//
+// RETRY SAFETY (E2.6): the optional `ops` argument carries the stable operation
+// identity of the logical write this fact belongs to. A caller inside a retried
+// transaction MUST pass it (`t.op`, or the `op` handed to the attempt closure). When it
+// is supplied, an appender that supports idempotent append recognises a replay of a fact
+// it already made durable and does not write a second line — so replaying a transaction
+// that failed after the ledger fsync cannot fork the authority. Omitting it is only
+// correct for a write that is never retried; the fact is then appended unconditionally.
+func appendLedgerTx(ctx context.Context, tx *sql.Tx, store *Store, at int64, kind, subject, detailSHA string, ops ...txOperation) (string, error) {
+	op := txOperation{ID: newOperationID(), At: at}
+	if len(ops) > 0 {
+		op = ops[0]
+	}
 	prev := ledgerGenesisHash
 	err := tx.QueryRowContext(ctx, `SELECT entry_hash FROM security_ledger ORDER BY seq DESC LIMIT 1`).Scan(&prev)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -1092,7 +1125,26 @@ func appendLedgerTx(ctx context.Context, tx *sql.Tx, at int64, kind, subject, de
 		at, kind, subject, detailSHA, prev, hash); err != nil {
 		return "", fmt.Errorf("store: append ledger entry: %w", err)
 	}
+	if store != nil && store.ledgerAppender != nil {
+		if err := store.appendIndependentFact(op, at, kind, subject, detailSHA); err != nil {
+			return "", fmt.Errorf("store: append independent security ledger: %w", err)
+		}
+	}
 	return hash, nil
+}
+
+// appendIndependentFact forwards one fact to the independent ledger, using the
+// idempotent entry point when the appender provides one.
+//
+// The production appender (*ledger.Ledger) implements AppendFactOnce, so a replay of an
+// operation whose fact already reached disk is a no-op. A test double that only
+// implements the older contract still works: it gets the plain append, which is what it
+// has always received.
+func (s *Store) appendIndependentFact(op txOperation, at int64, kind, subject, detailSHA string) error {
+	if idem, ok := s.ledgerAppender.(idempotentLedgerAppender); ok {
+		return idem.AppendFactOnce(op.ID, at, kind, subject, detailSHA)
+	}
+	return s.ledgerAppender.AppendFact(at, kind, subject, detailSHA)
 }
 
 // ReportDisposition is the payload-level disposition returned after transport
@@ -1137,6 +1189,59 @@ func (s *Store) ApplyIngest(
 	if _, err := numericToInt64("seq", a.Seq); err != nil {
 		return protocol.Result{}, "", err
 	}
+	// Disk pressure is judged BEFORE any transaction opens, so a refusal costs nothing and
+	// cannot leave a half-written attempt behind. See disk_pressure.go.
+	if err := s.admitIngest(); err != nil {
+		return protocol.Result{}, "", err
+	}
+	op := newTxOperation()
+	var (
+		outResult      protocol.Result
+		outDisposition ReportDisposition
+	)
+	// conflictErr carries a DECIDED protocol refusal out of the attempt, exactly as
+	// ApplyTransport does: a conflict is not a failed transaction, and the caller needs the
+	// outcome to answer the node. A transaction FAILURE still returns no Result at all.
+	var conflictErr error
+	err := s.runBoundedWrite(ctx, op, func(ctx context.Context, op txOperation) error {
+		res, disp, err := s.applyIngestOnce(ctx, op, nodeID, a, precheck, apply)
+		outResult, outDisposition = res, disp
+		if err != nil {
+			var conflict *TransportConflictError
+			if errors.As(err, &conflict) {
+				conflictErr = err
+				return nil
+			}
+			return err
+		}
+		return nil
+	}, func(ctx context.Context) (bool, error) {
+		return s.landedWrite(ctx, nodeID, a)
+	})
+	if conflictErr != nil {
+		return outResult, outDisposition, conflictErr
+	}
+	if err != nil {
+		return protocol.Result{}, "", err
+	}
+	return outResult, outDisposition, nil
+}
+
+// applyIngestOnce runs exactly one attempt of ApplyIngest inside its own transaction.
+//
+// It is separated from the retry engine so that a replay re-runs EVERYTHING: the
+// authorization precheck, the configuration read, the protocol evaluation and the
+// payload callback. A replay therefore re-decides authorization and identity against the
+// new transaction rather than inheriting a decision made by the aborted one — which is
+// what contract 13 §7.3 requires and what makes retrying an authenticated write safe.
+func (s *Store) applyIngestOnce(
+	ctx context.Context,
+	op txOperation,
+	nodeID string,
+	a protocol.Attempt,
+	precheck func(*Tx) error,
+	apply func(*Tx) (ReportDisposition, error),
+) (protocol.Result, ReportDisposition, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return protocol.Result{}, "", fmt.Errorf("store: begin ingest transaction: %w", err)
@@ -1147,7 +1252,7 @@ func (s *Store) ApplyIngest(
 			_ = tx.Rollback()
 		}
 	}()
-	t := &Tx{tx: tx}
+	t := &Tx{tx: tx, dialect: s.dialect, store: s, op: op}
 	if precheck != nil {
 		if err := precheck(t); err != nil {
 			return protocol.Result{}, "", err
@@ -1182,7 +1287,25 @@ func (s *Store) ApplyIngest(
 		if err != nil {
 			return protocol.Result{}, "", err
 		}
-		now := nowUnix()
+		// The write-time clock is the OPERATION's clock, fixed before the first
+		// attempt. Recomputing it per attempt would let a replay stamp the same
+		// security fact with a different timestamp, which the ledger could not
+		// recognise as a repeat and would therefore append twice.
+		now := op.At
+		// Contract 13 §6 fixes the lock order: nodes (2) BEFORE node_boot (3). Take the
+		// nodes row FIRST so this transaction acquires locks in the documented order.
+		//
+		// Rationale (stated accurately): this is a CONSISTENCY fix, not a bug fix. No
+		// deadlock was ever observed here in production — an apparent soak deadlock
+		// turned out to be `pg_stat_database.deadlocks` being a cluster-cumulative
+		// counter polluted by another test that deliberately induces one. The reason to
+		// align anyway is that event-scoped purge updates EVERY node of an event in a
+		// single statement (b2_purge.go), so a consistent nodes-before-node_boot order
+		// across all paths reduces the chance of a future cycle.
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE nodes SET last_seen_at=? WHERE node_id=?`, now, nodeID); err != nil {
+			return protocol.Result{}, "", fmt.Errorf("store: update node last seen: %w", err)
+		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO node_boot(node_id,highest_gen,boot_id,last_seq,last_fingerprint,updated_at)
 			 VALUES(?,?,?,?,?,?)
@@ -1204,13 +1327,9 @@ func (s *Store) ApplyIngest(
 		if err := recordSeq(ctx, tx, nodeID, a.Gen, a.BootID, a.Seq, a.Fingerprint, now); err != nil {
 			return protocol.Result{}, "", err
 		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE nodes SET last_seen_at=? WHERE node_id=?`, now, nodeID); err != nil {
-			return protocol.Result{}, "", fmt.Errorf("store: update node last seen: %w", err)
-		}
 		if result.AuditGap && current.HighestGen > 0 {
-			if _, err := appendLedgerTx(ctx, tx, now, "boot_generation_gap", nodeID,
-				ledgerDetailHash(fmt.Sprintf("%d->%d", current.HighestGen, a.Gen))); err != nil {
+			if _, err := appendLedgerTx(ctx, tx, s, now, "boot_generation_gap", nodeID,
+				ledgerDetailHash(fmt.Sprintf("%d->%d", current.HighestGen, a.Gen)), op); err != nil {
 				return protocol.Result{}, "", err
 			}
 		}
@@ -1232,7 +1351,7 @@ func (s *Store) ApplyIngest(
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return protocol.Result{}, "", fmt.Errorf("store: commit ingest transaction: %w", err)
+		return protocol.Result{}, "", fmt.Errorf("store: commit ingest transaction: %w", markAmbiguousCommit(err))
 	}
 	committed = true
 	return result, disposition, nil
@@ -1263,19 +1382,52 @@ func (t *Tx) StoreSnapshotTx(ctx context.Context, rec SnapshotRecord) (ReportDis
 	if latestCollected.Valid && rec.CollectedAt <= latestCollected.Int64 {
 		disposition = DispositionStaleIgnored
 	}
-	res, err := t.tx.ExecContext(ctx,
-		`INSERT INTO snapshots(node_id,event_id,node_class,report_id,collected_at,received_at,body_sha256,payload_json)
-		 VALUES(?,?,?,?,?,?,?,?)`,
-		rec.NodeID, rec.EventID, rec.NodeClass, rec.ReportID, rec.CollectedAt, rec.ReceivedAt, rec.BodySHA256, rec.Payload)
+	var id int64
+	insertSQL := `INSERT INTO snapshots(node_id,event_id,node_class,report_id,collected_at,received_at,body_sha256,payload_json)
+		 VALUES(?,?,?,?,?,?,?,?)`
+	if t.dialect == dialectPostgres {
+		// PostgreSQL has no last_insert_rowid(); the identity is returned by the
+		// same statement, inside the same transaction.
+		//
+		// ON CONFLICT DO NOTHING is essential here, not an optimisation: in
+		// PostgreSQL ANY error inside a transaction aborts it, so catching the
+		// duplicate after the fact (the SQLite pattern below) would leave the
+		// transaction in a failed state and every later statement in this ingest —
+		// including the durable high-water commit — would return 503 instead of the
+		// frozen `duplicate` disposition. With DO NOTHING the statement is a no-op
+		// and the transaction stays usable.
+		//
+		// The conflict target changed with partitioning (migration 2): a unique
+		// constraint on a partitioned table must contain the partition key, so the
+		// target is (node_id, report_id, collected_at) rather than (node_id,
+		// report_id). That still catches a replay of the SAME report (a replay
+		// carries the same collected_at). A reused report_id with a DIFFERENT
+		// collected_at is caught by the global `report_dedupe` row, which is
+		// inserted earlier in this same transaction and is not partitioned — that
+		// is the ADR §12.2 enforcement point, not this constraint.
+		err = t.tx.QueryRowContext(ctx,
+			insertSQL+" ON CONFLICT (node_id, report_id, collected_at) DO NOTHING RETURNING id",
+			rec.NodeID, rec.EventID, rec.NodeClass, rec.ReportID, rec.CollectedAt, rec.ReceivedAt,
+			rec.BodySHA256, rec.Payload).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			// The row already exists: this is the duplicate disposition, and the
+			// transaction is still healthy so the caller may continue.
+			return DispositionDuplicate, nil
+		}
+	} else {
+		var res sql.Result
+		res, err = t.tx.ExecContext(ctx, insertSQL,
+			rec.NodeID, rec.EventID, rec.NodeClass, rec.ReportID, rec.CollectedAt, rec.ReceivedAt,
+			rec.BodySHA256, rec.Payload)
+		if err == nil {
+			id, err = res.LastInsertId()
+		}
+	}
 	if err != nil {
 		if isUniqueViolation(err) {
 			return DispositionDuplicate, nil
 		}
 		return "", fmt.Errorf("store: insert snapshot: %w", err)
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return "", err
 	}
 	// Record the latest authenticated snapshot agent.version evidence. This is
 	// capability metadata only (never authorization on its own): the center uses

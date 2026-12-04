@@ -95,7 +95,12 @@ func (scope TrafficEventScope) clause(column string) (string, []any) {
 		return "", nil
 	}
 	if len(scope.EventIDs) == 0 {
-		return "0", nil
+		// Deny-all. This must be a PORTABLE boolean expression: PostgreSQL rejects a
+		// bare integer as an AND operand ("argument of AND must be type boolean,
+		// not type integer") whereas SQLite accepts it, so "0" turned a legitimate
+		// empty-scope query into a 503 on the production engine instead of returning
+		// an empty result. "1=0" is boolean in both.
+		return "1=0", nil
 	}
 	placeholders := make([]string, len(scope.EventIDs))
 	args := make([]any, len(scope.EventIDs))
@@ -245,7 +250,7 @@ func (s *Store) GetLastAgentVersion(ctx context.Context, nodeID string) (string,
 		return "", err
 	}
 	defer func() { _ = tx.Rollback() }()
-	return (&Tx{tx: tx}).LastAgentVersionTx(ctx, nodeID)
+	return (&Tx{tx: tx, dialect: s.dialect, store: s}).LastAgentVersionTx(ctx, nodeID)
 }
 
 // insertTrafficObservationTx persists one normalized observation inside the
@@ -260,43 +265,88 @@ func (t *Tx) insertTrafficObservationTx(ctx context.Context, rec SnapshotRecord,
 	if err := validateTrafficObservationRecord(rec, obs); err != nil {
 		return err
 	}
-	res, err := t.tx.ExecContext(ctx,
-		`INSERT OR IGNORE INTO traffic_observation_reports(
-			node_id,event_id,report_id,snapshot_id,source,source_epoch,sequence,
-			observed_at,collected_at,received_at,availability,freshness,
-			active_connections,rate_window_seconds,counter_scope,exactness,bytes_estimate)
-		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	reportArgs := []any{
 		rec.NodeID, rec.EventID, rec.ReportID, snapshotID, obs.Source, obs.SourceEpoch, obs.Sequence,
 		obs.ObservedAt, obs.CollectedAt, obs.ReceivedAt, obs.Availability, obs.Freshness,
 		nullableInt64(obs.ActiveConnections), nullableFloat64(obs.RateWindowSeconds),
-		obs.CounterScope, obs.Exactness, obs.BytesEstimate)
-	if err != nil {
-		return fmt.Errorf("store: insert traffic observation report: %w", err)
+		obs.CounterScope, obs.Exactness, obs.BytesEstimate,
 	}
-	inserted, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("store: read traffic observation insert: %w", err)
+	var reportRowID int64
+	inserted := int64(1)
+	if t.dialect == dialectPostgres {
+		// ON CONFLICT DO NOTHING ... RETURNING yields no row when the report was
+		// already stored, which is exactly the SQLite RowsAffected()==0 signal.
+		err := t.tx.QueryRowContext(ctx,
+			`INSERT INTO traffic_observation_reports(
+			node_id,event_id,report_id,snapshot_id,source,source_epoch,sequence,
+			observed_at,collected_at,received_at,availability,freshness,
+			active_connections,rate_window_seconds,counter_scope,exactness,bytes_estimate)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		 ON CONFLICT (node_id, report_id, collected_at) DO NOTHING
+		 RETURNING report_row_id`, reportArgs...).Scan(&reportRowID)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			inserted = 0
+		case err != nil:
+			return fmt.Errorf("store: insert traffic observation report: %w", err)
+		}
+	} else {
+		res, err := t.tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO traffic_observation_reports(
+			node_id,event_id,report_id,snapshot_id,source,source_epoch,sequence,
+			observed_at,collected_at,received_at,availability,freshness,
+			active_connections,rate_window_seconds,counter_scope,exactness,bytes_estimate)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, reportArgs...)
+		if err != nil {
+			return fmt.Errorf("store: insert traffic observation report: %w", err)
+		}
+		if inserted, err = res.RowsAffected(); err != nil {
+			return fmt.Errorf("store: read traffic observation insert: %w", err)
+		}
+		if inserted > 0 {
+			if reportRowID, err = res.LastInsertId(); err != nil {
+				return fmt.Errorf("store: read traffic observation row id: %w", err)
+			}
+		}
 	}
 	if inserted == 0 {
 		// Same (node, report) already stored: do not duplicate per-inbound rows.
 		return nil
 	}
-	reportRowID, err := res.LastInsertId()
-	if err != nil {
-		return fmt.Errorf("store: read traffic observation row id: %w", err)
-	}
 	for _, inbound := range obs.Inbounds {
-		if _, err := t.tx.ExecContext(ctx,
-			`INSERT INTO traffic_observations(
-				report_row_id,node_id,event_id,inbound_tag,kind,observed_at,availability,quality,
-				uplink_observed_lower_bound_bytes,downlink_observed_lower_bound_bytes,
-				uplink_observed_rate_bps,downlink_observed_rate_bps,active_connections)
-			 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			reportRowID, rec.NodeID, rec.EventID, inbound.InboundTag, inbound.Kind, inbound.ObservedAt,
-			inbound.Availability, inbound.Quality,
-			nullableInt64(inbound.UplinkObservedLowerBoundBytes), nullableInt64(inbound.DownlinkObservedLowerBoundBytes),
-			nullableFloat64(inbound.UplinkObservedRateBps), nullableFloat64(inbound.DownlinkObservedRateBps),
-			inbound.ActiveConnections); err != nil {
+		// `collected_at` is the partition key on PostgreSQL (migration 2), so it is
+		// part of traffic_observations there. The SQLite schema stays at v17 — it is
+		// the compatibility oracle, not the production engine, and bumping its
+		// version would break the documented v17 → PostgreSQL migration contract —
+		// so the column exists only on PostgreSQL and the insert is written per
+		// dialect rather than pretending the two schemas are identical.
+		var err error
+		if t.dialect == dialectPostgres {
+			_, err = t.tx.ExecContext(ctx,
+				`INSERT INTO traffic_observations(
+					report_row_id,node_id,event_id,collected_at,inbound_tag,kind,observed_at,availability,quality,
+					uplink_observed_lower_bound_bytes,downlink_observed_lower_bound_bytes,
+					uplink_observed_rate_bps,downlink_observed_rate_bps,active_connections)
+				 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				reportRowID, rec.NodeID, rec.EventID, obs.CollectedAt, inbound.InboundTag, inbound.Kind, inbound.ObservedAt,
+				inbound.Availability, inbound.Quality,
+				nullableInt64(inbound.UplinkObservedLowerBoundBytes), nullableInt64(inbound.DownlinkObservedLowerBoundBytes),
+				nullableFloat64(inbound.UplinkObservedRateBps), nullableFloat64(inbound.DownlinkObservedRateBps),
+				inbound.ActiveConnections)
+		} else {
+			_, err = t.tx.ExecContext(ctx,
+				`INSERT INTO traffic_observations(
+					report_row_id,node_id,event_id,inbound_tag,kind,observed_at,availability,quality,
+					uplink_observed_lower_bound_bytes,downlink_observed_lower_bound_bytes,
+					uplink_observed_rate_bps,downlink_observed_rate_bps,active_connections)
+				 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				reportRowID, rec.NodeID, rec.EventID, inbound.InboundTag, inbound.Kind, inbound.ObservedAt,
+				inbound.Availability, inbound.Quality,
+				nullableInt64(inbound.UplinkObservedLowerBoundBytes), nullableInt64(inbound.DownlinkObservedLowerBoundBytes),
+				nullableFloat64(inbound.UplinkObservedRateBps), nullableFloat64(inbound.DownlinkObservedRateBps),
+				inbound.ActiveConnections)
+		}
+		if err != nil {
 			return fmt.Errorf("store: insert traffic observation: %w", err)
 		}
 		if obs.SourceEpoch == zeroTrafficSourceEpoch || inbound.ObservedAt <= 0 || !trafficInboundHasMeasuredValues(inbound) {
@@ -338,12 +388,7 @@ func (t *Tx) insertTrafficObservationTx(ctx context.Context, rec SnapshotRecord,
 		// trafficMaxEpochsPerBucket epoch samples for this exact bucket window.
 		// Retained rows keep their own source_epoch; nothing is merged/differenced.
 		if _, err := t.tx.ExecContext(ctx,
-			`DELETE FROM traffic_observation_buckets
-			 WHERE node_id=? AND inbound_tag=? AND bucket_start=?
-			   AND rowid NOT IN (
-				SELECT rowid FROM traffic_observation_buckets
-				WHERE node_id=? AND inbound_tag=? AND bucket_start=?
-				ORDER BY observed_at DESC, sequence DESC, rowid DESC LIMIT ?)`,
+			bucketEpochCapSQL(t.dialect),
 			rec.NodeID, inbound.InboundTag, bucketStart,
 			rec.NodeID, inbound.InboundTag, bucketStart, trafficMaxEpochsPerBucket); err != nil {
 			return fmt.Errorf("store: bound traffic bucket epochs: %w", err)
@@ -351,17 +396,49 @@ func (t *Tx) insertTrafficObservationTx(ctx context.Context, rec SnapshotRecord,
 	}
 	// Keep a bounded recent raw ring per node (64 reports). Older reports are
 	// already represented by their 15-minute lower-bound bucket, so dropping the
-	// raw row (and its per-inbound child rows via ON DELETE CASCADE) cannot lose
-	// a distinct history sample. The node's latest row is always retained.
+	// raw row cannot lose a distinct history sample. The node's latest row is
+	// always retained.
+	//
+	// Partitioning removed the ON DELETE CASCADE from traffic_observations to
+	// traffic_observation_reports (ADR §12.2 consequence 2), so the children are
+	// deleted explicitly in the same statement pair. The order matters: children
+	// first, otherwise the ring would briefly hold a report whose observations are
+	// gone but whose own row still claims to describe them.
+	const ringKeep = 64
+	if _, err := t.tx.ExecContext(ctx,
+		`DELETE FROM traffic_observations
+		 WHERE node_id=? AND report_row_id NOT IN (
+			SELECT report_row_id FROM traffic_observation_reports
+			WHERE node_id=? ORDER BY collected_at DESC, report_row_id DESC LIMIT `+itoa(ringKeep)+`)`,
+		rec.NodeID, rec.NodeID); err != nil {
+		return fmt.Errorf("store: prune traffic raw ring children: %w", err)
+	}
 	if _, err := t.tx.ExecContext(ctx,
 		`DELETE FROM traffic_observation_reports
 		 WHERE node_id=? AND report_row_id NOT IN (
 			SELECT report_row_id FROM traffic_observation_reports
-			WHERE node_id=? ORDER BY collected_at DESC, report_row_id DESC LIMIT 64)`,
+			WHERE node_id=? ORDER BY collected_at DESC, report_row_id DESC LIMIT `+itoa(ringKeep)+`)`,
 		rec.NodeID, rec.NodeID); err != nil {
 		return fmt.Errorf("store: prune traffic raw ring: %w", err)
 	}
 	return nil
+}
+
+// itoa renders a small positive constant for embedding in SQL where a bind
+// parameter is not allowed (a LIMIT in a subquery would work, but keeping the
+// bound literal makes the two ring-prune statements identical in shape).
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
 }
 
 func trafficInboundHasMeasuredValues(inbound TrafficInboundRecord) bool {
@@ -714,6 +791,13 @@ func (s *Store) QueryTrafficHistory(ctx context.Context, scope TrafficEventScope
 	if err := validateTrafficQuery(&query, true); err != nil {
 		return nil, false, err
 	}
+	// Disk pressure: this is the one read that scans a whole historical range rather than a
+	// bounded latest-state set. Under pressure it is PAUSED rather than answered with an empty
+	// result — an empty page would read as "no traffic was recorded", which is a false statement
+	// about the data. See disk_pressure.go.
+	if err := s.admitLargeQuery("traffic history"); err != nil {
+		return nil, false, err
+	}
 	scopeClause, scopeArgs := scope.clause("o.event_id")
 	filterClause, filterArgs := trafficFilterSQL(query, "o")
 	where := "WHERE o.observed_at >= ? AND o.observed_at <= ?"
@@ -861,18 +945,15 @@ func (s *Store) SeedTrafficObservationForTest(ctx context.Context, rec SnapshotR
 	if payload == nil {
 		payload = []byte("{}")
 	}
-	res, err := tx.ExecContext(ctx,
+	var snapshotID int64
+	if err := tx.QueryRowContext(ctx,
 		`INSERT INTO snapshots(node_id,event_id,node_class,report_id,collected_at,received_at,body_sha256,payload_json)
-		 VALUES(?,?,?,?,?,?,?,?)`,
-		rec.NodeID, rec.EventID, "linux_vps", rec.ReportID, rec.CollectedAt, rec.ReceivedAt, rec.BodySHA256, payload)
-	if err != nil {
+		 VALUES(?,?,?,?,?,?,?,?) RETURNING id`,
+		rec.NodeID, rec.EventID, "linux_vps", rec.ReportID, rec.CollectedAt, rec.ReceivedAt,
+		rec.BodySHA256, payload).Scan(&snapshotID); err != nil {
 		return fmt.Errorf("store: seed snapshot: %w", err)
 	}
-	snapshotID, err := res.LastInsertId()
-	if err != nil {
-		return err
-	}
-	t := &Tx{tx: tx}
+	t := &Tx{tx: tx, dialect: s.dialect, store: s}
 	if err := t.insertTrafficObservationTx(ctx, rec, snapshotID); err != nil {
 		return err
 	}

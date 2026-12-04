@@ -29,7 +29,7 @@ func TestB4PurgeConfirmed50kResume(t *testing.T) {
 	if _, err := s.db.ExecContext(ctx,
 		`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < 50005)
 		 INSERT INTO report_events(node_id,event_id,report_id,collected_at,received_at,event_id_json,event_at,kind,severity,details_json)
-		 SELECT ?,?,printf('r-%06d',n),?,?,printf('e-%06d',n),?,'agent_started','info','{}' FROM seq`,
+		 SELECT ?,?,'r-' || substr('000000' || n, -6),?,?,'e-' || substr('000000' || n, -6),?,'agent_started','info','{}' FROM seq`,
 		id.NodeID, eventID, now, now, now); err != nil {
 		t.Fatalf("seed 50k event rows: %v", err)
 	}
