@@ -1,0 +1,98 @@
+{
+  "log": {
+    "disabled": false,
+    "level": "info",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "tag": "dns-local",
+        "type": "local"
+      }
+    ]
+  },
+  "route": {
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "network": "udp",
+        "port": 443,
+        "action": "reject"
+      }
+    ]
+  },
+  "inbounds": [
+    {
+      "type": "vless",
+      "tag": "vless-in",
+      "listen": "::",
+      "listen_port": 8443,
+      "users": [
+        {
+          "name": "legacy",
+          "uuid": "6f8b1e2c-4a3d-4f52-9c1e-2d7a5b8c9d01",
+          "flow": "xtls-rprx-vision"
+        }
+      ],
+      "tls": {
+        "enabled": true,
+        "server_name": "www.example.com",
+        "reality": {
+          "enabled": true,
+          "handshake": {
+            "server": "www.example.com",
+            "server_port": 443
+          },
+          "private_key": "PRIVATEKEYBASE64==",
+          "short_id": [
+            "0123456789abcdef",
+            "fedcba9876543210"
+          ]
+        }
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "hy2-in",
+      "listen": "::",
+      "listen_port": 8444,
+      "ignore_client_bandwidth": true,
+      "users": [
+        {
+          "name": "legacy",
+          "password": "hunter2pass"
+        }
+      ],
+      "tls": {
+        "enabled": true,
+        "alpn": [
+          "h3"
+        ],
+        "certificate_path": "/root/sbox/self-cert/cert.pem",
+        "key_path": "/root/sbox/self-cert/private.key"
+      }
+    }
+  ],
+  "services": [
+    {
+      "type": "api",
+      "tag": "monitor-api",
+      "listen": "127.0.0.1",
+      "listen_port": 9091,
+      "secret": "secret-token-abc"
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "direct",
+      "domain_resolver": {
+        "server": "dns-local",
+        "strategy": "ipv4_only"
+      }
+    }
+  ]
+}
