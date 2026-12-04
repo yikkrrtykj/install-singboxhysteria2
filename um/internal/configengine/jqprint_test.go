@@ -3,6 +3,7 @@ package configengine
 import (
 	"bytes"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -382,10 +383,14 @@ func TestRedactNameTruncatesOnRuneBoundary(t *testing.T) {
 }
 
 // TestEveryParsedNumberIsPrintable is the invariant that replaced the sentinel: whatever
-// Parse ACCEPTS, Marshal must render as valid JSON that Parse accepts again. This matters
-// because the printer's output is a candidate file the Shell engine would commit, and a
-// candidate containing a non-JSON placeholder would fail at the next step instead of at
-// this one.
+// Parse ACCEPTS, Marshal must render as valid JSON that Parse accepts again, AND that
+// denotes the SAME VALUE.
+//
+// The second half is not decoration. The printer's out-of-range fallback is the literal
+// `0`, which parses cleanly, so a "still valid JSON" assertion passes on a number that
+// was silently rewritten to zero. Only the value check catches that. The bound that makes
+// the fallback unreachable lives in Parse (ordered.go), and it covers the coefficient as
+// well as the exponent -- a 5000-digit integer used to slip past the exponent gate alone.
 func TestEveryParsedNumberIsPrintable(t *testing.T) {
 	cases := []string{
 		"0", "-0", "1", "123456789", "-987654321",
@@ -394,6 +399,9 @@ func TestEveryParsedNumberIsPrintable(t *testing.T) {
 		"1e1000", "1e-1000", "1e999999", "1e-999999", "9e999999",
 		"1.7976931348623157e308",
 		"123456789012345678901234567890",
+		// The coefficient bound: exactly at the limit must still work.
+		strings.Repeat("9", maxCoefficientDigits),
+		"0." + strings.Repeat("1", maxCoefficientDigits),
 	}
 	for _, in := range cases {
 		v, err := Parse([]byte(in))
@@ -401,19 +409,33 @@ func TestEveryParsedNumberIsPrintable(t *testing.T) {
 			t.Fatalf("Parse(%q) rejected a number inside the printable range: %v", in, err)
 		}
 		out := MarshalIndent(v)
-		if _, err := Parse(out); err != nil {
+		reparsed, err := Parse(out)
+		if err != nil {
 			t.Fatalf("Parse accepted %q but emitted unprintable JSON %q: %v", in, out, err)
+		}
+		if !EquivalentNumber(in, string(out)) {
+			t.Fatalf("Parse accepted %q but the printer changed its VALUE to %q; "+
+				"a candidate file carrying that would commit a different number",
+				truncateForMessage(in), truncateForMessage(string(out)))
+		}
+		if !Equal(v, reparsed) {
+			t.Fatalf("Parse accepted %q but the printed form does not compare equal to it", in)
 		}
 	}
 
-	// And the bound is enforced at PARSE time, so the printer never sees an exponent it
+	// And the bounds are enforced at PARSE time, so the printer never sees a lexeme it
 	// cannot render. These are rejected, and the rejection carries a position.
 	for _, in := range []string{
 		"1e-9223372036854775808", "1e99999999999", "1e-999999999",
 		"1e1000000000", "1e4000000000000000000000",
+		// One digit past the coefficient bound. Before the bound existed these parsed
+		// and printed as `0`, which is valid JSON -- so nothing failed, and the number
+		// was silently replaced.
+		strings.Repeat("9", maxCoefficientDigits+1),
+		"0." + strings.Repeat("1", maxCoefficientDigits+1),
 	} {
 		if _, err := Parse([]byte(in)); err == nil {
-			t.Errorf("Parse accepted %q whose exponent this engine cannot print", in)
+			t.Errorf("Parse accepted %q whose magnitude this engine cannot print", in)
 		} else {
 			var pe *ParseError
 			if !errors.As(err, &pe) {
@@ -421,4 +443,14 @@ func TestEveryParsedNumberIsPrintable(t *testing.T) {
 			}
 		}
 	}
+}
+
+// truncateForMessage keeps a failure message readable when the value under test is a
+// few thousand digits long.
+func truncateForMessage(s string) string {
+	const max = 48
+	if len(s) <= max {
+		return s
+	}
+	return s[:max] + "...(" + strconv.Itoa(len(s)) + " bytes)"
 }

@@ -74,10 +74,16 @@ import (
 )
 
 // invalidLexeme is returned by formatNumber for a numeric lexeme this printer cannot
-// render as canonical JSON. It is deliberately NOT a valid number: a caller that
-// writes it will produce a file jq rejects, which fails loudly at the next step
-// instead of silently committing a wrong value. No real configuration can carry such
-// a lexeme, so this is a guard against a hostile or hand-corrupted document.
+// render.
+//
+// It is `0` because the printer has no way to signal failure through its signature, and
+// emitting invalid JSON would corrupt the file more visibly than a wrong value would. An
+// earlier comment claimed a caller that wrote this would produce "a file jq rejects,
+// which fails loudly at the next step" -- that was FALSE: `0` is valid JSON, so the
+// failure mode was a SILENTLY WRONG NUMBER. The guard is therefore only safe because
+// Parse refuses every lexeme that could reach it (see coefficientDigits and the exponent
+// bound in ordered.go), which makes this unreachable for any parsed document. It remains
+// reachable for a caller that constructs a Value by hand, and that caller gets `0`.
 const invalidLexeme = "0"
 
 const (

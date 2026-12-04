@@ -384,7 +384,49 @@ func (p *parser) parseNumber() (*Value, error) {
 				Reason: "exponent magnitude exceeds this engine's printable range"}
 		}
 	}
+
+	// Bound the COEFFICIENT for the same reason as the exponent, and this bound was
+	// missing. formatNumber refuses a coefficient longer than maxCoefficientDigits, but
+	// what it returns on refusal is the literal `0` -- which is VALID JSON. So an
+	// unbounded coefficient did not fail loudly at the next step as the comment in
+	// jqprint.go claimed: it silently rewrote the number to zero in the candidate file.
+	// A 5000-digit integer in a hand-edited config was enough to reach it, because only
+	// the exponent was gated here. Gating both makes the invariant jqprint.go states --
+	// "a document that reaches the printer can always be rendered" -- actually true,
+	// and turns a silent corruption into a refused parse.
+	if digits := coefficientDigits(p.src[start:p.pos]); digits > maxCoefficientDigits {
+		return nil, &ParseError{Offset: start,
+			Reason: fmt.Sprintf("number has %d significant digits, over the %d this engine can print",
+				digits, maxCoefficientDigits)}
+	}
 	return &Value{Kind: KindNumber, Number: string(p.src[start:p.pos])}, nil
+}
+
+// coefficientDigits counts the SIGNIFICANT mantissa digits of a numeric lexeme: leading
+// zeros are dropped, trailing zeros are kept, and the sign, decimal point and exponent
+// are ignored.
+//
+// Leading zeros are dropped because that is exactly the quantity the printer bounds
+// (`coeff` after TrimLeft). Counting them here instead would reject `0.000…1` documents
+// the printer renders happily, and the point of this bound is to agree with the printer,
+// not to be stricter than it.
+func coefficientDigits(lexeme []byte) int {
+	n := 0
+	significant := false
+	for _, c := range lexeme {
+		switch {
+		case c == 'e' || c == 'E':
+			return n
+		case c >= '1' && c <= '9':
+			significant = true
+			n++
+		case c == '0':
+			if significant {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 func (p *parser) parseString() (string, error) {
