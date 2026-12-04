@@ -272,14 +272,39 @@ cm_config_engine_mode() { # -> shell | go | invalid
 }
 
 # Resolve the engine binary. Prints its path, or returns 1.
+#
+# TRUST BOUNDARY. This runs inside root-owned processes only: the installer, the root
+# CLI, and the privileged worker whose environment comes from its systemd unit. SB_UM_
+# CONFIG_TXN exists so those callers can name the artifact they just verified, and it is
+# deliberately NOT a way to make the engine resolvable for an unprivileged caller -- such
+# a caller cannot reach these code paths at all.
+#
+# Because the resolved path becomes a privileged executable, it is resolved from ABSOLUTE
+# protected locations only, never from PATH: anything earlier in PATH would answer for the
+# config engine. A candidate that group or others can write is refused, because replacing
+# it would be a privilege escalation dressed up as a configuration change.
 cm_config_engine_bin() {
-    local bin="${SB_UM_CONFIG_TXN:-}"
+    local bin="${SB_UM_CONFIG_TXN:-}" cand="" mode=""
     if [ -z "$bin" ]; then
-        bin="$(command -v um-config-txn 2>/dev/null)" || bin=""
+        for cand in /usr/local/lib/sbox-cm/um-config-txn /usr/local/bin/um-config-txn; do
+            if [ -x "$cand" ]; then
+                bin="$cand"
+                break
+            fi
+        done
     fi
     if [ -z "$bin" ] || [ ! -x "$bin" ]; then
         return 1
     fi
+    case "$(uname -s)" in
+        Linux)
+            mode="$(stat -c %a -- "$bin" 2>/dev/null || true)"
+            if [ -n "$mode" ] && [ $((8#$mode & 8#022)) -ne 0 ]; then
+                warning "配置引擎 $bin 权限为 $mode（组或其他用户可写），拒绝使用"
+                return 1
+            fi
+            ;;
+    esac
     printf '%s' "$bin"
     return 0
 }

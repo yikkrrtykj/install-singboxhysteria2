@@ -54,6 +54,8 @@ jobs:
           bash -n tests/test-config-engine-adapter.sh
           bash -n tests/test-config-engine-locking.sh
           bash -n tests/test-config-engine-interrupt.sh
+          bash -n tests/test-config-engine-packaging.sh
+          bash -n um/scripts/build-release.sh
           bash -n tests/test-existing-api-auth-migration.sh
           bash -n tests/test-journal-time-compat.sh
           bash -n tests/lib/journal-time.sh
@@ -312,6 +314,9 @@ jobs:
         env:
           SB_UM_CONFIG_TXN: ${{ runner.temp }}/um-config-txn
         run: bash tests/test-config-engine-interrupt.sh
+
+      - name: "Packaging (verified artifact, upgrade, rollback, uninstall, reinstall)"
+        run: bash tests/test-config-engine-packaging.sh
 
       # The crash contract must hold on the backend that is about to become the
       # default, not only on the legacy one. This is the same suite as

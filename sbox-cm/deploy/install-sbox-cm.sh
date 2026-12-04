@@ -85,7 +85,91 @@ render_unit() { # <template> <destination>
     fi
 }
 
+# ------------------------------------------------------- config engine (Go) --
+# um-config-txn performs the config transaction steps. It is installed here, next to the
+# worker that calls it, because that is the only tree the privileged side already owns.
+#
+# It is NEVER built on the target and NEVER fetched from an unverified URL: a production
+# host has no Go toolchain, and compiling the code that moves the configuration on the
+# machine whose configuration is being moved is not a deployment, it is a hope. The
+# artifact comes from the release build (um/scripts/build-release.sh), and it is accepted
+# only when its digest and its self-reported version both match what the caller expected.
+#
+# Failure to install the engine is NOT fatal: the worker's shell path still works, and a
+# missing engine makes SB_CONFIG_ENGINE=go fail CLOSED at the first commit rather than
+# silently falling back. What is fatal is installing a binary that cannot be identified,
+# so every identity check below refuses instead of warning.
+install_config_engine() { # <dest_libexec>
+    local dest="$1" src="${SBXCM_UM_CONFIG_TXN:-}" want_version="${SBXCM_UM_CONFIG_TXN_VERSION:-}"
+    local want_sha="${SBXCM_UM_CONFIG_TXN_SHA256:-}" got_version="" got_sha="" staged prev
+
+    if [ -z "$src" ] && [ -f "$SRC_DIR/um-config-txn" ]; then
+        src="$SRC_DIR/um-config-txn"
+    fi
+    if [ -z "$src" ]; then
+        warn "未提供 um-config-txn artifact（SBXCM_UM_CONFIG_TXN），配置引擎未安装"
+        warn "  影响：SB_CONFIG_ENGINE=go 会在第一次提交时 fail-closed，不会回退 Shell"
+        return 0
+    fi
+    [ -f "$src" ] && [ ! -L "$src" ] || die "配置引擎 artifact 不是普通文件: $src"
+    [ -x "$src" ] || die "配置引擎 artifact 不可执行: $src"
+
+    # Identity first, on the artifact as shipped, BEFORE it is placed anywhere the
+    # worker could execute it.
+    got_version="$("$src" version 2>/dev/null | awk '{print $1}')"
+    [ -n "$got_version" ] || die "配置引擎 artifact 无法报告版本（拒绝安装）"
+    [ "$got_version" != "dev" ] || die "配置引擎 artifact 版本为 dev（本地构建，不可部署）"
+    if [ -n "$want_version" ] && [ "$got_version" != "$want_version" ]; then
+        die "配置引擎版本不匹配（期望 $want_version，实际 $got_version）"
+    fi
+    got_sha="$(sha256sum -- "$src" 2>/dev/null | awk '{print $1}')"
+    [ -n "$got_sha" ] || die "无法计算配置引擎 artifact 摘要（拒绝安装）"
+    if [ -n "$want_sha" ]; then
+        [ "$got_sha" = "$want_sha" ] || die "配置引擎 artifact 摘要不匹配（期望 $want_sha，实际 $got_sha）"
+    elif [ -z "${SBXCM_PREFIX:-}" ]; then
+        # A real install has no way to prove the artifact is the published one without a
+        # digest, and "we installed whatever was on disk" is how an unverified binary
+        # becomes a privileged component. Sandbox installs (SBXCM_PREFIX) are exempt
+        # because there is nothing to protect and no published artifact to compare to.
+        die "生产安装必须提供 SBXCM_UM_CONFIG_TXN_SHA256（拒绝安装未校验的二进制）"
+    fi
+
+    # Stage INSIDE the target directory so the final step is a rename, and verify the
+    # staged copy again: the file that will run is the file that was checked.
+    staged="$dest/.um-config-txn.stage.$$"
+    prev="$dest/um-config-txn.prev"
+    install -m 0755 -- "$src" "$staged" || die "暂存配置引擎失败"
+    [ "$(sha256sum -- "$staged" 2>/dev/null | awk '{print $1}')" = "$got_sha" ] \
+        || { rm -f -- "$staged"; die "暂存副本与 artifact 摘要不一致（拒绝安装）"; }
+    [ "$("$staged" version 2>/dev/null | awk '{print $1}')" = "$got_version" ] \
+        || { rm -f -- "$staged"; die "暂存副本报告的版本与 artifact 不一致（拒绝安装）"; }
+
+    if [ -f "$dest/um-config-txn" ] && [ ! -L "$dest/um-config-txn" ]; then
+        # The previous binary is kept so an upgrade can be undone without a rebuild.
+        cp -p -- "$dest/um-config-txn" "$prev" 2>/dev/null \
+            || { rm -f -- "$staged"; die "无法保留上一版配置引擎（拒绝升级）"; }
+    fi
+    if ! mv -f -- "$staged" "$dest/um-config-txn"; then
+        rm -f -- "$staged"
+        die "原子替换配置引擎失败（旧版本未被替换）"
+    fi
+    # Post-move re-check. A rename that landed on a different inode, or a filesystem that
+    # did something other than rename(2) promises, is caught here while the previous
+    # binary is still on disk to restore from.
+    if [ "$(sha256sum -- "$dest/um-config-txn" 2>/dev/null | awk '{print $1}')" != "$got_sha" ]; then
+        if [ -f "$prev" ]; then
+            mv -f -- "$prev" "$dest/um-config-txn" && warn "配置引擎摘要校验失败，已回滚到上一版"
+        else
+            rm -f -- "$dest/um-config-txn"
+        fi
+        die "配置引擎安装后摘要校验失败（已回滚）"
+    fi
+    warn "配置引擎已安装: $dest/um-config-txn ($got_version)"
+    return 0
+}
+
 cmd_install() {
+
     local enable_now=0
     while (($# > 0)); do
         case "$1" in
@@ -173,6 +257,7 @@ cmd_install() {
         "$dest_libexec/lib/client-management.sh" || die "安装共享库失败"
     install -m 0644 "$SRC_DIR/../lib/sbox-cm-state.sh" \
         "$dest_libexec/lib/sbox-cm-state.sh" || die "安装状态库失败"
+    install_config_engine "$dest_libexec"
     # The shared descriptor is the authoritative capability set: fail closed if
     # the installed tree and the shared list ever diverge.
     local rel

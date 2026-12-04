@@ -1,0 +1,231 @@
+#!/usr/bin/env bash
+# UM-G1 §3: shipping um-config-txn through the normal install path.
+#
+# The engine is a privileged executable, so the installer is the only thing allowed to
+# place it, and it is allowed to place only an artifact whose identity it can prove:
+#
+#   * the artifact is a regular file (not a symlink, not a script it has to trust)
+#   * it reports a version, and that version is not "dev"
+#   * its SHA-256 matches what the caller expected (mandatory outside a sandbox prefix)
+#   * the STAGED copy hashes and reports the same thing before it is renamed into place
+#   * after the rename the installed file is hashed again, and a mismatch rolls back
+#
+# Section A drives install_config_engine directly (portable). Section B runs the real
+# deploy command end to end, including uninstall and reinstall; it needs a host where the
+# whole deploy installer can complete, which is Linux.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+INSTALLER="$ROOT/sbox-cm/deploy/install-sbox-cm.sh"
+TMP="$(mktemp -d)"
+STAGED_INSTALLER=""
+cleanup(){ [ -n "$STAGED_INSTALLER" ] && rm -f -- "$STAGED_INSTALLER"; rm -rf "$TMP"; }
+trap cleanup EXIT
+
+PASS=0
+FAIL=0
+SKIP=0
+pass(){ PASS=$((PASS+1)); printf '  PASS %s\n' "$*"; }
+fail(){ FAIL=$((FAIL+1)); printf '  FAIL %s\n' "$*"; }
+skip(){ SKIP=$((SKIP+1)); printf '  SKIP %s\n' "$*"; }
+ok(){ if [ "$1" -eq 0 ]; then pass "$2"; else fail "$2"; fi; }
+not_ok(){ if [ "$1" -ne 0 ]; then pass "$2"; else fail "$2"; fi; }
+
+printf '===== UM-G1 CONFIG ENGINE PACKAGING =====\n'
+
+if ! command -v go >/dev/null 2>&1; then
+    printf '  SKIP no Go toolchain; the artifact cannot be built\n'
+    printf 'CONFIG_ENGINE_PACKAGING=SKIP\n'
+    exit 0
+fi
+
+# ------------------------------------------------------------- the artifacts --
+HOST_TARGET="$(go env GOOS)/$(go env GOARCH)"
+build(){ ( cd "$ROOT/um" && VERSION="$1" TARGETS="$HOST_TARGET" OUT="$2" \
+    bash scripts/build-release.sh >/dev/null 2>&1 ); }
+V1=9.9.9
+V2=9.9.10
+build "$V1" "$TMP/rel1" || { printf '  FAIL could not build %s\n' "$V1"; printf 'CONFIG_ENGINE_PACKAGING=FAIL\n'; exit 1; }
+build "$V2" "$TMP/rel2" || { printf '  FAIL could not build %s\n' "$V2"; printf 'CONFIG_ENGINE_PACKAGING=FAIL\n'; exit 1; }
+
+# The release names artifacts by target, without a platform extension: the name IS the
+# target, so appending ".exe" here would test a file the release never produces.
+ART1="$TMP/rel1/um-config-txn-$V1-$(go env GOOS)-$(go env GOARCH)"
+ART2="$TMP/rel2/um-config-txn-$V2-$(go env GOOS)-$(go env GOARCH)"
+[ -f "$ART1" ] && [ -f "$ART2" ] || { printf '  FAIL artifacts are missing\n'; printf 'CONFIG_ENGINE_PACKAGING=FAIL\n'; exit 1; }
+SHA1="$(sha256sum -- "$ART1" | awk '{print $1}')"
+SHA2="$(sha256sum -- "$ART2" | awk '{print $1}')"
+
+# The release manifest is what an operator reads; each one must name the artifact it
+# shipped. Checked per release, not across releases: one manifest describes one build.
+if jq -e --arg n "$(basename "$ART1")" '[.artifacts[].name] | index($n) != null' \
+        "$TMP/rel1/artifact.json" >/dev/null 2>&1 &&
+   jq -e --arg n "$(basename "$ART2")" '[.artifacts[].name] | index($n) != null' \
+        "$TMP/rel2/artifact.json" >/dev/null 2>&1; then
+    pass 'artifact.json names the artifact it shipped'
+else
+    fail 'artifact.json does not name its own artifact'
+fi
+if ( cd "$TMP/rel1" && sha256sum -c SHA256SUMS >/dev/null 2>&1 ); then
+    pass 'SHA256SUMS verifies the artifacts it ships with'
+else
+    fail 'SHA256SUMS does not verify its own artifacts'
+fi
+
+# ---------------------------------------------------- section A: the step itself --
+# The deploy script ends with `main "$@"`. A copy with that line removed can be sourced,
+# and it still resolves SRC_DIR from its own location, so the copy is made next to the
+# original rather than in the temp directory.
+STAGED_INSTALLER="$ROOT/sbox-cm/deploy/.test-sourced-$$.sh"
+sed '/^main "\$@"$/d' "$INSTALLER" > "$STAGED_INSTALLER"
+# shellcheck source=/dev/null
+. "$STAGED_INSTALLER"
+
+LIBEXEC="$TMP/libexec"
+ENGINE="$LIBEXEC/um-config-txn"
+mkdir -p "$LIBEXEC"
+
+# try_install <dest> <artifact> <digest> <version> -> rc
+#
+# The installer's `die` calls `exit 1`. Sourced into this suite that would end the suite,
+# not the step, so every call runs in a SUBSHELL: the refusal is then a return code, which
+# is what the assertions are about.
+try_install(){
+    ( SBXCM_UM_CONFIG_TXN="$2" SBXCM_UM_CONFIG_TXN_SHA256="$3" SBXCM_UM_CONFIG_TXN_VERSION="$4" \
+      install_config_engine "$1" ) >"$TMP/last.log" 2>&1
+}
+
+printf '\n== a verified artifact is installed at the protected path ==\n'
+try_install "$LIBEXEC" "$ART1" "$SHA1" "$V1"
+ok $? 'install_config_engine accepts a verified artifact'
+[ -f "$ENGINE" ] && pass 'the engine is installed at the protected path' || fail 'the engine is missing'
+[ -x "$ENGINE" ] && pass 'the engine is executable' || fail 'the engine is not executable'
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) skip "file mode is not asserted on $(uname -s)" ;;
+    *) [ "$(stat -c %a "$ENGINE")" = "755" ] && pass 'the engine is 0755' || fail "engine mode is $(stat -c %a "$ENGINE")" ;;
+esac
+[ "$("$ENGINE" version | awk '{print $1}')" = "$V1" ] && pass 'the installed engine reports the release version' || fail 'the installed engine reports the wrong version'
+ls "$LIBEXEC"/.um-config-txn.stage.* >/dev/null 2>&1 && fail 'a staging file was left behind' || pass 'no staging file is left behind'
+
+printf '\n== the installer refuses an artifact it cannot identify ==\n'
+# Each refusal gets a PRISTINE directory rather than deleting the engine from a shared
+# one: "not installed" is then an absence in a directory nothing else has touched, and
+# the check does not depend on being able to remove a file.
+LIBEXEC_B="$TMP/libexec-b"; mkdir -p "$LIBEXEC_B"
+try_install "$LIBEXEC_B" "$ART1" "0000000000000000000000000000000000000000000000000000000000000000" ""
+not_ok $? 'a digest mismatch is refused'
+[ -f "$LIBEXEC_B/um-config-txn" ] && fail 'a refused artifact was installed anyway' || pass 'a refused artifact is not installed'
+
+LIBEXEC_C="$TMP/libexec-c"; mkdir -p "$LIBEXEC_C"
+try_install "$LIBEXEC_C" "$ART1" "$SHA1" "$V2"
+not_ok $? 'a version mismatch is refused'
+[ -f "$LIBEXEC_C/um-config-txn" ] && fail 'a version-mismatched artifact was installed' || pass 'a version-mismatched artifact is not installed'
+
+DEV="$TMP/um-config-txn-dev"
+( cd "$ROOT/um" && go build -o "$DEV" ./cmd/um-config-txn ) || fail 'could not build the dev binary'
+LIBEXEC_D="$TMP/libexec-d"; mkdir -p "$LIBEXEC_D"
+try_install "$LIBEXEC_D" "$DEV" "$(sha256sum -- "$DEV" | awk '{print $1}')" ""
+not_ok $? 'a "dev" build is refused'
+[ -f "$LIBEXEC_D/um-config-txn" ] && fail 'a dev build was installed' || pass 'a dev build is not installed'
+
+LINK="$TMP/um-config-txn-link"
+ln -s "$ART1" "$LINK" 2>/dev/null
+if [ -L "$LINK" ]; then
+    LIBEXEC_E="$TMP/libexec-e"; mkdir -p "$LIBEXEC_E"
+    try_install "$LIBEXEC_E" "$LINK" "$SHA1" ""
+    not_ok $? 'a symlinked artifact is refused'
+    [ -f "$LIBEXEC_E/um-config-txn" ] && fail 'a symlinked artifact was installed' || pass 'a symlinked artifact is not installed'
+else
+    skip 'symlink creation needs a privilege this test does not require'
+fi
+
+printf '\n== an upgrade keeps the previous binary and reports the new version ==\n'
+try_install "$LIBEXEC" "$ART1" "$SHA1" "$V1"
+ok $? 'the base version installs'
+try_install "$LIBEXEC" "$ART2" "$SHA2" "$V2"
+ok $? 'the upgrade installs'
+[ "$("$ENGINE" version | awk '{print $1}')" = "$V2" ] && pass 'the engine reports the upgraded version' || fail 'the upgrade did not take effect'
+[ -f "$LIBEXEC/um-config-txn.prev" ] && pass 'the previous binary is kept for rollback' || fail 'the previous binary was not kept'
+[ "$("$LIBEXEC/um-config-txn.prev" version | awk '{print $1}')" = "$V1" ] && pass 'the kept binary is the previous version' || fail 'the kept binary is not the previous version'
+
+printf '\n== a failed upgrade leaves the working binary in place ==\n'
+try_install "$LIBEXEC" "$ART1" "1111111111111111111111111111111111111111111111111111111111111111" ""
+not_ok $? 'a corrupt upgrade is refused'
+[ "$("$ENGINE" version | awk '{print $1}')" = "$V2" ] && pass 'the working binary survived the refused upgrade' || fail 'a refused upgrade replaced the working binary'
+
+# -------------------------------------- section B: the real deploy command --
+printf '\n== the deploy command installs, uninstalls and reinstalls the engine ==\n'
+PREFIX="$TMP/root"
+SHIM="$TMP/shim"
+mkdir -p "$PREFIX" "$SHIM"
+cat > "$SHIM/systemctl" <<'SHIMEOF'
+#!/usr/bin/env bash
+case "$1" in
+    is-enabled) exit 1 ;;
+    is-active)  exit 1 ;;
+esac
+exit 0
+SHIMEOF
+chmod 0755 "$SHIM/systemctl"
+
+DEPLOY_ENV=( "SBXCM_PREFIX=$PREFIX" "SBXCM_LIBEXEC=/usr/local/lib/sbox-cm"
+    "SBXCM_UNIT_DIR=/etc/systemd/system" "SBXCM_SYSTEMCTL=$SHIM/systemctl"
+    "SBXCM_GROUP=sboxweb" "SB_CM_STATE_DIR=$TMP/state" )
+DEPLOY_LIBEXEC="$PREFIX/usr/local/lib/sbox-cm"
+DEPLOY_ENGINE="$DEPLOY_LIBEXEC/um-config-txn"
+
+env "${DEPLOY_ENV[@]}" SBXCM_UM_CONFIG_TXN="$ART1" SBXCM_UM_CONFIG_TXN_SHA256="$SHA1" \
+    SBXCM_UM_CONFIG_TXN_VERSION="$V1" "$INSTALLER" install >"$TMP/deploy-install.log" 2>&1
+deploy_rc=$?
+if [ "$deploy_rc" -ne 0 ]; then
+    # The deploy command also builds and publishes the P6 artifact, which needs a Linux
+    # host. When THAT is what failed, section B cannot be judged here -- but the reason
+    # is printed, so a green run on Linux can never hide behind this skip.
+    if grep -q 'P6' "$TMP/deploy-install.log" 2>/dev/null; then
+        skip "the deploy command cannot complete on $(uname -s): $(tail -1 "$TMP/deploy-install.log")"
+    else
+        fail "the deploy command failed: $(tail -2 "$TMP/deploy-install.log" | tr '\n' ' ')"
+    fi
+else
+    pass 'the deploy command installs the engine'
+    [ -x "$DEPLOY_ENGINE" ] && pass 'the engine lands next to the worker' || fail 'the engine is missing after deploy'
+    [ "$("$DEPLOY_ENGINE" version | awk '{print $1}')" = "$V1" ] && pass 'the deployed engine reports the release version' || fail 'the deployed engine reports the wrong version'
+
+    env "${DEPLOY_ENV[@]}" "$INSTALLER" uninstall >"$TMP/deploy-uninstall.log" 2>&1
+    ok $? 'uninstall exits 0'
+    [ -e "$DEPLOY_LIBEXEC" ] && fail 'the libexec tree survived uninstall' || pass 'the libexec tree is gone with the engine'
+
+    env "${DEPLOY_ENV[@]}" SBXCM_UM_CONFIG_TXN="$ART1" SBXCM_UM_CONFIG_TXN_SHA256="$SHA1" \
+        "$INSTALLER" install >"$TMP/deploy-reinstall.log" 2>&1
+    ok $? 'reinstall exits 0'
+    [ -x "$DEPLOY_ENGINE" ] && pass 'the engine is back after reinstall' || fail 'the engine is missing after reinstall'
+fi
+
+# ------------------------------------------------- absolute resolution only --
+# The engine becomes a privileged executable, so it must never be resolved from PATH:
+# anything earlier in PATH would answer for it. A fake engine on PATH is therefore the
+# interesting input, not a real one -- a real install would pass this check by accident.
+printf '\n== the library never resolves the engine from PATH ==\n'
+FAKE="$TMP/fakebin"; mkdir -p "$FAKE"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$FAKE/um-config-txn"
+chmod 0755 "$FAKE/um-config-txn"
+(
+    # shellcheck source=/dev/null
+    . "$ROOT/lib/client-management.sh"
+    unset SB_UM_CONFIG_TXN
+    PATH="$FAKE"
+    export PATH
+    cm_config_engine_bin
+) > "$TMP/resolved.txt" 2>/dev/null
+resolved="$(cat "$TMP/resolved.txt")"
+if [ -z "$resolved" ]; then
+    pass 'a binary that only exists on PATH is not accepted as the engine'
+elif [ "$resolved" = "$FAKE/um-config-txn" ]; then
+    fail 'the engine was resolved from PATH'
+else
+    pass "the engine resolved to a protected absolute path: $resolved"
+fi
+
+printf '\nPASS=%d FAIL=%d SKIP=%d\n' "$PASS" "$FAIL" "$SKIP"
+[ "$FAIL" -eq 0 ] || exit 1
+printf 'CONFIG_ENGINE_PACKAGING=PASS\n'

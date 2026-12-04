@@ -50,6 +50,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/configengine"
@@ -84,6 +85,8 @@ func main() {
 	args := os.Args[2:]
 	var err error
 	switch os.Args[1] {
+	case "version":
+		err = runVersion(args)
 	case "add":
 		err = runAdd(args)
 	case "delete":
@@ -113,6 +116,22 @@ func main() {
 		os.Exit(exitUsage)
 	}
 	os.Exit(exitCode(err))
+}
+
+// version is stamped by the release build (-ldflags -X main.version=...). It stays "dev"
+// for a local `go build`, which is the value the installer REFUSES: a binary that cannot
+// name its own release is a binary nobody can pin, so it must never be deployed as one.
+var version = "dev"
+
+// runVersion prints one machine-readable line. The installer compares the FIRST FIELD
+// against the version it expected to install, so the format is a contract, not a
+// convenience: changing the field order would silently turn the check into a no-op.
+func runVersion(args []string) error {
+	if len(args) != 0 {
+		return usageError{errors.New("version takes no arguments")}
+	}
+	fmt.Fprintf(os.Stdout, "%s %s/%s\n", version, runtime.GOOS, runtime.GOARCH)
+	return nil
 }
 
 // exitCode maps an error onto the documented contract. The only errors that mean
@@ -163,10 +182,11 @@ performs one step per invocation and reserves stdout for document bytes.
   digest   --config <cfg> --name <n>
   planned-digest [--cred-fd 8]
   backup   <live> <backup>
-  replace  <candidate> <live>
+  replace  [--expect-sha256 <hex>] <candidate> <live>
   restore  <backup> <live> [mode]        mode defaults to 0600
   verify   <live>
   cleanup  <path>...
+  version                                "<release> <goos>/<goarch>" on one line
 
 Credentials arrive on the inherited descriptor only; there is no flag that takes a uuid
 or a password. Exit: 0 ok, 1 failure, 2 usage, 3 refused (nothing produced),
