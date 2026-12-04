@@ -24,6 +24,8 @@ sc-bin/
 /um/um-pg-migrate.exe
 /um/um-pg-maintain
 /um/um-pg-maintain.exe
+/um/um-config-txn
+/um/um-config-txn.exe
 /um/coverage.out
 /um/cover
 /um/$cov

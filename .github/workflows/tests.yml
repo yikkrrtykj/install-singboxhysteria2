@@ -51,6 +51,8 @@ jobs:
           bash -n tests/test-monitor-v2-e4.sh
           bash -n tests/test-monitor-v2-e4diag.sh
           bash -n tests/test-legacy-config-transactions.sh
+          bash -n tests/test-config-engine-adapter.sh
+          bash -n tests/test-config-engine-locking.sh
           bash -n tests/test-existing-api-auth-migration.sh
           bash -n tests/test-journal-time-compat.sh
           bash -n tests/lib/journal-time.sh
@@ -262,6 +264,48 @@ jobs:
 
       - name: "E3 M3-C Phase 3 go-live (approval boundary / persistent active / fail-closed recovery)"
         run: bash tests/e3/test-m3c-phase3.sh
+
+  # ---------------------------------------------------------------------
+  # UM-G1-B -- the config engine cutover. These are SHELL suites, but they
+  # cannot prove anything without the Go engine to delegate to, so they need a
+  # Go toolchain that core-regression does not have. Running them there would
+  # have produced two silent SKIPs and a green tick over an unproven cutover.
+  #
+  # The suites compare the legacy Shell backend against the Go backend step for
+  # step (return code, live bytes, backup, journal sequence, structured result)
+  # and prove the single-lock invariant with real flock(1).
+  # ---------------------------------------------------------------------
+  config-engine-adapter:
+    runs-on: ubuntu-24.04
+    needs: fast-checks
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: true
+          cache-dependency-path: um/go.sum
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y jq
+          flock --version || sudo apt-get install -y util-linux
+
+      - name: Build the config transaction engine
+        working-directory: um
+        run: go build -trimpath -o "$RUNNER_TEMP/um-config-txn" ./cmd/um-config-txn
+
+      - name: "Backend cutover parity (same entry, same lock, same journal, same result)"
+        env:
+          SB_UM_CONFIG_TXN: ${{ runner.temp }}/um-config-txn
+        run: bash tests/test-config-engine-adapter.sh
+
+      - name: "Single-lock invariant (static + real concurrent commits)"
+        env:
+          SB_UM_CONFIG_TXN: ${{ runner.temp }}/um-config-txn
+        run: bash tests/test-config-engine-locking.sh
 
   # ---------------------------------------------------------------------
   # Lane C -- Monitor-v2 regression. The OS-independent Monitor web/collector
@@ -631,7 +675,7 @@ jobs:
   # ---------------------------------------------------------------------
   ci-gate:
     runs-on: ubuntu-24.04
-    needs: [fast-checks, core-regression, monitor-regression, bash-suites]
+    needs: [fast-checks, core-regression, monitor-regression, bash-suites, config-engine-adapter]
     # `if: always()` so a matrix-cell failure still reaches the gate and is
     # reported as an explicit red verdict rather than a silent skip.
     if: always()
@@ -642,9 +686,10 @@ jobs:
           CORE: ${{ needs.core-regression.result }}
           MONITOR: ${{ needs.monitor-regression.result }}
           SUITES: ${{ needs.bash-suites.result }}
+          ADAPTER: ${{ needs.config-engine-adapter.result }}
         run: |
-          echo "fast-checks=$FAST core-regression=$CORE monitor-regression=$MONITOR bash-suites=$SUITES"
-          for lane in "$FAST" "$CORE" "$MONITOR" "$SUITES"; do
+          echo "fast-checks=$FAST core-regression=$CORE monitor-regression=$MONITOR bash-suites=$SUITES config-engine-adapter=$ADAPTER"
+          for lane in "$FAST" "$CORE" "$MONITOR" "$SUITES" "$ADAPTER"; do
             if [ "$lane" != "success" ]; then
               echo "::error::ci-gate FAILED: a lane resolved to '$lane' (only 'success' passes)"
               exit 1

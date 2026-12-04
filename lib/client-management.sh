@@ -222,25 +222,214 @@ cm_tx_journal_phase() { # <phase>
     return 0
 }
 
+# ============================================================================
+# UM-G1-B: the config engine adapter
+#
+# THE TRANSACTION STAYS HERE. The lock (config.lock, fd 9), the phase journal,
+# the reload, the health check and the 配置已提交 marker are all Shell, in this
+# process, in this order. That is not conservatism: $CM_TX_JOURNAL_HOOK is a
+# Shell FUNCTION held by exactly one process, and a child that does not host it
+# writes NO journal entry while still returning 0 (measured -- see the package
+# comment of um/internal/configtxn). A Go orchestrator would therefore produce
+# transactions whose journal is empty and whose every phase claimed success.
+#
+# What moves to Go is the STEPS: audit, backup, atomic replace, post-verify and
+# restore. Each one is a jq pipeline or a cp/mv/chmod/cmp sequence below.
+#
+# SB_CONFIG_ENGINE selects the backend:
+#     shell (default)  the legacy implementation, unchanged
+#     go               delegate the steps to um-config-txn
+#
+# Any other value is a CONFIGURATION ERROR and fails the step. It must never
+# silently select the legacy path: that is how a migration becomes a no-op that
+# nobody notices.
+#
+# There is deliberately NO fallback from go to shell. If the Go engine is
+# missing or fails, the commit fails. A silent retry on the legacy path would
+# turn a broken engine into a successful-looking commit and would run the
+# transaction twice.
+# ============================================================================
+
+cm_config_engine_mode() { # -> shell | go | invalid
+    case "${SB_CONFIG_ENGINE:-shell}" in
+        shell) printf 'shell' ;;
+        go) printf 'go' ;;
+        *) printf 'invalid' ;;
+    esac
+}
+
+# Resolve the engine binary. Prints its path, or returns 1.
+cm_config_engine_bin() {
+    local bin="${SB_UM_CONFIG_TXN:-}"
+    if [ -z "$bin" ]; then
+        bin="$(command -v um-config-txn 2>/dev/null)" || bin=""
+    fi
+    if [ -z "$bin" ] || [ ! -x "$bin" ]; then
+        return 1
+    fi
+    printf '%s' "$bin"
+    return 0
+}
+
+# Say why a Go step could not even be attempted. Echoes no credential: the
+# credential travels on a descriptor, so there is nothing here to echo.
+cm_config_engine_unavailable() { # <what>
+    warning "$1（配置引擎不可用，SB_CONFIG_ENGINE=go），不回退 Shell 路径"
+}
+
+# Step 2/3: is the candidate committable?
+# 0 = committable, 1 = refused OR the audit could not run (the warning says
+# which). Same two-branch shape commit_server_config had inline, so the
+# operator-visible messages do not change in shell mode.
+cm_commit_audit_candidate() { # <candidate> <description>
+    local candidate="$1" description="$2" problems="" bin="" rc=0 p
+    case "$(cm_config_engine_mode)" in
+        shell)
+            if ! problems="$(candidate_problems "$candidate")"; then
+                warning "candidate 结构审计执行失败（$description），正式配置未修改"
+                return 1
+            fi
+            if [ -n "$problems" ]; then
+                warning "candidate 结构一致性检查失败（$description），正式配置未修改:"
+                while IFS= read -r p; do
+                    [ -n "$p" ] && warning "  - $p"
+                done <<< "$problems"
+                return 1
+            fi
+            return 0
+            ;;
+        go)
+            if ! bin="$(cm_config_engine_bin)"; then
+                cm_config_engine_unavailable "candidate 结构审计执行失败（$description），正式配置未修改"
+                return 1
+            fi
+            "$bin" audit "$candidate" || rc=$?
+            case "$rc" in
+                0) return 0 ;;
+                3) warning "candidate 结构一致性检查失败（$description），正式配置未修改（配置引擎拒绝）" ;;
+                *) warning "candidate 结构审计执行失败（$description），正式配置未修改（配置引擎错误 rc=$rc）" ;;
+            esac
+            return 1
+            ;;
+        *)
+            warning "SB_CONFIG_ENGINE=${SB_CONFIG_ENGINE:-} 无法识别（仅支持 shell|go），正式配置未修改"
+            return 1
+            ;;
+    esac
+}
+
+# Step 7: copy the live config to a new backup and tighten it to 0600.
+cm_commit_take_backup() { # <live> <backup> <description>
+    local live="$1" backup="$2" description="$3" bin=""
+    case "$(cm_config_engine_mode)" in
+        shell)
+            cp -a "$live" "$backup" || {
+                warning "备份正式配置失败（$description），正式配置未修改"
+                return 1
+            }
+            if ! chmod 0600 "$backup" 2>/dev/null; then
+                warning "备份文件权限收紧为 0600 失败（$description），正式配置未修改"
+                rm -f "$backup"
+                CM_TX_BACKUP_PATH=""
+                return 1
+            fi
+            return 0
+            ;;
+        go)
+            if ! bin="$(cm_config_engine_bin)"; then
+                cm_config_engine_unavailable "备份正式配置失败（$description），正式配置未修改"
+                return 1
+            fi
+            if ! "$bin" backup "$live" "$backup"; then
+                warning "备份正式配置失败（$description），正式配置未修改（配置引擎）"
+                rm -f "$backup"
+                CM_TX_BACKUP_PATH=""
+                return 1
+            fi
+            return 0
+            ;;
+        *)
+            warning "SB_CONFIG_ENGINE=${SB_CONFIG_ENGINE:-} 无法识别（仅支持 shell|go），正式配置未修改"
+            return 1
+            ;;
+    esac
+}
+
+# Step 10: move the candidate onto the live path.
+# 0 = moved, 1 = not moved, 4 = MOVED but the result could not be verified.
+#
+# The 4 is the whole reason this is a function rather than an `mv`. `mv` either
+# moved the file or did not; the Go step also verifies afterwards, and a caller
+# that treated both failures the same would leave an unverified config live
+# while reporting that nothing had changed.
+cm_commit_replace_live() { # <candidate> <live> <description>
+    local candidate="$1" live="$2" description="$3" bin="" rc=0
+    case "$(cm_config_engine_mode)" in
+        shell)
+            mv -f "$candidate" "$live" || {
+                warning "原子替换失败（$description），已保留备份: ${CM_TX_BACKUP_PATH:-}"
+                return 1
+            }
+            return 0
+            ;;
+        go)
+            if ! bin="$(cm_config_engine_bin)"; then
+                cm_config_engine_unavailable "原子替换失败（$description），正式配置未修改"
+                return 1
+            fi
+            "$bin" replace "$candidate" "$live" || rc=$?
+            case "$rc" in
+                0) return 0 ;;
+                4) warning "原子替换已完成但结果无法验证（$description）"
+                   return 4 ;;
+                *) warning "原子替换失败（$description），已保留备份: ${CM_TX_BACKUP_PATH:-}"
+                   return 1 ;;
+            esac
+            ;;
+        *)
+            warning "SB_CONFIG_ENGINE=${SB_CONFIG_ENGINE:-} 无法识别（仅支持 shell|go），正式配置未修改"
+            return 1
+            ;;
+    esac
+}
+
+# Rollback step: put the backup bytes back at the live path.
+cm_commit_restore_live() { # <backup> <live>
+    local backup="$1" live="$2" bin=""
+    case "$(cm_config_engine_mode)" in
+        shell)
+            if restore_file_atomically "$backup" "$live" 0600; then
+                return 0
+            fi
+            return 1
+            ;;
+        go)
+            if ! bin="$(cm_config_engine_bin)"; then
+                cm_config_engine_unavailable "回滚恢复失败"
+                return 1
+            fi
+            if "$bin" restore "$backup" "$live" 0600; then
+                return 0
+            fi
+            return 1
+            ;;
+        *)
+            warning "SB_CONFIG_ENGINE=${SB_CONFIG_ENGINE:-} 无法识别（仅支持 shell|go），回滚未执行"
+            return 1
+            ;;
+    esac
+}
+
 commit_server_config() { # <candidate> <description>
     local candidate="$1" description="${2:-server config update}"
-    local backup_path was_running problems tx_bad
+    local backup_path was_running tx_bad replace_rc=0
 
     cm_transaction_reset
     CM_TX_PHASE="candidate"
 
     [ -f "$candidate" ] || { warning "candidate 不存在: $candidate"; return 1; }
 
-    if ! problems="$(candidate_problems "$candidate")"; then
-        warning "candidate 结构审计执行失败（$description），正式配置未修改"
-        rm -f "$candidate"
-        return 1
-    fi
-    if [ -n "$problems" ]; then
-        warning "candidate 结构一致性检查失败（$description），正式配置未修改:"
-        while IFS= read -r p; do
-            [ -n "$p" ] && warning "  - $p"
-        done <<< "$problems"
+    if ! cm_commit_audit_candidate "$candidate" "$description"; then
         rm -f "$candidate"
         return 1
     fi
@@ -270,15 +459,8 @@ commit_server_config() { # <candidate> <description>
     }
     CM_TX_BACKUP_PATH="$backup_path"
 
-    cp -a "$SB_SERVER_CONFIG" "$backup_path" || {
-        warning "备份正式配置失败（$description），正式配置未修改"
+    if ! cm_commit_take_backup "$SB_SERVER_CONFIG" "$backup_path" "$description"; then
         rm -f "$candidate"
-        return 1
-    }
-    if ! chmod 0600 "$backup_path" 2>/dev/null; then
-        warning "备份文件权限收紧为 0600 失败（$description），正式配置未修改"
-        rm -f "$backup_path" "$candidate"
-        CM_TX_BACKUP_PATH=""
         return 1
     fi
     if ! cm_tx_journal_phase "backup"; then
@@ -293,8 +475,28 @@ commit_server_config() { # <candidate> <description>
         rm -f "$candidate"
         return 1
     fi
-    if ! mv -f "$candidate" "$SB_SERVER_CONFIG"; then
-        warning "原子替换失败（$description），已保留备份: $backup_path"
+    cm_commit_replace_live "$candidate" "$SB_SERVER_CONFIG" "$description" || replace_rc=$?
+    if [ "$replace_rc" -eq 4 ]; then
+        # The rename happened and the result could not be verified. The running
+        # service has NOT been reloaded, so restoring the bytes makes disk and
+        # memory agree again. A reload here would apply a configuration we just
+        # decided we cannot trust.
+        CM_TX_CHANGED=true
+        CM_TX_ROLLBACK_ATTEMPTED=true
+        cm_tx_journal_phase "rollback" || warning "回滚前 journal 写入失败（回滚照常执行）"
+        if cm_commit_restore_live "$backup_path" "$SB_SERVER_CONFIG"; then
+            CM_TX_ROLLBACK_OK=true
+            CM_TX_CHANGED=false
+            warning "已回滚到上一份配置（替换结果未通过验证）: $backup_path"
+        else
+            CM_TX_PHASE="rollback_manual"
+            CM_TX_ROLLBACK_OK=false
+            warning "回滚恢复失败，请立即人工介入！备份: $backup_path"
+        fi
+        rm -f "$candidate"
+        return 1
+    fi
+    if [ "$replace_rc" -ne 0 ]; then
         rm -f "$candidate"
         return 1
     fi
@@ -324,7 +526,7 @@ commit_server_config() { # <candidate> <description>
         # Journal the rollback intent best-effort: the restore itself matters
         # more than the record, and a failed journal write must not skip it.
         cm_tx_journal_phase "rollback" || warning "回滚前 journal 写入失败（回滚照常执行）"
-        if ! restore_file_atomically "$backup_path" "$SB_SERVER_CONFIG" 0600; then
+        if ! cm_commit_restore_live "$backup_path" "$SB_SERVER_CONFIG"; then
             CM_TX_PHASE="rollback_manual"
             CM_TX_ROLLBACK_OK=false
             warning "回滚恢复失败，请立即人工介入！备份: $backup_path"

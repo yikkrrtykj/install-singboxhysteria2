@@ -152,6 +152,34 @@ printf '%s\n' "$res" | jq -e '
   .health_verified == false
 ' >/dev/null && pass 'manual-intervention structured result does not claim rollback success' || fail 'manual-intervention structured result falsely claims success'
 
+printf '\n== UM-G1-B: the backend selector fails closed ==\n'
+# These two cases are the whole safety argument for the selector, and neither needs
+# a Go toolchain: the point is what happens when the engine CANNOT run.
+write_live
+before="$(sha256sum "$SB_SERVER_CONFIG" | awk '{print $1}')"
+
+SB_CONFIG_ENGINE=garbage
+cand="$(make_candidate nope)"
+commit_server_config "$cand" 'test-bad-selector' >/dev/null 2>&1
+assert_rc 1 $? 'an unrecognised SB_CONFIG_ENGINE fails the commit'
+assert_rc "$before" "$(sha256sum "$SB_SERVER_CONFIG" | awk '{print $1}')" \
+  'an unrecognised SB_CONFIG_ENGINE leaves the live config untouched'
+unset SB_CONFIG_ENGINE
+
+# NO FALLBACK: a missing engine must fail, not quietly run the legacy path. A
+# silent fallback would turn a broken deployment into a successful-looking commit.
+SB_CONFIG_ENGINE=go
+SB_UM_CONFIG_TXN="$TMP/definitely-not-here"
+cand="$(make_candidate nope)"
+commit_server_config "$cand" 'test-missing-engine' >/dev/null 2>&1
+assert_rc 1 $? 'a missing Go engine fails the commit instead of falling back'
+assert_rc "$before" "$(sha256sum "$SB_SERVER_CONFIG" | awk '{print $1}')" \
+  'a missing Go engine leaves the live config untouched'
+unset SB_UM_CONFIG_TXN SB_CONFIG_ENGINE
+
+# The selector is the ONLY switch: with it unset the legacy path is still the default.
+assert_rc "shell" "$(cm_config_engine_mode)" 'the default backend is still shell'
+
 printf '\nPASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
 printf 'E3_M0_SHARED_LIB=PASS\n'
