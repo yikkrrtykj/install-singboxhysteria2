@@ -1,6 +1,6 @@
 # UM-E — Final status: what is proven, and the gates that are not
 
-**Bound to implementation HEAD `77a5fda4` (the last commit that changed CODE; gate results observed before it cannot be claimed for it)** (contract 14 §9). Where this page and the acceptance matrix disagree, the matrix wins. The previous binding, `c255ef9e`, is superseded by three commits produced by CI failures rather than review: `e483524f` (the public-schema harness must materialise fixture partitions), `7f2a15cc` (capacity measurement must see through a partitioned parent) and `77a5fda4` (the backup manifest must count partitioned parents). The second changed published capacity figures; the third restored six tables to the restore-verification record. Both are restated rather than carried forward.
+**Bound to implementation HEAD `b0da3afa` (the last commit that changed CODE; gate results observed before it cannot be claimed for it)** (contract 14 §9). Where this page and the acceptance matrix disagree, the matrix wins. The previous binding, `77a5fda4`, is superseded by two commits produced by running the whole regression rather than by review: `0e3dc637` (the independent review's ten findings, fixed rather than recorded) and `b0da3afa` (the privilege matrix is owner-only to re-apply, `retention_runs` lost its serving `DELETE`, and the System page stopped calling `pg_database_size`). The second changed the matrix, so every E6.1 figure below is observed at `b0da3afa`.
 
 Recorded at implementation HEAD (see PR #140; this document is re-bound at the final
 HEAD). This is the document to read first: it states what is proven, what is not, and
@@ -202,6 +202,20 @@ What remains open:
   to PostgreSQL. Two 1 h runs pass. The completion belongs to final release acceptance.
 - **off-host backup custody, host deployment drill, full privacy audit** — need
   authorised resources.
+
+**How the closing round was verified, including what did not run cleanly.** One full
+`./internal/store` regression against a real PostgreSQL 17.8 cluster with both role
+credentials, the migrator, the split pools and the matrix application enabled:
+**188 PASS, 4 FAIL**. All four failures are `read journal_mode: context deadline exceeded`
+— SQLite's own `PRAGMA` timing out at 60–750 s while opening a fresh temporary database —
+and all four **pass individually in under a second each** when re-run on an idle host
+(`TestB4MigrationReopenKeepsManagementState`, `TestMigrationNewerThanSupportedFailsClosed`,
+`TestLegacyV1DatabaseIsMigratedWithoutSilentLoss`, `TestRestartPersistence`). They are
+recorded as a **host I/O artifact, not a result**: this machine's filesystem stalled
+repeatedly during the round (`could not open file … Permission denied` / `sharing
+violation` from the server's own log, and one unclean server shutdown followed by 284 s of
+crash recovery), and none of the four exercises the code this round changed. They are not
+called PASS. Every gate named above was re-run with the final binary and passes.
 
 The work therefore stops at:
 
