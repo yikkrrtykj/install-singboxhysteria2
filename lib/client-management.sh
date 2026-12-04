@@ -362,8 +362,14 @@ cm_commit_take_backup() { # <live> <backup_path> <description>
 # moved the file or did not; the Go step also verifies afterwards, and a caller
 # that treated both failures the same would leave an unverified config live
 # while reporting that nothing had changed.
-cm_commit_replace_live() { # <candidate> <live> <description>
-    local candidate="$1" live="$2" description="$3" bin="" rc=0
+#
+# <expect_sha256> is the digest of the bytes `sing-box check` accepted. The Go engine
+# refuses the rename if the candidate no longer matches it, so a swap in the window
+# between validation and commit is a refusal rather than an unverified replace. The
+# Shell backend does not use it: `mv` has no notion of identity, which is one of the
+# reasons the Go engine is the one being made default.
+cm_commit_replace_live() { # <candidate> <live> <description> [expect_sha256]
+    local candidate="$1" live="$2" description="$3" expect_sha="${4:-}" bin="" rc=0
     case "$(cm_config_engine_mode)" in
         shell)
             mv -f "$candidate" "$live" || {
@@ -377,9 +383,15 @@ cm_commit_replace_live() { # <candidate> <live> <description>
                 cm_config_engine_unavailable "原子替换失败（$description），正式配置未修改"
                 return 1
             fi
-            "$bin" replace "$candidate" "$live" || rc=$?
+            if [ -n "$expect_sha" ]; then
+                "$bin" replace --expect-sha256 "$expect_sha" "$candidate" "$live" || rc=$?
+            else
+                "$bin" replace "$candidate" "$live" || rc=$?
+            fi
             case "$rc" in
                 0) return 0 ;;
+                3) warning "candidate 在验证之后被修改（$description），正式配置未修改（配置引擎拒绝）"
+                   return 1 ;;
                 4) warning "原子替换已完成但结果无法验证（$description）"
                    return 4 ;;
                 *) warning "原子替换失败（$description），已保留备份: ${CM_TX_BACKUP_PATH:-}"
@@ -422,7 +434,7 @@ cm_commit_restore_live() { # <backup> <live>
 
 commit_server_config() { # <candidate> <description>
     local candidate="$1" description="${2:-server config update}"
-    local backup_path was_running tx_bad replace_rc=0
+    local backup_path was_running tx_bad replace_rc=0 candidate_sha=""
 
     cm_transaction_reset
     CM_TX_PHASE="candidate"
@@ -430,6 +442,24 @@ commit_server_config() { # <candidate> <description>
     [ -f "$candidate" ] || { warning "candidate 不存在: $candidate"; return 1; }
 
     if ! cm_commit_audit_candidate "$candidate" "$description"; then
+        rm -f "$candidate"
+        return 1
+    fi
+    # The digest of the bytes that are about to be validated. It is captured BEFORE the
+    # checker runs and the Go engine refuses the rename unless the candidate still hashes
+    # to it, which turns "we validated this candidate" and "we committed this candidate"
+    # into one claim. Capturing it after the check would only prove that nothing changed
+    # since the check RETURNED, leaving the check's own execution window uncovered.
+    #
+    # It is captured on both backends so a deployment where the digest cannot be computed
+    # fails here, with nothing moved, rather than only on the backend that would use it.
+    candidate_sha="$(cm_cred_digest < "$candidate")" || {
+        warning "计算 candidate 摘要失败（$description），正式配置未修改"
+        rm -f "$candidate"
+        return 1
+    }
+    if [ -z "$candidate_sha" ]; then
+        warning "candidate 摘要为空（$description），正式配置未修改"
         rm -f "$candidate"
         return 1
     fi
@@ -443,6 +473,7 @@ commit_server_config() { # <candidate> <description>
         rm -f "$candidate"
         return 1
     fi
+
 
     if systemctl is-active --quiet sing-box 2>/dev/null; then
         was_running=systemd
@@ -475,7 +506,7 @@ commit_server_config() { # <candidate> <description>
         rm -f "$candidate"
         return 1
     fi
-    cm_commit_replace_live "$candidate" "$SB_SERVER_CONFIG" "$description" || replace_rc=$?
+    cm_commit_replace_live "$candidate" "$SB_SERVER_CONFIG" "$description" "$candidate_sha" || replace_rc=$?
     if [ "$replace_rc" -eq 4 ]; then
         # The rename happened and the result could not be verified. The running
         # service has NOT been reloaded, so restoring the bytes makes disk and

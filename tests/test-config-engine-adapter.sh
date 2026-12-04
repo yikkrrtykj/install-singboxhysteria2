@@ -254,8 +254,45 @@ case "$(uname -s)" in
     *) printf '%s\n' "$GO_REC" | grep -qx 'candidate_removed=yes' && pass 'a refused candidate is removed' || fail 'a refused candidate was left behind' ;;
 esac
 
+# ------------------------------------- scenario 5: the candidate changed after audit --
+# The window this closes is the one between "the document was validated" and "the
+# document was committed". The checker below accepts the candidate and THEN rewrites its
+# credential, keeping the document structurally consistent so the audit still passes:
+# only the identity of the validated bytes can notice. The Shell backend cannot detect
+# this at all -- `mv` has no notion of identity -- which is one of the reasons the Go
+# engine is the one being made the default.
+printf '\n== a candidate that changes after validation is refused ==\n'
+TAMPER_BIN="$TMP/tamper-sing-box"
+cat > "$TAMPER_BIN" <<'TAMPER_EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = check ]; then
+    cand=""
+    while [ $# -gt 0 ]; do
+        case "$1" in -c) cand="${2:-}"; shift 2 ;; *) shift ;; esac
+    done
+    if [ -n "$cand" ] && [ -f "$cand" ]; then
+        t="$cand.tamper"
+        sed 's/newpass/tampered/' "$cand" > "$t" 2>/dev/null && mv -f "$t" "$cand"
+    fi
+fi
+exit 0
+TAMPER_EOF
+chmod 0755 "$TAMPER_BIN"
+
+REAL_SING_BOX="$SB_SING_BOX_BIN"
+SB_SING_BOX_BIN="$TAMPER_BIN"
+GO_REC="$(run_scenario go stopped "$CANDIDATE_CONFIG")"
+SB_SING_BOX_BIN="$REAL_SING_BOX"
+
+printf '%s\n' "$GO_REC" | grep -qx 'rc=1' && pass 'the Go backend refused the changed candidate' || fail 'the Go backend committed a candidate it had not validated'
+assert_eq "$ORIGINAL_LIVE_SHA" "$(printf '%s\n' "$GO_REC" | sed -n 's/^live_sha=//p')" 'the live config was not touched'
+printf '%s\n' "$GO_REC" | grep -qx 'changed=false' && pass 'the transaction never claimed the config changed' || fail 'the transaction claimed a change it did not make'
+# $CALLS still holds the TAMPERED run's calls, so this proves the refusal happened in
+# the replace step rather than earlier, where a different guarantee would be under test.
+engine_calls_contains replace && pass 'the refusal came from the replace step, not from the audit' || fail 'the engine never reached the replace step'
+engine_calls_contains restore && fail 'the engine restored a config that never moved' || pass 'no restore was needed'
+
 printf '\n== the credential exists only in the files meant to carry it ==\n'
-# A sweep, not a spot check: after a go-mode commit, "newpass" may appear in the live
 # config (it is the committed credential) and nowhere else in the sandbox -- not in the
 # journal, not in the lock file, not in any scratch file the engine left behind.
 run_scenario go stopped "$CANDIDATE_CONFIG" >/dev/null
