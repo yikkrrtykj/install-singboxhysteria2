@@ -196,6 +196,16 @@ A volume oscillating around 80 % must not flip the Center's behaviour on every s
   into a volume that is already at the rung.
 - **De-escalation requires clearing the current rung by the hysteresis band** (default 3
   percentage points). A Center at 95 % returns to `stop` at 92 %, not at 94 %.
+- **The band is anchored on the last COMPLETE measurement, not on the reported class.** An
+  incomplete measurement deliberately reports the controlled `unknown` state, and
+  `thresholdForClass(unknown)` is 0, so anchoring the band on the reported class made the release
+  threshold `0 − 3` — negative, i.e. "release at any usage". One unreadable probe then dropped a
+  90 % refusal at 88 % usage and cleared `limit_new_nodes`, inside the very band that exists to
+  prevent it. `DiskSpaceMonitor.anchor` is a separate field that only a complete measurement may
+  move, so an inconclusive sample can no longer widen the band the next sample is judged against.
+  Found in the UM-G1-A review and fixed here; pinned by
+  `TestProbeBlipDoesNotWidenTheHysteresisBand` and
+  `TestAnchorOnlyMovesOnCompleteMeasurements`.
 
 The band is a field of `PressureThresholds`, so it is testable and visible rather than a magic
 constant inside a comparison.
@@ -291,6 +301,8 @@ the System page reports `unknown` — the opt-out is not a claim of health.
 | `TestDegradeRungDefersTheOptionalAuthSweep` | the 80 % housekeeping pause has a reader: the sweep runs at `normal` and is skipped at `degrade`, and ingest still works |
 | `TestPartialMeasurementIsNeverHealthy` | one unreadable path is `unknown`, not the rung the other paths would suggest |
 | `TestPartialMeasurementKeepsTheMeasuredRefusal` | an incomplete measurement never removes a refusal the measured volumes had earned |
+| `TestProbeBlipDoesNotWidenTheHysteresisBand` | **regression:** a single incomplete sample must not release a 90 % refusal at 88 % usage; the rung and `limit_new_nodes` must match the run with no blip |
+| `TestAnchorOnlyMovesOnCompleteMeasurements` | the hysteresis anchor moves only on a complete measurement, never on the controlled `unknown` state |
 | `TestMissingPathIsMeasuredThroughItsAncestor` | a not-yet-created path is measured on its volume, not reported as a failure |
 | `TestDegradeRungStillRunsDueRetention` | due rows pruned, unexpired rows kept |
 | `TestIngestRefusedAtTheEmergencyRung` | refusal before the transaction; no row, no high-water, no ACK |
