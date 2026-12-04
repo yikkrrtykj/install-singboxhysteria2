@@ -1,0 +1,69 @@
+{
+  "log": {
+    "disabled": false,
+    "level": "info",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "tag": "dns-local",
+        "type": "local"
+      }
+    ]
+  },
+  "route": {
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "network": "udp",
+        "port": 443,
+        "action": "reject"
+      }
+    ]
+  },
+  "inbounds": [
+    {
+      "type": "hysteria2",
+      "tag": "hy2-in",
+      "listen": "::",
+      "listen_port": 8444,
+      "ignore_client_bandwidth": true,
+      "users": [
+        {
+          "name": "legacy",
+          "password": "hunter2pass"
+        }
+      ],
+      "tls": {
+        "enabled": true,
+        "alpn": [
+          "h3"
+        ],
+        "certificate_path": "/root/sbox/self-cert/cert.pem",
+        "key_path": "/root/sbox/self-cert/private.key"
+      }
+    }
+  ],
+  "services": [
+    {
+      "type": "api",
+      "tag": "monitor-api",
+      "listen": "127.0.0.1",
+      "listen_port": 9091,
+      "secret": "secret-token-abc"
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "direct",
+      "domain_resolver": {
+        "server": "dns-local",
+        "strategy": "ipv4_only"
+      }
+    }
+  ]
+}

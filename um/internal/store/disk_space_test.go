@@ -425,3 +425,104 @@ func TestMissingPathIsMeasuredThroughItsAncestor(t *testing.T) {
 		t.Fatalf("class = %q, want normal at 50%%", got)
 	}
 }
+
+// TestProbeBlipDoesNotWidenTheHysteresisBand is the regression for a real defect
+// found in review, reproduced through the public Sample path.
+//
+// The ladder anchored its release band on `class`, but `class` is not always a
+// rung: an incomplete measurement deliberately reports the controlled `unknown`
+// state, and `thresholdForClass(unknown)` is 0. That made the release threshold
+// `0 - hysteresis`, i.e. negative, so the NEXT sample released at any usage. One
+// unreadable probe therefore dropped a 90 % refusal while the volume was still at
+// 88 % — inside the 3-point band that exists precisely to stop that. The refusal
+// it dropped (LimitNewNodes) is a live protection, so this is a behavioural
+// defect, not a cosmetic one.
+//
+// The anchor is now a separate field that only a COMPLETE measurement may move.
+func TestProbeBlipDoesNotWidenTheHysteresisBand(t *testing.T) {
+	th := DefaultPressureThresholds()
+	used := 92
+	failSecond := false
+
+	// Two real directories: the probe receives `existingAncestor(path)`, so a
+	// name-keyed fake needs paths that exist.
+	root := t.TempDir()
+	first, second := root+"/data", root+"/wal"
+	for _, dir := range []string{first, second} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probe := func(path string) (int64, int64, string, error) {
+		if path == second && failSecond {
+			return 0, 0, "", os.ErrPermission
+		}
+		return 1000, int64(1000 - used*10), "dev:one", nil
+	}
+
+	t.Run("with a probe blip", func(t *testing.T) {
+		used, failSecond = 92, false
+		m := NewDiskSpaceMonitor([]string{first, second}, time.Minute, th)
+		m.SetProbeForTest(probe)
+		m.Sample()
+		if got := m.Class(); got != PressureStopSummaries {
+			t.Fatalf("92%% => %q, want stop_summaries", got)
+		}
+
+		// One of the two paths becomes unreadable at the SAME usage.
+		failSecond = true
+		m.Sample()
+		if got := m.Class(); got != PressureUnknown {
+			t.Fatalf("an incomplete measurement => %q, want unknown", got)
+		}
+		if !m.Policy().LimitNewNodes {
+			t.Fatal("the incomplete measurement dropped the refusal the measured side had earned")
+		}
+
+		// The blip clears and the volume has drifted down to 88 % — inside the band.
+		failSecond = false
+		used = 88
+		m.Sample()
+		if got := m.Class(); got != PressureStopSummaries {
+			t.Fatalf("88%% after a blip => %q, want to HOLD at stop_summaries "+
+				"(the release band for the stop rung is 87)", got)
+		}
+		if !m.Policy().LimitNewNodes {
+			t.Fatal("88%% after a blip dropped LimitNewNodes; the blip widened the band")
+		}
+	})
+
+	t.Run("no blip, same usage", func(t *testing.T) {
+		used, failSecond = 92, false
+		m := NewDiskSpaceMonitor([]string{first, second}, time.Minute, th)
+		m.SetProbeForTest(probe)
+		m.Sample()
+		used = 88
+		m.Sample()
+		if got := m.Class(); got != PressureStopSummaries {
+			t.Fatalf("88%% without a blip => %q, want stop_summaries", got)
+		}
+	})
+}
+
+// TestAnchorOnlyMovesOnCompleteMeasurements pins the invariant directly, so a
+// later refactor cannot restore the `class`-as-anchor behaviour while the
+// behavioural test above still passes by coincidence of ordering.
+func TestAnchorOnlyMovesOnCompleteMeasurements(t *testing.T) {
+	m := newTestMonitor()
+	m.SetProbeForTest(percentProbe(92))
+	m.Sample()
+	if m.anchor != PressureStopSummaries {
+		t.Fatalf("anchor after a complete 92%% sample = %q, want stop_summaries", m.anchor)
+	}
+	// An incomplete measurement changes the reported class but not the anchor.
+	m.SetProbeForTest(func(string) (int64, int64, string, error) { return 0, 0, "", os.ErrPermission })
+	m.Sample()
+	if m.class != PressureUnknown {
+		t.Fatalf("class = %q, want unknown", m.class)
+	}
+	if m.anchor != PressureStopSummaries {
+		t.Fatalf("anchor = %q after an incomplete sample; it must stay at the last "+
+			"COMPLETE rung (stop_summaries)", m.anchor)
+	}
+}

@@ -1,0 +1,100 @@
+{
+  "log": {
+    "disabled": false,
+    "level": "info",
+    "timestamp": true
+  },
+  "inbounds": [
+    {
+      "type": "vless",
+      "tag": "vless-in",
+      "listen": "::",
+      "listen_port": 8443,
+      "users": [
+        {
+          "name": 7,
+          "uuid": "0",
+          "flow": "xtls-rprx-vision"
+        },
+        {
+          "name": "7",
+          "uuid": 0,
+          "flow": "xtls-rprx-vision"
+        },
+        {
+          "name": true,
+          "uuid": "6f8b1e2c-4a3d-4f52-9c1e-2d7a5b8c9d01",
+          "flow": "xtls-rprx-vision"
+        },
+        {
+          "name": null,
+          "uuid": "6f8b1e2c-4a3d-4f52-9c1e-2d7a5b8c9d02",
+          "flow": "xtls-rprx-vision"
+        },
+        {
+          "name": "",
+          "uuid": "6f8b1e2c-4a3d-4f52-9c1e-2d7a5b8c9d03",
+          "flow": "xtls-rprx-vision"
+        },
+        {
+          "name": {
+            "b": 2,
+            "a": 1
+          },
+          "uuid": "6f8b1e2c-4a3d-4f52-9c1e-2d7a5b8c9d04",
+          "flow": "xtls-rprx-vision"
+        }
+      ],
+      "tls": {
+        "enabled": true,
+        "server_name": "www.example.com"
+      }
+    },
+    {
+      "type": "hysteria2",
+      "tag": "hy2-in",
+      "listen": "::",
+      "listen_port": 8444,
+      "users": [
+        {
+          "name": 7,
+          "password": "p1"
+        },
+        {
+          "name": "7",
+          "password": "p2"
+        },
+        {
+          "name": true,
+          "password": "p3"
+        },
+        {
+          "name": null,
+          "password": "p4"
+        },
+        {
+          "name": "",
+          "password": "p5"
+        },
+        {
+          "name": {
+            "a": 1,
+            "b": 2
+          },
+          "password": "p6"
+        }
+      ],
+      "tls": {
+        "enabled": true,
+        "alpn": [
+          "h3"
+        ]
+      }
+    }
+  ],
+  "_g1a_type_identity": {
+    "note": "numeric 7 and string \"7\" must not collide as duplicate names, and object names with a different key order must compare equal",
+    "numericName": 7,
+    "stringName": "7"
+  }
+}

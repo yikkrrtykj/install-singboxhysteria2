@@ -249,7 +249,15 @@ type DiskSpaceMonitor struct {
 	mu       sync.RWMutex
 	snapshot SpaceSnapshot
 	class    PressureClass
-	sampled  bool
+	// anchor is the rung the last COMPLETE measurement justified. Hysteresis is
+	// measured against it, not against `class`, because `class` becomes the
+	// controlled `unknown` state whenever a sample is incomplete — and
+	// `thresholdForClass(unknown)` is 0, so anchoring on `class` made the release
+	// threshold 0-hysteresis, i.e. negative, i.e. "release immediately". That let
+	// ONE failed probe drop a 90 % refusal at 88 % usage: the exact protection the
+	// rung exists to provide, removed by a measurement that told us nothing.
+	anchor  PressureClass
+	sampled bool
 }
 
 // NewDiskSpaceMonitor builds a monitor. An empty path list is allowed and produces `unknown`:
@@ -357,7 +365,18 @@ func (m *DiskSpaceMonitor) sampleLocked() SpaceSnapshot {
 	}
 	m.snapshot = snap
 	m.sampled = true
-	m.class = m.advanceLocked(snap)
+	// Hysteresis is advanced from the ANCHOR — the last rung a COMPLETE measurement
+	// justified — never from `class`, which becomes the controlled `unknown` state
+	// whenever a sample is incomplete. Anchoring on `class` made the release
+	// threshold `thresholdForClass(unknown)-hysteresis`, i.e. negative, so one
+	// failed probe released a 90 % refusal at 88 % usage.
+	m.class = m.advanceLocked(snap, m.anchor)
+	if snap.Measured && len(snap.Failures) == 0 {
+		// Only a complete measurement may move the anchor. An incomplete one has no
+		// defensible rung of its own, and keeping the last complete rung is what
+		// stops a blip from widening the band the next sample is judged against.
+		m.anchor = m.class
+	}
 	return snap
 }
 
@@ -384,8 +403,17 @@ func existingAncestor(path string) string {
 	}
 }
 
-// advanceLocked applies the hysteresis band to the worst used percentage.
-func (m *DiskSpaceMonitor) advanceLocked(snap SpaceSnapshot) PressureClass {
+// advanceLocked applies the hysteresis band, measuring de-escalation against
+// `anchor` rather than against the value being computed.
+//
+// The two are separate because `class` is not always a rung: an incomplete
+// measurement deliberately reports the controlled `unknown` state, and
+// `thresholdForClass(unknown)` is 0. Using that as the anchor made the release
+// band `0 - hysteresis`, which releases at any usage — so one unreadable probe
+// could drop a 90 % refusal while the volume was still at 88 %. The anchor is the
+// last rung a COMPLETE measurement justified, which is the only defensible thing
+// to hold a band against.
+func (m *DiskSpaceMonitor) advanceLocked(snap SpaceSnapshot, anchor PressureClass) PressureClass {
 	if !snap.Measured {
 		return PressureUnknown
 	}
@@ -401,21 +429,21 @@ func (m *DiskSpaceMonitor) advanceLocked(snap SpaceSnapshot) PressureClass {
 		// measured evidence had already earned.
 		return PressureUnknown
 	}
-	if target == m.class {
-		return m.class
+	if target == anchor {
+		return anchor
 	}
-	if rungIndex(target) > rungIndex(m.class) {
+	if rungIndex(target) > rungIndex(anchor) {
 		// Escalation is immediate at the boundary: waiting for an extra band would mean writing
 		// into a volume that is already at the rung.
 		return target
 	}
-	// De-escalation requires clearing the CURRENT rung by the hysteresis band, so a volume
+	// De-escalation requires clearing the anchor rung by the hysteresis band, so a volume
 	// oscillating around 80 % does not flip the Center's behaviour on every sample.
-	release := thresholdForClass(m.class, m.thresholds) - m.thresholds.Hysteresis
+	release := thresholdForClass(anchor, m.thresholds) - m.thresholds.Hysteresis
 	if percent <= release {
 		return target
 	}
-	return m.class
+	return anchor
 }
 
 // rungIndex orders the classes so "up" and "down" are decidable.

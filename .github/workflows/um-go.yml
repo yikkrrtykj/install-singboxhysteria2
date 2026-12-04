@@ -42,6 +42,14 @@ jobs:
           go-version: '1.27.4'
           cache: true
           cache-dependency-path: um/go.sum
+      # The configengine parity suite runs as part of `./...`, and it asserts the jq
+      # version it was measured against. The runner's distro jq is 1.7, which is NOT a
+      # safe substitute, so every job that runs `./...` installs the pinned oracle here.
+      # Windows is excluded: the action is a bash script and the Windows runner's jq
+      # cannot be the byte-parity oracle anyway (CRLF), which the package's tests already
+      # account for.
+      - uses: ./.github/actions/pinned-jq
+        if: matrix.os == 'ubuntu-24.04'
       - run: go version
       - run: go mod verify
       - run: go vet ./...
@@ -159,6 +167,9 @@ jobs:
           PGPASSWORD=um_ci_password psql -h 127.0.0.1 -U um_ci -d um_ci -tAc "show synchronous_commit" | grep -qx on
           PGPASSWORD=um_ci_password psql -h 127.0.0.1 -U um_ci -d um_ci -tAc "show full_page_writes" | grep -qx on
       - run: go build -trimpath ./...
+      # The configengine parity suite runs as part of `./...` below, and it asserts the
+      # jq version its tables were measured against. Install the pinned oracle first.
+      - uses: ./.github/actions/pinned-jq
       - run: go vet ./...
       # Every behaviour suite, now on PostgreSQL (the harness switches engine on
       # UM_TEST_POSTGRES_DSN).
@@ -524,6 +535,247 @@ jobs:
           UM_E_LOAD: '1'
         run: GATE_TIMEOUT=1200s bash "$RUNNER_TEMP/run_gate.sh" 'TestPostgresConcurrentIngest|TestPostgresIngestUnderQueryPressure|TestPostgresAmbiguousCommit' ./internal/store
 
+  configengine:
+    # UM-G1-A: the read-only Go configuration engine.
+    #
+    # This job exists because the package's central claim -- byte parity with the Shell
+    # engine -- CANNOT be proven on a developer machine. jq emits CRLF on Windows, and no
+    # sing-box binary ships in the repository, so both oracles are absent locally. Here
+    # they are installed at PINNED versions with SHA-256 verification, and the tests that
+    # would otherwise skip actually run. The final step FAILS if they skipped, which is
+    # what stops a green run that proved nothing.
+    name: config engine (byte parity + real sing-box)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: 'https://proxy.golang.org,direct'
+      GOSUMDB: 'sum.golang.org'
+    defaults:
+      run:
+        working-directory: um
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: true
+          cache-dependency-path: um/go.sum
+
+      - name: Install the pinned oracles (jq 1.8.2, sing-box 1.14.3)
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/g1a-tools"
+          mkdir -p "$bin"
+          # jq is the byte-parity oracle. The version is pinned because the printer in
+          # this package was MEASURED against 1.8.2; a different jq could legitimately
+          # format differently and every parity assertion would become meaningless.
+          curl -fsSL --retry 3 --max-time 120 \
+            https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64 \
+            -o "$bin/jq"
+          echo "b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f  $bin/jq" \
+            | sha256sum -c -
+          chmod +x "$bin/jq"
+          "$bin/jq" --version
+          # sing-box is the real acceptance validator the Shell engine relies on. Pinned
+          # to 1.14.x because that is what install.sh targets, with the same digest the
+          # hy2-bbr lab workflow already verifies.
+          curl -fsSL --retry 3 --max-time 120 \
+            https://github.com/SagerNet/sing-box/releases/download/v1.14.3/sing-box-1.14.3-linux-amd64.tar.gz \
+            -o "$bin/sing-box.tar.gz"
+          echo "e2bdf179c15a3652955dc44867e33ca0965c9c9b91b34267dcc5a5d639a5feee  $bin/sing-box.tar.gz" \
+            | sha256sum -c -
+          tar -xzf "$bin/sing-box.tar.gz" -C "$bin"
+          "$bin/sing-box-1.14.3-linux-amd64/sing-box" version
+          echo "SB_JQ=$bin/jq" >> "$GITHUB_ENV"
+          echo "SB_SING_BOX_BIN=$bin/sing-box-1.14.3-linux-amd64/sing-box" >> "$GITHUB_ENV"
+          # Put the pinned jq FIRST on PATH so the differential tests cannot silently use
+          # the runner's own jq.
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Confirm the oracles are the pinned versions
+        run: |
+          set -euo pipefail
+          test "$(command -v jq)" = "$SB_JQ"
+          jq --version | grep -qx 'jq-1.8.2'
+          "$SB_SING_BOX_BIN" version | head -n1
+
+      - run: go build ./internal/configengine
+      - run: go vet ./internal/configengine
+
+      # The suite. Run verbosely so the log records WHICH assertions executed: a run that
+      # skipped the oracles is then visible rather than merely green.
+      - name: byte parity, differential corpus, real sing-box check
+        run: |
+          set -euo pipefail
+          go test -count=1 -v -timeout 20m ./internal/configengine 2>&1 | tee /tmp/configengine.log
+
+      - name: Fail if any oracle-dependent test was skipped
+        # A skip is the correct behaviour on a machine without the oracles, but in THIS
+        # job the oracles are installed on purpose. If a test still skipped, the gate did
+        # not run and the job must not report success.
+        run: |
+          set -euo pipefail
+          if grep -q -- '--- SKIP' /tmp/configengine.log; then
+            echo "GATE FAILED: a test skipped although the pinned oracles are installed:"
+            grep -- '--- SKIP' /tmp/configengine.log
+            exit 1
+          fi
+          # And require the specific oracles to have actually PASSED.
+          for t in TestOracleIsThePinnedVersion TestRoundTripMatchesJQ \
+                   TestAddCandidateMatchesJQ TestDeleteCandidateMatchesJQ \
+                   TestValidationMatchesShellAudit TestDigestMatchesShell \
+                   TestShadowAgainstRealShellFunctions \
+                   TestEqualityMatchesJQ \
+                   TestSingBoxAcceptsBothEnginesCandidates TestSingBoxAcceptsAddCandidate \
+                   TestSingBoxAcceptsValidCandidates; do
+            grep -q -- "--- PASS: $t" /tmp/configengine.log || {
+              echo "GATE FAILED: $t did not pass"; exit 1; }
+          done
+          echo "all oracle-dependent tests ran and passed"
+
+      # The race detector is a separate signal: the printer and the document model are
+      # exported API, and a caller may share a document across goroutines.
+      - name: race detector on the engine
+        run: go test -race -count=1 -timeout 15m ./internal/configengine
+
+      # gofmt and vet for the shipped package, so a formatting drift does not arrive as
+      # a review comment.
+      - name: formatting
+        run: |
+          set -euo pipefail
+          unformatted="$(gofmt -l ./internal/configengine)"
+          if [ -n "$unformatted" ]; then
+            echo "GATE FAILED: these files are not gofmt-clean:"; echo "$unformatted"; exit 1
+          fi
+
+  # PRODUCTION CONFORMANCE.
+  #
+  # The job above proves the engine reproduces the jq it was MEASURED against (1.8.2).
+  # Production does not run that jq. install.sh installs jq through the distro package
+  # manager (`HOST_DEP_SPECS=("jq:jq" ...)` -> `apt install -y jq`) with no version pin,
+  # so production runs whatever ubuntu-24.04's archive carries. "Byte-identical to jq
+  # 1.8.2" is therefore not by itself a statement about production, and treating the two
+  # as interchangeable would be exactly the equivalence the pin test refuses to assume.
+  #
+  # This job tests the DISTRO BINARY ITSELF, not a downloaded release with a matching
+  # number. That distinction was measured, and it matters:
+  #
+  #   apt package version  1.7.1-3ubuntu0.24.04.3   (noble-updates, at the time of writing)
+  #   /usr/bin/jq --version  jq-1.7
+  #
+  # Ubuntu's build of jq 1.7.1 reports itself as 1.7, so "install the 1.7.1 release asset
+  # and test that" would have tested a DIFFERENT BINARY from the one production has, and
+  # would have looked like conformance. There is no version string that identifies the
+  # distro build, which is precisely why this job runs the packaged executable.
+  #
+  # What is claimed is narrow and checkable: on this corpus the distro jq prints the same
+  # bytes and answers the same questions as the measured oracle, so an engine that
+  # matches one matches the other for the operations this product performs.
+  #
+  # The 1.7 series is asserted rather than assumed. If Ubuntu moves to a jq whose
+  # behaviour the engine was not checked against, this job fails with the re-measure
+  # instruction instead of quietly certifying a binary production no longer runs.
+  config-engine-production-jq:
+    name: config engine (production jq conformance)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: 'https://proxy.golang.org,direct'
+      GOSUMDB: 'sum.golang.org'
+    defaults:
+      run:
+        working-directory: um
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: true
+          cache-dependency-path: um/go.sum
+
+      # The same acquisition path install.sh uses, so its answer is production's answer.
+      # NOTE: the pinned-oracle action is deliberately NOT used here. Its whole purpose
+      # is to install a binary the tables were measured against; this job wants the one
+      # they were not.
+      - name: Install jq the way install.sh does, and record what came back
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq jq
+          echo "package version: $(dpkg-query -W -f='${Version}' jq)"
+          echo "binary version:  $(/usr/bin/jq --version)"
+          echo "path:            $(command -v jq)"
+          # The engine was measured against 1.8.2 and is being certified against the 1.7
+          # series. Anything else is a different question, and must be re-measured.
+          /usr/bin/jq --version | grep -q '^jq-1\.7' || {
+            echo "::error::the distro provides $(/usr/bin/jq --version), which is not the " \
+                 "1.7 series this job certifies. Re-measure the byte-parity contract " \
+                 "against the new version and update this job's premise."
+            exit 1
+          }
+          # Pin SB_JQ to the distro binary so nothing later can substitute another.
+          echo "SB_JQ=/usr/bin/jq" >> "$GITHUB_ENV"
+
+      # The pin test must still reject the production version. Its failure REASON is
+      # asserted too, so a compile error cannot masquerade as a passing check.
+      - name: The pin test still rejects the production version
+        run: |
+          set -euo pipefail
+          test "$(command -v jq)" = "/usr/bin/jq"
+          out="$(go test -count=1 -v -run 'TestOracleIsThePinnedVersion' ./internal/configengine 2>&1 || true)"
+          if ! printf '%s' "$out" | grep -q 'the parity table was measured against jq-1.8'; then
+            echo "GATE FAILED: the pin test did not reject $(jq --version) for the expected reason:"
+            printf '%s\n' "$out"
+            exit 1
+          fi
+          echo "pin test correctly rejects $(jq --version) as the measured version"
+
+      - name: Install the pinned sing-box validator
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/g1a-tools"
+          mkdir -p "$bin"
+          curl -fsSL --retry 3 --max-time 120 \
+            https://github.com/SagerNet/sing-box/releases/download/v1.14.3/sing-box-1.14.3-linux-amd64.tar.gz \
+            -o "$bin/sing-box.tar.gz"
+          echo "e2bdf179c15a3652955dc44867e33ca0965c9c9b91b34267dcc5a5d639a5feee  $bin/sing-box.tar.gz" \
+            | sha256sum -c -
+          tar -xzf "$bin/sing-box.tar.gz" -C "$bin"
+          echo "SB_SING_BOX_BIN=$bin/sing-box-1.14.3-linux-amd64/sing-box" >> "$GITHUB_ENV"
+
+      # Every differential assertion, against production's jq.
+      - name: differential suite against the production jq
+        run: |
+          set -euo pipefail
+          go test -count=1 -v -timeout 20m \
+            -run 'TestRoundTripMatchesJQ|TestAddCandidateMatchesJQ|TestDeleteCandidateMatchesJQ|TestValidationMatchesShellAudit|TestDigestMatchesShell|TestShadowAgainstRealShellFunctions|TestEqualityMatchesJQ|TestNormaliseNumberAgreesWithJQ|TestNameComparisonKeepsTypeIdentity|TestSingBoxAcceptsBothEnginesCandidates|TestSingBoxAcceptsAddCandidate|TestSingBoxAcceptsValidCandidates' \
+            ./internal/configengine 2>&1 | tee /tmp/production-jq.log
+
+      - name: Require that nothing skipped and every listed test passed
+        run: |
+          set -euo pipefail
+          if grep -q -- '--- SKIP' /tmp/production-jq.log; then
+            echo "GATE FAILED: a test skipped under the production jq:"
+            grep -- '--- SKIP' /tmp/production-jq.log
+            exit 1
+          fi
+          for t in TestRoundTripMatchesJQ TestAddCandidateMatchesJQ TestDeleteCandidateMatchesJQ \
+                   TestValidationMatchesShellAudit TestDigestMatchesShell \
+                   TestShadowAgainstRealShellFunctions TestEqualityMatchesJQ \
+                   TestNormaliseNumberAgreesWithJQ TestNameComparisonKeepsTypeIdentity \
+                   TestSingBoxAcceptsBothEnginesCandidates TestSingBoxAcceptsAddCandidate \
+                   TestSingBoxAcceptsValidCandidates; do
+            grep -q -- "--- PASS: $t" /tmp/production-jq.log || {
+              echo "GATE FAILED: $t did not pass against $(jq --version)"; exit 1; }
+          done
+          echo "$(jq --version) (Ubuntu $(dpkg-query -W -f='${Version}' jq)) agrees with every differential assertion"
+
   race:
     name: linux-race
     runs-on: ubuntu-24.04
@@ -544,6 +796,7 @@ jobs:
           go-version: '1.27.4'
           cache: true
           cache-dependency-path: um/go.sum
+      - uses: ./.github/actions/pinned-jq
       - run: go test -race -count=1 ./...
 
   coverage:
@@ -566,6 +819,7 @@ jobs:
           go-version: '1.27.4'
           cache: true
           cache-dependency-path: um/go.sum
+      - uses: ./.github/actions/pinned-jq
       - run: go test -count=1 -coverprofile=coverage.out ./...
       - run: go tool cover -func=coverage.out
       - uses: actions/upload-artifact@v4
