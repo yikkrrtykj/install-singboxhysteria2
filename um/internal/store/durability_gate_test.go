@@ -125,7 +125,11 @@ func TestNonConformingClusterFailsToStart(t *testing.T) {
 func tryOpenPostgres(dsn string) (*Store, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30_000_000_000)
 	defer cancel()
-	return OpenPostgres(ctx, PGConfigFromEnv(dsn))
+	cfg, err := PGConfigFromEnv(dsn)
+	if err != nil {
+		return nil, err
+	}
+	return OpenPostgres(ctx, cfg)
 }
 
 // databaseNameFromDSN extracts the database path component of a postgres URL.

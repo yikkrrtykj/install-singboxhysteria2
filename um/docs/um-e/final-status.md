@@ -16,7 +16,7 @@ Every item below has a **passing, reproducible gate** recorded in
 | **E0 — PostgreSQL Center migration** | Full harness-ported suite green on PostgreSQL **and** on SQLite with the same code. Six PostgreSQL-only defects found by running and fixed. Durability asserted fail-closed at startup. DB-enforced identity uniqueness and append-only triggers. Offline v17 migration verified end to end (source SHA-256 unchanged, type-tagged digests, revoked node stays revoked, consumed recovery code stays consumed, sequences resynced, non-empty destination refused). |
 | **E2 — frozen constants pinned** | All eight retention constants (30 d active, 30 d archive tail, 24 h nonce, 8 d report dedupe, 30 d activity, 180 d audit, 180 d tombstone, 50 000 batch), the quota set and the **amended 32 GiB / 64 GiB** planning basis are **pinned by test** so a refactor cannot silently drift from the frozen contract. The all-events node quota is asserted to be one of the contract's TIERS (250 on ≥60 GB or 150 on 40 GB — this build ships the conservative 150 tier, which is a contracted value, not a deviation). |
 | **E2 — policy-B archive window, pinned precisely** | The four separate rules in `05` §1 are now pinned by test, including the two that are easiest to get wrong: the deletion predicate is `< cutoff` (**boundary rows survive**), and **destroying a node never shortens retention** while its event is active (a negative requirement). Rows already expired at archive time are pruned immediately, so archiving does not resurrect or double history. |
-| **E2 — retention / maintenance** | Policy-B lifecycle proven (active 45 d deleted, 5 d kept, archived in-window kept, out-of-window pruned). Interruption → `degraded` → resume → complete. ANALYZE / VACUUM / dead-tuple reporting. Disk-pressure **measurement** and a **decision ladder** on the contract's own 70/80/90/95 thresholds, whose *behaviour at each rung was replaced* by the E2 amendment: **70 %** warn and report the binding volume, **80 %** run already-due retention and pause optional large reads plus heavy maintenance, **90 %** pause derived work and refuse new nodes/archiving, **95 %** refuse ingest retryably before any transaction opens. The earlier wording of this row described the destructive rungs (`metric-granularity degradation`, `stop client summaries`, `emergency latest-only`) as the shipped behaviour; those three are **gone**, and `TestNoRungReducesPrecisionOrDeletesData` fails if one returns under any name. Specification: `docs/um/um-127/17-e2-disk-pressure-amendment.md`. |
+| **E2 — retention / maintenance** | Policy-B lifecycle proven (active 45 d deleted, 5 d kept, archived in-window kept, out-of-window pruned). Interruption → `degraded` → resume → complete. ANALYZE / VACUUM / dead-tuple reporting. Disk-pressure **measurement** and a **decision ladder** on the contract's own 70/80/90/95 thresholds, whose *behaviour at each rung was replaced* by the E2 amendment: **70 %** warn and report the binding volume, **80 %** run already-due retention and pause optional large reads plus the optional auth-state housekeeping sweep, **90 %** refuse new nodes/archiving and show degraded mode (this build has no rebuildable derived dataset, so there is nothing further to pause and no flag pretending otherwise), **95 %** refuse ingest retryably before any transaction opens. The earlier wording of this row described the destructive rungs (`metric-granularity degradation`, `stop client summaries`, `emergency latest-only`) as the shipped behaviour; those three are **gone**, and `TestNoRungReducesPrecisionOrDeletesData` fails if one returns under any name. Specification: `docs/um/um-127/17-e2-disk-pressure-amendment.md`. |
 | **E3 — backup / restore / ledger / quarantine** | Backup with SHA-256 manifest, AES-256-GCM sealing, atomic O_EXCL publication, verified signed checkpoint inside the artifact and a manifest position **derived from that checkpoint**. Real `pg_dump → pg_restore` drill reproduces the data and **excludes session/CSRF state** (`sessions 1→0`). Independent ledger is genuinely produced (fsync **before** the DB commit; a ledger failure aborts the mutation); a signed checkpoint is published; the vocabulary covers **both** the store and the web layer (bidirectional test). Restore-quarantine refuses to serve a rewound database. |
 | **E3 — the decisive rehearsal** | `TestCapstoneRestoreQuarantineAgainstRealPostgres`: real Center revokes a node → database restored to the pre-revocation state → the restarted Center **refuses to serve** with `reasons=pending_security_replay`. A database-only design cannot detect this state. |
 | **E4 — durable ACK in isolation** | A mutation whose ACK was returned is still present after the database is **reopened** — asserted for payload data AND for a security fact (revocation), with exactly one row (idempotent durable write). This isolates the promise "ACK ⇒ durable state" from the separate unclean-shutdown test. |
@@ -149,11 +149,18 @@ What remains open:
   (`degrade_granularity`, `stop_client_summaries`, `emergency_latest_only`) were *removed*, not
   deferred, because they destroyed already-collected data and left no trace that they had.
   Replaced with: due retention runs promptly, optional large reads and the payload-byte estimate
-  pause (reported as paused, never as empty), enrolment and archiving are refused, and at 95 %
+  pause (reported as paused, never as empty), the optional auth-state housekeeping sweep is
+  deferred, enrolment and archiving are refused, and at 95 %
   ingest is refused retryably before any transaction opens. Hysteresis (3 points) prevents
   flapping at a boundary. An unmeasurable volume is `unknown` with a controlled protection state
-  and an alarm — never `normal`, and never an outage. A Center with no configured paths refuses
-  to start. See `docs/um/um-127/17-e2-disk-pressure-amendment.md`.
+  and an alarm — never `normal`, and never an outage. **Every flag has a reader**: an independent
+  review found two that did not, one was wired to a real caller (`RunOptionalAuthCleanup`) and the
+  other (`pause_derived_work`) was removed rather than left as a claim the System page would make
+  and the code would not honour. **A partial measurement is not a measurement**: one unreadable
+  path makes the effective class `unknown` — the path that failed may be the fullest volume —
+  while the measured percentage and any refusal already earned are still reported and applied;
+  a path that does not exist yet is measured through its nearest existing ancestor. A Center with
+  no configured paths refuses to start. See `docs/um/um-127/17-e2-disk-pressure-amendment.md`.
 - **E6.1 — role/forensic integrity: CLOSED (E6.1 amendment).** The exposure recorded here was
   that `purge_confirmations` was writable by the serving role, so a forged receipt unlocked
   forensic deletion. Protecting the receipt alone would not have closed it: the same credential
@@ -166,8 +173,15 @@ What remains open:
   **real-refusal regression gate** (`TestForgedReceiptIsRefused`,
   `TestForgedPurgeStateCannotUnlockForensicDeletion`, `TestServingRoleCannotForgeAnIdentity`),
   and legitimate preview → confirmation → durable purge, retention and the whole product still
-  work on the split pools (`TestSplitPoolsServeTheWholeProduct`). See
-  `docs/um/um-127/16-e61-privilege-boundary-amendment.md`.
+  work on the split pools (`TestSplitPoolsServeTheWholeProduct`). The split is **verified on the
+  live connections at startup**, not inferred from configuration: a security credential that is
+  configured but unreadable is a startup error, a serving pool on `umc_runtime` with no security
+  pool is refused (it would start and then fail every login with SQLSTATE 42501), and the same
+  role on both pools is refused as the split on paper only
+  (`TestUnreadableSecurityCredentialRefusesToStart`, `TestSameRoleOnBothPoolsIsRefused`). `DELETE`
+  on `admin_audit` belongs to the security role, which is where the 180-day sweep runs; an earlier
+  revision of the matrix granted it to the serving role too, contradicting the forensic contract.
+  See `docs/um/um-127/16-e61-privilege-boundary-amendment.md`.
 - **real Windows GUI client** — not available in this environment.
 - **24 h soak** — the 24 h run was attempted and **interrupted by the host after ~19 h**
   (≈14 GB / ≈28.53 M rows, crash recovery succeeded). Recorded honestly as

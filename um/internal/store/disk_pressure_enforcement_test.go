@@ -200,3 +200,43 @@ func TestDegradeRungStillRunsDueRetention(t *testing.T) {
 			"expiry that is already due, never shorten a window")
 	}
 }
+
+// TestDegradeRungDefersTheOptionalAuthSweep proves the 80 % housekeeping pause has a READER.
+//
+// An independent review found `PauseHeavyMaintenance` computed into the policy and consulted by
+// nobody: the System page would have claimed the Center had paused maintenance while the hourly
+// loop kept doing all of it. The flag is now enforced by `RunOptionalAuthCleanup`, and this test
+// is what stops it drifting back into decoration.
+func TestDegradeRungDefersTheOptionalAuthSweep(t *testing.T) {
+	s := openTestStore(t, tempStorePath(t))
+	ctx := testContext()
+	now := int64(1_700_000_000)
+
+	// Normal pressure: the sweep runs. `skipped` is the only observable difference, and that is
+	// the point — the caller cannot run the sweep and forget the check, because the check is the
+	// call.
+	s.SetDiskPolicySource(func() DiskPolicy { return PolicyForClass(PressureNormal) })
+	t.Cleanup(func() { s.SetDiskPolicySource(nil) })
+	skipped, err := s.RunOptionalAuthCleanup(ctx, now)
+	if err != nil {
+		t.Fatalf("auth cleanup at normal pressure: %v", err)
+	}
+	if skipped {
+		t.Fatal("the optional sweep was skipped on a healthy volume")
+	}
+
+	// 80 %: deferred, and the Center keeps serving.
+	s.SetDiskPolicySource(func() DiskPolicy { return PolicyForClass(PressureDegrade) })
+	skipped, err = s.RunOptionalAuthCleanup(ctx, now)
+	if err != nil {
+		t.Fatalf("auth cleanup at the degrade rung: %v", err)
+	}
+	if !skipped {
+		t.Fatal("the optional auth-state sweep ran at 80 %; pause_heavy_maintenance has no reader")
+	}
+
+	// The rung must not refuse work: the pause is a deferral, not an outage.
+	if err := s.admitIngest(); err != nil {
+		t.Fatalf("ingest was refused at the degrade rung: %v", err)
+	}
+}

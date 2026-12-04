@@ -76,6 +76,16 @@ Rules:
    so invisibly. `OpenPostgres` refuses to start.
 3. Neither role is a member of the other, in either direction. `SET ROLE` is the cheap
    escalation and membership is what enables it; this is asserted, not assumed (§8).
+4. **The split is VERIFIED on the live connections at startup, not inferred from configuration.**
+   `OpenPostgres` reads `current_user` on both pools and refuses to serve in two cases: a serving
+   pool that authenticates as `umc_runtime` with no security pool (the matrix removed that role's
+   write access to the chain, so every login, session, TOTP step and purge confirmation would fail
+   at runtime with SQLSTATE 42501 — a product that looks broken instead of a deployment error that
+   names the file to mount), and a security pool that authenticates as the SAME role as the
+   serving pool (the self-authorising configuration this amendment removes, wearing the split's
+   clothes). A single-role database remains supported when the connecting role is not
+   `umc_runtime` — the developer, migration-tool and test paths. There is no override flag: the
+   only way to run one role is to connect as a role that is not the serving role.
 
 ## 4. The authorisation boundary
 
@@ -155,7 +165,10 @@ over-granted state: `has_table_privilege('umc_runtime','purge_ops','UPDATE')` go
    fsync to happen before that commit — so the append cannot be moved to another pool without
    breaking atomicity. Appending a fact authorises nothing: `UPDATE` and `DELETE` stay denied, and
    the **independent** ledger remains the authority across a restore, so a forged in-database
-   mirror row is not believed by the restore gate.
+   mirror row is not believed by the restore gate. (`DELETE` on `admin_audit` belongs to the
+   security role, because the 180-day retention sweep opens `s.sec()`; an earlier revision of the
+   matrix granted it to both, which would have let a leaked serving credential erase the audit
+   trail that makes a purge reviewable — exactly the residual this paragraph says does not exist.)
 2. **Retention runs as `umc_security`.** It prunes `purge_confirmations`, `purge_tombstones` and
    `admin_audit`, and it writes `event_catalog.data_purged_at`. It is the authorised deletion
    engine, not a serving path. Keeping it on the serving credential would have forced those
@@ -185,3 +198,5 @@ the gate, not merely described.
 | the authorised purge still works, on the security pool | `TestConsumedReceiptStillAuthorisesAPurge` |
 | auth, lifecycle, retention and purge still work end to end through the split pools | `TestSplitPoolsServeTheWholeProduct` |
 | the serving role can still mutate what it needs | `TestServingRoleCanStillMutateOrdinaryTables` |
+| an unreadable or empty security credential file is a startup error, and "not configured" is not | `TestUnreadableSecurityCredentialRefusesToStart` |
+| the same credential on both pools is refused before any migration runs | `TestSameRoleOnBothPoolsIsRefused` |

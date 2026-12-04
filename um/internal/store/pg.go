@@ -254,6 +254,14 @@ func OpenPostgres(ctx context.Context, cfg PGConfig) (*Store, error) {
 			return nil, fmt.Errorf("store: connect postgres security pool (%s): %w", SecurityDSNEnv, err)
 		}
 	}
+	// E6.1: prove the split exists rather than assuming the configuration implies it.
+	if err := store.verifyRoleSeparation(startCtx); err != nil {
+		_ = db.Close()
+		if store.secDB != nil {
+			_ = store.secDB.Close()
+		}
+		return nil, err
+	}
 	durability, err := store.verifyPostgresDurability(startCtx)
 	if err != nil {
 		_ = db.Close()
@@ -271,6 +279,69 @@ func OpenPostgres(ctx context.Context, cfg PGConfig) (*Store, error) {
 		return nil, err
 	}
 	return store, nil
+}
+
+// verifyRoleSeparation proves the two-role boundary is real, at startup, on the live
+// connections.
+//
+// The configuration is not the boundary. `PGConfig.SecurityDSN` being non-empty says an
+// operator set a variable; it does not say the second pool authenticates as a different
+// role. Three states are possible and only two are acceptable:
+//
+//	serving=umc_runtime, security absent   REFUSED. The matrix took write access to the
+//	                                       authorisation chain away from this role, so every
+//	                                       login, session, TOTP and purge confirmation would
+//	                                       fail at runtime with SQLSTATE 42501. Failing here
+//	                                       names the file to mount; failing later looks like a
+//	                                       broken product.
+//	serving=X, security=X                  REFUSED. The same role on both pools is the
+//	                                       self-authorising configuration E6.1 removes, wearing
+//	                                       the split's clothes.
+//	serving=X, security=Y (X != Y)         accepted. On a single-role database X is a
+//	                                       superuser/migrator and Y is absent, which is the
+//	                                       developer and test path.
+//
+// It is deliberately a hard failure with no override flag: the only way to run a
+// single-role database is to connect as a role that is not the serving role, and that is
+// exactly what the test harness and the migration tool already do.
+func (s *Store) verifyRoleSeparation(ctx context.Context) error {
+	var serving string
+	if err := s.db.QueryRowContext(ctx, `SELECT current_user`).Scan(&serving); err != nil {
+		return fmt.Errorf("store: resolve the serving role: %w", err)
+	}
+	if s.secDB == nil {
+		if serving == ServingRoleName {
+			return fmt.Errorf("store: the serving pool authenticates as %q but %s is not set; "+
+				"this database is provisioned with the privilege matrix, so the operations that "+
+				"write the authorisation chain need the %q credential. Mount it (systemd "+
+				"`LoadCredential=` plus %s_FILE, or a protected file) and restart",
+				serving, SecurityDSNEnv, SecurityRoleName, SecurityDSNEnv)
+		}
+		log.Printf("store: postgres single-role database (serving role %q holds the schema); "+
+			"no security pool is configured — this is the developer/test configuration, not a "+
+			"production one", serving)
+		return nil
+	}
+	var security string
+	if err := s.secDB.QueryRowContext(ctx, `SELECT current_user`).Scan(&security); err != nil {
+		return fmt.Errorf("store: resolve the security role: %w", err)
+	}
+	if security == serving {
+		return fmt.Errorf("store: both pools authenticate as %q, so %s is not a separate "+
+			"credential and the split is on paper only; point it at %q (um/deploy/postgres/"+
+			"roles.sql creates it)", security, SecurityDSNEnv, SecurityRoleName)
+	}
+	if security != SecurityRoleName {
+		// Not fatal: a deployment may grant umc_security to a differently-named login role.
+		// It is worth saying out loud, because the grant matrix targets umc_security by name
+		// and an operator debugging a 42501 will want to know which role is in play.
+		log.Printf("store: postgres security pool authenticates as %q, not %q; the privilege "+
+			"matrix grants to %q, so this role must be a member of it",
+			security, SecurityRoleName, SecurityRoleName)
+	}
+	log.Printf("store: postgres role separation verified: serving=%q security=%q split=%t",
+		serving, security, s.SecurityPoolIsSplit())
+	return nil
 }
 
 // verifyPostgresDurability fails closed unless the server really is durable:
@@ -508,17 +579,21 @@ func (s *Store) applyPostgresMigrations(ctx context.Context) error {
 	// by migration 5.
 	//
 	// Migration 5 installs it once. Re-applying it here means a FUTURE migration that adds a
-	// table cannot inherit the old blanket grant: the new table is not in the matrix, so this
-	// pass revokes everything from both roles on it, and serving fails closed until the table
-	// is classified. That is the only way "protect tables added later" can be a property of
-	// the code rather than a note in a document.
+	// table cannot inherit a stale grant: the new table is not in the matrix, so the per-table
+	// loop never touches it and the TRUNCATE sweep strips the one privilege that would let a
+	// serving role erase it wholesale. PostgreSQL grants nothing to a non-owner by default, so
+	// the table starts with no privilege at all and stays that way until it is classified —
+	// which is the fail-closed default, and the reason a new table cannot be forgotten.
 	//
 	// It runs outside the per-version transaction because it is idempotent and because it
 	// must also run when NO version was pending (an already-current database whose grants
-	// drifted). When the connecting role cannot grant, it is skipped with the reason — the
-	// serving role legitimately cannot, and the deployment applies it as the migrator.
+	// drifted). When the connecting role cannot grant AT ALL it is skipped with the reason —
+	// the serving role legitimately cannot, and the deployment applies it as the migrator. A
+	// failure AFTER some statements succeeded is not skipped: the matrix would be half old and
+	// half new, which is a state nobody should be told is fine.
 	if err := applyGrantMatrix(ctx, s.db); err != nil {
-		if isPermissionDenied(err) {
+		var failure *grantMatrixFailure
+		if errors.As(err, &failure) && failure.Applied == 0 && isPermissionDenied(failure.Err) {
 			log.Printf("store: grant matrix not applied (%v); the migrator role applies it "+
 				"during provisioning. Serving continues with the privileges already in place", err)
 			return nil

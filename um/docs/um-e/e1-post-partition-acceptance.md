@@ -51,19 +51,31 @@ per-row cost is identical to the active rows measured here. The derivation is
 therefore anchored on a measurement, and the multiplier is the contract's own number
 rather than a guess.
 
-## 3. Why the run was repeated once, and what the first attempt measured
+## 3. Why the run was repeated, and what each attempt taught
 
-The first attempt ran on a cluster left with `checkpoint_timeout = 30 s` (a lab
-setting, not the PostgreSQL default of 5 min). Under continuous insert load with
-`full_page_writes = on`, that produced **388,660 full-page images and 12 GB of WAL
-for 2.1 GB of stored data** — 5.7x write amplification — and the seed slowed to the
-point where the run would not have finished inside its timeout. It was stopped at
-40 nodes / 1,149,200 rows and its schema dropped.
+Three attempts, each stopped by a real defect rather than by a timeout being unlucky.
 
-The acceptance run uses `checkpoint_timeout = 20 min`, `max_wal_size = 8 GB`, with
-**`fsync`, `synchronous_commit` and `full_page_writes` left ON** (the durability
-settings the Center verifies at startup). Full-page images fell by roughly two
-orders of magnitude and WAL amplification by ~3.4x.
+1. **The cluster was misconfigured for bulk insert.** `checkpoint_timeout = 30 s` (a lab
+   setting, not the PostgreSQL default of 5 min) under continuous insert load with
+   `full_page_writes = on` produced **388,660 full-page images and 12 GB of WAL for
+   2.1 GB of stored data** — 5.7x write amplification — and the seed slowed to the point
+   where the run would not have finished. It was stopped at 40 nodes / 1,149,200 rows
+   and its schema dropped. The acceptance run uses `checkpoint_timeout = 20 min`,
+   `max_wal_size = 8 GB`, with **`fsync`, `synchronous_commit` and `full_page_writes`
+   left ON** (the durability settings the Center verifies at startup). Full-page images
+   fell by roughly two orders of magnitude.
+2. **The measurement phase could not count its own tables.** The seed completed, then
+   `COUNT(*)` on the largest table hit the pool's `statement_timeout` (SQLSTATE 57014) —
+   the timeout the store sets on every connection, which is right for serving and wrong
+   for a one-off acceptance count. Fixed by pinning one connection for the measurement
+   with `statement_timeout = 0`, and by reporting an unavailable count as `UNAVAILABLE`
+   instead of aborting the run.
+3. **The harness under-seeded the bounded tables.** An independent review found that
+   `report_dedupe` was seeded with only the snapshot share of report ids (2,880/day at
+   30 s) and not the metrics share (1,440/day), so the 8-day bound was 1.5x too small;
+   the same review found the 60 s projection halved the whole bounded set when only the
+   snapshot share scales. Both are fixed, and the figures below come from the corrected
+   harness — which is why they are slightly larger than the first accepted run.
 
 This is recorded because it changes what the WAL figure means: **the WAL footprint is
 a configured quantity, not a property of the data.** The budget line must be read

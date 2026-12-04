@@ -18,7 +18,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // TestCenterRefusesToStartWithoutDiskMeasurement is the gate.
@@ -64,6 +66,13 @@ func TestCenterRefusesToStartWithoutDiskMeasurement(t *testing.T) {
 //
 // It exists only for the SQLite compatibility path and for tests. A silent opt-out would be the
 // same defect in a different costume, so the binary must say what it is doing.
+//
+// The previous revision pointed the binary at an unreachable PostgreSQL DSN and asserted on the
+// output. The store opens BEFORE the disk gate, so the process always died on the connection and
+// the assertion never ran — it reported SKIP, which is a gate that cannot fail. This one starts
+// the binary on a SQLite database it can actually open, waits for the log line, and kills it:
+// the process reaches the disk decision, states the unprotected state, and is stopped by the test
+// rather than by an unrelated connection error.
 func TestUnprotectedOptOutIsLoud(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping process build/run in -short mode")
@@ -73,28 +82,62 @@ func TestUnprotectedOptOutIsLoud(t *testing.T) {
 	if err != nil {
 		t.Fatalf("contracts abs: %v", err)
 	}
-	// A DSN that cannot connect, so the process exits quickly after the disk decision: the
-	// assertion is about what it LOGGED, not about serving.
+	dir := t.TempDir()
 	cmd := exec.Command(bin,
 		"-ingest", "127.0.0.1:0",
 		"-admin", "127.0.0.1:0",
-		"-db", "postgres://um_disk:nopass@127.0.0.1:1/um_disk?sslmode=disable",
+		"-db", filepath.Join(dir, "private", "center.db"),
 		"-contracts", contracts,
-		"-ledger", filepath.Join(t.TempDir(), "private", "security-ledger.jsonl"),
+		"-ledger", filepath.Join(dir, "private", "security-ledger.jsonl"),
 	)
-	cmd.Env = append(os.Environ(), "UM_CENTER_ALLOW_UNPROTECTED_DISK=1")
+	cmd.Env = append(os.Environ(),
+		"UM_CENTER_ALLOW_SQLITE_RUNTIME=1", // the retired runtime, explicitly, for this gate
+		"UM_CENTER_ALLOW_UNPROTECTED_DISK=1")
 	cmd.Env = removeEnv(cmd.Env, "UM_CENTER_DISK_PATHS")
 
-	out, _ := cmd.CombinedOutput()
-	text := string(out)
+	out := &syncBuffer{}
+	cmd.Stdout = out
+	cmd.Stderr = out
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start the Center: %v", err)
+	}
+	// Bounded wait: the gate logs before binding a listener, so this is milliseconds in practice.
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(out.String(), "DISK PRESSURE UNPROTECTED") {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	text := out.String()
+
 	if strings.Contains(text, "refusing to serve: UM_CENTER_DISK_PATHS") {
 		t.Fatalf("the explicit opt-out was ignored:\n%s", text)
 	}
 	// The opt-out is not a claim of health: the unprotected state must be stated.
 	if !strings.Contains(text, "DISK PRESSURE UNPROTECTED") {
-		t.Logf("output:\n%s", text)
-		t.Skip("the DSN failed before the disk decision was logged; covered by the unit test")
+		t.Fatalf("the Center opted out of the disk gate silently:\n%s", text)
 	}
+}
+
+// syncBuffer is a bytes.Buffer that is safe to read while the child process writes to it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func removeEnv(env []string, keys ...string) []string {

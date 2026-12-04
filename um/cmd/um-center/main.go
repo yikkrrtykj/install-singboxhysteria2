@@ -427,8 +427,17 @@ func run() error {
 					log.Printf("um-center maintenance: abort rotations: %v", err)
 				}
 				runRetention()
-				if _, err := st.CleanupAuthState(maintCtx, time.Now().Unix()); err != nil {
+				// E2, 80 %: the optional auth-state sweep is deferred while the volume is under
+				// pressure. Retention above is NOT optional (it is the legal-expiry sweep) and
+				// partition creation is not either, so this is the only hourly job that can wait.
+				skipped, err := st.RunOptionalAuthCleanup(maintCtx, time.Now().Unix())
+				if err != nil {
 					log.Printf("um-center maintenance: auth cleanup: %v", err)
+				} else if skipped {
+					p := st.DiskPolicy()
+					log.Printf("um-center maintenance: skipped the optional auth-state sweep "+
+						"while the volume is at %s (%d%% used); expired rows are still rejected "+
+						"on read, so this defers reclamation and nothing else", p.Class, p.UsedPercent)
 				}
 			case <-pressureTicker.C:
 				policy := st.DiskPolicy()

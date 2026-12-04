@@ -35,8 +35,8 @@ func TestEvaluateDiskPressureRungs(t *testing.T) {
 		retention bool
 		// pauseReads: optional large historical reads pause from the degrade rung.
 		pauseReads bool
-		// derived: rebuildable derived work pauses from the stop rung.
-		derived bool
+		// heavyMaint: the optional auth-state sweep pauses from the degrade rung.
+		heavyMaint bool
 		// limitNodes / limitArchive: enrolment and archiving are refused from the stop rung.
 		limitNodes   bool
 		limitArchive bool
@@ -49,8 +49,8 @@ func TestEvaluateDiskPressureRungs(t *testing.T) {
 		{699, management.DiskPressureNormal, "", false, false, false, false, false, false, false},
 		{700, management.DiskPressureWarning, "disk_warning", false, false, false, false, false, false, false},
 		{799, management.DiskPressureWarning, "disk_warning", false, false, false, false, false, false, false},
-		{800, management.DiskPressureDegrade, "disk_degrade", true, true, false, false, false, false, false},
-		{899, management.DiskPressureDegrade, "disk_degrade", true, true, false, false, false, false, false},
+		{800, management.DiskPressureDegrade, "disk_degrade", true, true, true, false, false, false, false},
+		{899, management.DiskPressureDegrade, "disk_degrade", true, true, true, false, false, false, false},
 		{900, management.DiskPressureStopSummaries, "disk_stop_summaries", true, true, true, true, true, true, false},
 		{949, management.DiskPressureStopSummaries, "disk_stop_summaries", true, true, true, true, true, true, false},
 		{950, management.DiskPressureEmergency, "disk_emergency", true, true, true, true, true, true, true},
@@ -71,8 +71,8 @@ func TestEvaluateDiskPressureRungs(t *testing.T) {
 		if got.PauseHistoricalQueries != tc.pauseReads {
 			t.Fatalf("used=%d: pause_historical_queries = %t, want %t", tc.used, got.PauseHistoricalQueries, tc.pauseReads)
 		}
-		if got.PauseDerivedWork != tc.derived {
-			t.Fatalf("used=%d: pause_derived_work = %t, want %t", tc.used, got.PauseDerivedWork, tc.derived)
+		if got.PauseHeavyMaintenance != tc.heavyMaint {
+			t.Fatalf("used=%d: pause_heavy_maintenance = %t, want %t", tc.used, got.PauseHeavyMaintenance, tc.heavyMaint)
 		}
 		if got.LimitNewNodes != tc.limitNodes {
 			t.Fatalf("used=%d: limit_new_nodes = %t, want %t", tc.used, got.LimitNewNodes, tc.limitNodes)
@@ -152,7 +152,7 @@ func TestUnknownVolumeNeverReadsAsHealthy(t *testing.T) {
 		}
 		// Controlled protection: optional work is paused.
 		if !got.DegradedMode || !got.PauseHistoricalQueries || !got.PauseHeavyMaintenance ||
-			!got.PauseDerivedWork || !got.RunDueRetention {
+			!got.RunDueRetention {
 			t.Fatalf("total=%d: an unmeasured volume did not enter the controlled protection "+
 				"state: %+v", total, got)
 		}

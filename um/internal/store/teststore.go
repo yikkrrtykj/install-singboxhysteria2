@@ -84,7 +84,11 @@ func OpenForTest(tb testing.TB) (st *Store, reopen func() *Store) {
 	// so a gate can prove the shipped guarantees. It is destructive to that database, so it is
 	// only for a dedicated one and is never the default.
 	if strings.TrimSpace(os.Getenv("UM_E_TEST_PUBLIC_SCHEMA")) == "1" {
-		st, err := OpenPostgres(context.Background(), PGConfigFromEnv(dsn))
+		cfg, cfgErr := PGConfigFromEnv(dsn)
+		if cfgErr != nil {
+			tb.Fatalf("resolve the postgres pool configuration: %v", cfgErr)
+		}
+		st, err := OpenPostgres(context.Background(), cfg)
 		if err != nil {
 			tb.Fatalf("open postgres store on the public schema: %v", err)
 		}
@@ -107,7 +111,11 @@ func OpenForTest(tb testing.TB) (st *Store, reopen func() *Store) {
 		materializeTestPartitions(tb, st)
 		tb.Cleanup(func() { _ = st.Close() })
 		return st, func() *Store {
-			next, err := OpenPostgres(context.Background(), PGConfigFromEnv(dsn))
+			cfg, cfgErr := PGConfigFromEnv(dsn)
+			if cfgErr != nil {
+				tb.Fatalf("resolve the postgres pool configuration: %v", cfgErr)
+			}
+			next, err := OpenPostgres(context.Background(), cfg)
 			if err != nil {
 				tb.Fatalf("reopen postgres store: %v", err)
 			}
@@ -353,7 +361,11 @@ func OpenForTestAt(tb testing.TB, key string) *Store {
 	if strings.TrimSpace(os.Getenv("UM_E_TEST_PUBLIC_SCHEMA")) == "1" {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		st, err := OpenPostgres(ctx, PGConfigFromEnv(dsn))
+		cfg, cfgErr := PGConfigFromEnv(dsn)
+		if cfgErr != nil {
+			tb.Fatalf("resolve the postgres pool configuration: %v", cfgErr)
+		}
+		st, err := OpenPostgres(ctx, cfg)
 		if err != nil {
 			tb.Fatalf("open postgres store at %q on the public schema: %v", key, err)
 		}

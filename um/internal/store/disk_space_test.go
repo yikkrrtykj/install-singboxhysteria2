@@ -119,9 +119,21 @@ func TestMonitorDeduplicatesOneVolume(t *testing.T) {
 // first, and that the report NAMES it — an operator who is told "90 %" but not which disk cannot
 // act.
 func TestMonitorUsesTheFullestVolume(t *testing.T) {
-	m := NewDiskSpaceMonitor([]string{"/data", "/backup"}, time.Minute, DefaultPressureThresholds())
+	// Real directories, because the monitor resolves a not-yet-created path to its nearest
+	// existing ancestor before probing (the reading is about the filesystem). With two fake
+	// paths the ancestor of both would be the same directory and the two volumes would
+	// collapse into one.
+	root := t.TempDir()
+	data := filepath.Join(root, "data")
+	backup := filepath.Join(root, "backup")
+	for _, dir := range []string{data, backup} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("create %s: %v", dir, err)
+		}
+	}
+	m := NewDiskSpaceMonitor([]string{data, backup}, time.Minute, DefaultPressureThresholds())
 	m.SetProbeForTest(func(path string) (int64, int64, string, error) {
-		if path == "/backup" {
+		if path == backup {
 			return 1000, 60, "vol:backup", nil // 94 %
 		}
 		return 1000, 800, "vol:data", nil // 20 %
@@ -171,7 +183,7 @@ func TestMonitorUnmeasurableIsControlledNotHealthy(t *testing.T) {
 	if !policy.Unmeasured || !policy.DegradedMode {
 		t.Fatalf("an unmeasured volume did not enter the controlled state: %+v", policy)
 	}
-	if !policy.PauseHistoricalQueries || !policy.PauseHeavyMaintenance || !policy.PauseDerivedWork {
+	if !policy.PauseHistoricalQueries || !policy.PauseHeavyMaintenance {
 		t.Fatalf("optional work was not paused on an unmeasured volume: %+v", policy)
 	}
 	if policy.RefuseIngest {
@@ -295,5 +307,121 @@ func TestPolicyForClassIsTheOnlyMapping(t *testing.T) {
 	}
 	if degrade.LimitNewNodes || degrade.RefuseIngest {
 		t.Fatalf("the degrade rung refuses work it must not: %+v", degrade)
+	}
+}
+
+// TestPartialMeasurementIsNeverHealthy is the independent review's finding, as a gate.
+//
+// The first implementation set `Measured = len(Volumes) > 0`, so a deployment with three
+// configured paths where one could not be read reported `normal` as long as the other two
+// answered — while the path that failed may well have been the fullest volume in the
+// deployment. The percentage was real, the conclusion was not.
+func TestPartialMeasurementIsNeverHealthy(t *testing.T) {
+	root := t.TempDir()
+	data := filepath.Join(root, "data")
+	backup := filepath.Join(root, "backup")
+	for _, dir := range []string{data, backup} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("create %s: %v", dir, err)
+		}
+	}
+	m := NewDiskSpaceMonitor([]string{data, backup}, time.Minute,
+		DefaultPressureThresholds())
+	m.SetProbeForTest(func(path string) (int64, int64, string, error) {
+		if path == backup {
+			return 0, 0, "", errors.New("permission denied")
+		}
+		return 1000, 500, "dev:data", nil
+	})
+	snap := m.Sample()
+	if len(snap.Failures) != 1 {
+		t.Fatalf("expected one recorded failure, got %d: %v", len(snap.Failures), snap.Failures)
+	}
+	if got := m.Class(); got != PressureUnknown {
+		t.Fatalf("a partial measurement reported %q; the unmeasured path may be the full one", got)
+	}
+	p := m.Policy()
+	if p.Class != PressureUnknown {
+		t.Fatalf("policy class = %q, want unknown", p.Class)
+	}
+	if p.UsedPercent != 50 {
+		t.Fatalf("the measured volume's 50%% must still be reported, got %d", p.UsedPercent)
+	}
+	if !p.PauseHeavyMaintenance || !p.DegradedMode || !p.RaiseCapacityAlarm {
+		t.Fatalf("the controlled state is not in force: %+v", p)
+	}
+	if p.RefuseIngest {
+		t.Fatal("50%% on the measured volume must not refuse ingest merely because a second " +
+			"path failed; the controlled state pauses optional work, it does not stop the product")
+	}
+	if !strings.Contains(p.Reason, "could not be measured") {
+		t.Fatalf("the reason does not say the measurement was partial: %q", p.Reason)
+	}
+}
+
+// TestPartialMeasurementKeepsTheMeasuredRefusal proves the controlled state is a FLOOR.
+//
+// `unknown` pauses more optional work than `degrade`, but it does not limit new nodes or
+// refuse ingest. If a path fails while the volumes that answered are at 96 %, treating
+// `unknown` as a replacement would make the incomplete measurement strictly LESS protective
+// than the complete one — a disk-filling bug wearing a safety label.
+func TestPartialMeasurementKeepsTheMeasuredRefusal(t *testing.T) {
+	root := t.TempDir()
+	data := filepath.Join(root, "data")
+	backup := filepath.Join(root, "backup")
+	for _, dir := range []string{data, backup} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("create %s: %v", dir, err)
+		}
+	}
+	m := NewDiskSpaceMonitor([]string{data, backup}, time.Minute,
+		DefaultPressureThresholds())
+	m.SetProbeForTest(func(path string) (int64, int64, string, error) {
+		if path == backup {
+			return 0, 0, "", errors.New("input/output error")
+		}
+		return 1000, 40, "dev:data", nil // 96 %
+	})
+	snap := m.Sample()
+	if snap.MeasuredClass != PressureEmergency {
+		t.Fatalf("measured class = %q, want emergency at 96%%", snap.MeasuredClass)
+	}
+	p := m.Policy()
+	if !p.RefuseIngest {
+		t.Fatal("96%% on the measured volume stopped refusing ingest because a second path " +
+			"failed; an incomplete measurement must never remove a protection")
+	}
+	if !p.LimitNewNodes || !p.LimitArchive {
+		t.Fatalf("the 90%% limits were dropped by the incomplete measurement: %+v", p)
+	}
+	if p.Class != PressureUnknown {
+		t.Fatalf("class = %q; the report must still say the measurement is incomplete", p.Class)
+	}
+}
+
+// TestMissingPathIsMeasuredThroughItsAncestor keeps the honest `unknown` state rare.
+//
+// A backup directory that does not exist yet is not a measurement failure: the volume it will
+// be created on is the volume its nearest existing ancestor is on, and `statfs` answers about
+// the filesystem. Without this, every fresh deployment would sit permanently in degraded mode
+// because one configured path had not been created.
+func TestMissingPathIsMeasuredThroughItsAncestor(t *testing.T) {
+	root := t.TempDir()
+	missing := filepath.Join(root, "not-created", "yet")
+	var probed string
+	m := NewDiskSpaceMonitor([]string{missing}, time.Minute, DefaultPressureThresholds())
+	m.SetProbeForTest(func(path string) (int64, int64, string, error) {
+		probed = path
+		return 1000, 500, "dev:x", nil
+	})
+	snap := m.Sample()
+	if len(snap.Failures) != 0 {
+		t.Fatalf("a not-yet-created path was reported as a measurement failure: %v", snap.Failures)
+	}
+	if probed != root {
+		t.Fatalf("probed %q, want the nearest existing ancestor %q", probed, root)
+	}
+	if got := m.Class(); got != PressureNormal {
+		t.Fatalf("class = %q, want normal at 50%%", got)
 	}
 }

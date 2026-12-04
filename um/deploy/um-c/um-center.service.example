@@ -12,6 +12,13 @@
 #   Center refuses to serve without it rather than run unmeasured; paths on the
 #   same volume are de-duplicated, so list the real directories, not one per
 #   mount you wish you had.
+# - UM_CENTER_PG_SECURITY_DSN_FILE points at the umc_security credential. It is
+#   deliberately NOT in center.env: a reader of the serving DSN must not be a
+#   reader of the security one, or the split is decorative. LoadCredential= hands
+#   it over as a 0600 file under $CREDENTIALS_DIRECTORY and the Center reads it
+#   from there. The Center refuses to start when the variable is set and the file
+#   is missing or empty, and refuses to serve when the serving role is umc_runtime
+#   without a security pool — see docs/um/um-127/16-e61-privilege-boundary-amendment.md.
 [Unit]
 Description=UM center (Web + admin + optional machine TLS planes, isolated lab)
 After=network-online.target
@@ -26,6 +33,9 @@ StateDirectory=um-center
 StateDirectoryMode=0700
 EnvironmentFile=-/etc/um-center/center.env
 Environment=UM_CENTER_DISK_PATHS=/var/lib/postgresql/17/main,/var/lib/um-center,/var/backups/um,/var/lib/um/work
+# Uncomment once the credential is provisioned (systemctl set-property or a drop-in):
+# LoadCredential=umc_security_dsn:/etc/um-center/umc_security_dsn
+# Environment=UM_CENTER_PG_SECURITY_DSN_FILE=%d/umc_security_dsn
 ExecStart=/opt/um-center/bin/um-center \
   -ingest 127.0.0.1:8443 \
   -admin 127.0.0.1:8090 \

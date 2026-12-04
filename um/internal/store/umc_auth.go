@@ -1066,6 +1066,26 @@ func (s *Store) CleanupAuthState(ctx context.Context, now int64) (map[string]int
 	return deleted, nil
 }
 
+// RunOptionalAuthCleanup runs the auth-state housekeeping unless disk pressure has paused it.
+//
+// E2, the 80 % rung's "pause the non-essential maintenance" clause. It is a separate entry point
+// rather than a flag the caller reads because a flag with no reader is exactly how the previous
+// implementation shipped a ladder that did nothing: the enforcement was described in the policy
+// and never consulted by the code that would have to obey it. Here the check IS the call, so the
+// maintenance loop cannot forget it.
+//
+// Deferring this sweep is safe by construction: every row it removes (expired pre-auth
+// challenges, sessions past their absolute expiry, TOTP counters older than 180 days) is already
+// rejected on read, so retaining it cannot make an expired credential valid — it only delays the
+// space being reclaimed. That is why it is the thing to pause at 80 % and retention is not.
+func (s *Store) RunOptionalAuthCleanup(ctx context.Context, now int64) (skipped bool, err error) {
+	if p := s.DiskPolicy(); p.PauseHeavyMaintenance {
+		return true, nil
+	}
+	_, err = s.CleanupAuthState(ctx, now)
+	return false, err
+}
+
 // RecordAuthAudit writes one closed UM-C authentication/account audit row. The
 // caller must never pass passwords, codes, secrets or tokens in target/detail.
 // ResetAuthUserForLocalRecovery is the OS-protected local recovery primitive:

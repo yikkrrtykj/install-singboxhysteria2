@@ -26,13 +26,36 @@ read. A percentage that only decorates a dashboard is not an enforcement.
 | rung | behaviour |
 | --- | --- |
 | 70 % | warn, report the measured percentage, the available bytes and the **binding volume** |
-| 80 % | run retention that is **already due**; pause optional large historical reads and the payload-byte estimate; pause heavy maintenance; keep creating partitions |
-| 90 % | pause rebuildable derived work and high-load background jobs; refuse new nodes and archiving; show degraded mode |
+| 80 % | run retention that is **already due**; pause optional large historical reads and the payload-byte estimate; pause the optional auth-state housekeeping sweep; keep creating partitions |
+| 90 % | refuse new nodes and archiving; show degraded mode. This build has **no rebuildable derived dataset** to pause — see §2.1 |
 | 95 % | refuse ingest, retryably, **before any transaction opens** |
 
 Every behaviour is a pause, a limit or a refusal. None modifies, coarsens, truncates or deletes a
 record that has not already expired. The three destructive flags no longer exist as fields, and
 `TestNoRungReducesPrecisionOrDeletesData` fails if one is reintroduced under any name.
+
+### 2.1 Every flag has a reader
+
+An independent review of the first implementation found two flags that nothing consulted:
+`pause_heavy_maintenance` (80 %) and `pause_derived_work` (90 %). A policy that describes
+enforcement the code never performs is the same defect as the original ladder, in a quieter
+costume.
+
+- `PauseHeavyMaintenance` is now enforced by `Store.RunOptionalAuthCleanup`, which the maintenance
+  loop calls **instead of** `CleanupAuthState`. The check is the call, so the loop cannot forget
+  it, and `TestDegradeRungDefersTheOptionalAuthSweep` fails if the flag stops being read.
+- `PauseDerivedWork` was **removed**. This product has no rebuildable derived dataset: every
+  summary it shows is computed on read from the raw rows, and the traffic buckets are written at
+  ingest. Inventing a dataset in order to have something to pause would be a test of the invented
+  feature, not of the degradation. If one is added later, it ships with its reader in the same
+  change.
+
+A partial measurement is also no longer allowed to look healthy: if one configured path cannot be
+read, the effective class is `unknown` (the path that failed may be the fullest volume), while the
+measured percentage and any refusal the measured volumes had already earned are still reported and
+still applied. A path that does not exist yet is measured through its nearest existing ancestor —
+the question is about a filesystem, not a directory — so a fresh deployment does not sit in the
+controlled state because a backup directory has not been created.
 
 ### Why refusal, and not "latest-only"
 

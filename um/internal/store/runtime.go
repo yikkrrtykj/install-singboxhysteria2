@@ -46,7 +46,11 @@ func Open(dsn string) (*Store, error) {
 	if isPostgresDSN(dsn) {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
-		return OpenPostgres(ctx, PGConfigFromEnv(dsn))
+		cfg, err := PGConfigFromEnv(dsn)
+		if err != nil {
+			return nil, err
+		}
+		return OpenPostgres(ctx, cfg)
 	}
 	// SQLite paths are explicitly requested by the migration tool, the local CLI
 	// and the compatibility/oracle tests. The production Center service refuses a
@@ -67,12 +71,20 @@ func SQLiteRuntimeAllowed() bool {
 // PGConfigFromEnv builds the PostgreSQL pool configuration from the DSN plus
 // optional environment overrides. Credentials come from the DSN (itself supplied
 // by a protected env var or file), never from flags or the repository.
-func PGConfigFromEnv(dsn string) PGConfig {
+//
+// The error return exists for one case: a security credential that is configured but
+// unreadable. That is a deployment fault, and the only safe response is to refuse to
+// start (see securityDSNFromEnv).
+func PGConfigFromEnv(dsn string) (PGConfig, error) {
 	cfg := PGConfig{DSN: dsn}
 	// E6.1: the privileged operations credential. It is read from its OWN variable, never
 	// from the serving DSN, because a deployment that supplied both from one place would
 	// have a role split on paper only.
-	cfg.SecurityDSN = securityDSNFromEnv()
+	secDSN, err := securityDSNFromEnv()
+	if err != nil {
+		return PGConfig{}, err
+	}
+	cfg.SecurityDSN = secDSN
 	cfg.MaxConns = envInt("UM_CENTER_PG_MAX_CONNS", cfg.MaxConns)
 	cfg.MinIdle = envInt("UM_CENTER_PG_MIN_IDLE", cfg.MinIdle)
 	cfg.AcquireTimeout = envDuration("UM_CENTER_PG_ACQUIRE_TIMEOUT", cfg.AcquireTimeout)
@@ -83,7 +95,7 @@ func PGConfigFromEnv(dsn string) PGConfig {
 	if name := strings.TrimSpace(os.Getenv("UM_CENTER_PG_APP_NAME")); name != "" {
 		cfg.ApplicationName = name
 	}
-	return cfg
+	return cfg, nil
 }
 
 // securityDSNFromEnv resolves the privileged operations DSN.
@@ -104,17 +116,31 @@ func PGConfigFromEnv(dsn string) PGConfig {
 // single-role deployment because a credential file was mis-mounted is exactly the invisible
 // downgrade this gate exists to prevent. `OpenPostgres` refuses to start on an unreadable
 // security DSN for the same reason.
-func securityDSNFromEnv() string {
+//
+// The two carriers are distinguishable on purpose. "Neither variable is set" is a
+// single-role database (a developer cluster, the SQLite compatibility path) and returns
+// ("", nil). "`_FILE` is set but unreadable or empty" is a deployment that MEANT to
+// configure the split and failed, and returns an error. Collapsing those two into an empty
+// string — which an earlier revision did — turns a mis-mounted systemd credential into a
+// Center that starts with both pools on the serving role and fails every login at runtime
+// with SQLSTATE 42501 instead of failing at boot with the name of the file.
+func securityDSNFromEnv() (string, error) {
 	if path := strings.TrimSpace(os.Getenv(SecurityDSNEnv + "_FILE")); path != "" {
 		raw, err := os.ReadFile(path)
 		if err != nil {
-			log.Printf("store: cannot read %s_FILE (%s): %v; the security pool will not be "+
-				"configured", SecurityDSNEnv, path, err)
-			return ""
+			return "", fmt.Errorf("store: %s_FILE is set to %q but cannot be read: %w; "+
+				"refusing to start without the security credential, because the two-role split "+
+				"would silently collapse onto the serving role", SecurityDSNEnv, path, err)
 		}
-		return strings.TrimSpace(string(raw))
+		dsn := strings.TrimSpace(string(raw))
+		if dsn == "" {
+			return "", fmt.Errorf("store: %s_FILE (%s) is empty; refusing to start, because an "+
+				"empty security credential would silently collapse the two-role split onto the "+
+				"serving role", SecurityDSNEnv, path)
+		}
+		return dsn, nil
 	}
-	return strings.TrimSpace(os.Getenv(SecurityDSNEnv))
+	return strings.TrimSpace(os.Getenv(SecurityDSNEnv)), nil
 }
 
 func envInt(name string, fallback int) int {

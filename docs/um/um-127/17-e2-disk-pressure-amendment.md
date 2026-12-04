@@ -61,7 +61,11 @@ Nothing is paused and nothing is refused.
 - Pause optional **large historical reads** (`QueryTrafficHistory`) and the payload-byte estimate
   in `CapacityStatsExtended`. Both are reported as **paused**, never as an empty result: an empty
   page states "no traffic was recorded", which is a false claim about the data.
-- Pause high-disk maintenance tasks.
+- Pause the **optional periodic housekeeping** — the auth-state sweep (`RunOptionalAuthCleanup`:
+  expired pre-auth challenges, sessions past their absolute expiry, TOTP counters older than
+  180 days). Every row it removes is already rejected on read, so deferring it delays reclamation
+  and changes nothing about what is valid. It is the only hourly job that can wait: retention is
+  the opposite instruction, and partition creation is not optional.
 - **Keep** creating the partitions ingest needs — partition creation is bounded, small, and
   refusing it would convert disk pressure into an ingest failure one month later.
 - Do **not** change the collection cadence. A node's cadence is a contract value; changing it
@@ -70,8 +74,12 @@ Nothing is paused and nothing is refused.
 
 ### 90 % — stop
 
-- Pause non-essential **rebuildable derived** work and high-load background jobs. Nothing is
-  fabricated in their place.
+- **Background work**: this build has no rebuildable derived dataset — every summary the product
+  shows is computed on read from the raw rows, and `traffic_observation_buckets` is written at
+  ingest, not rebuilt — so there is nothing here to pause beyond the 80 % housekeeping pause. An
+  earlier revision carried a `pause_derived_work` flag for it; the flag had no reader and was
+  removed rather than left as a claim the System page would make and the code would not honour.
+  If a derived dataset is ever added, it must ship with its reader in the same change.
 - Limit **new nodes** (`CreateEnrollToken`, `Enroll`) and **archive overlap** (`ArchiveEvent`).
   A node is a permanent data stream; an archive extends the window an event's payload must be
   kept. Both are capacity commitments the Center must stop making.
@@ -142,11 +150,31 @@ the caller's timing rather than on the volume. The gate reads the most recent sa
 - `measured = false`, `used_percent = 0` — and the flag is what says the percentage is not a
   reading;
 - `alarm = disk_pressure_unmeasured`, so it reaches the operator instead of being silent;
-- the **controlled protection state**: due retention, the read pause, heavy-maintenance pause and
-  derived-work pause are all **on**, and degraded mode is shown;
+- the **controlled protection state**: due retention, the read pause and the housekeeping pause
+  are all **on**, and degraded mode is shown;
 - ingest is **not** refused. An unmeasurable volume is a reason to stop spending the volume, not
   a reason to stop serving. Turning a missing measurement into an outage would make a
   configuration defect indistinguishable from a full disk.
+
+**A PARTIAL measurement is not a measurement.** If one configured path cannot be read, the ladder
+is not evaluated on the paths that answered: the one that failed may be the fullest volume in the
+deployment, and reporting `normal` from the others is the same comfortable-percentage failure as
+the `pg_database_size` ratio, one step further in. The effective class is therefore `unknown`,
+with two qualifications that keep it honest in both directions:
+
+- the measured volumes' percentage, rung and binding volume are still reported, so the operator
+  sees the evidence that does exist;
+- the **refusals** the measured volumes had already earned (`limit_new_nodes`, `limit_archive`,
+  `refuse_ingest`) are still applied. `unknown` pauses more optional work than `degrade` does,
+  but it does not limit or refuse anything, so treating it as a replacement would make an
+  incomplete measurement strictly *less* protective than a complete one.
+
+**A path that does not exist yet is not a failure.** A backup directory before the first backup,
+or a work directory before the first archive, is measured through its nearest existing ancestor:
+the question is about a filesystem, not a directory, and `statfs` on the ancestor answers it for
+the volume the path will be created on. Without this, every fresh deployment would sit in the
+controlled state because one configured path had not been created yet — which would train
+operators to ignore the alarm that matters.
 
 ## 4. Hysteresis and recovery
 
@@ -167,8 +195,14 @@ the answer at the moment the spool runs out.
 
 `SpoolEstimate` reports free bytes on the binding volume, the observed bytes/day and the projected
 days until exhaustion. It is **`unknown` with a reason** when either input is unavailable — an
-unmeasured volume, or no ingest rate observed yet. A fabricated duration is worse than none: an
+unmeasured volume, or no measured ingest rate. A fabricated duration is worse than none: an
 operator planning around a number that was invented stops planning.
+
+In this build the rate is the input that is always missing: the store never sees the request body,
+and accepted bytes are not recorded anywhere, so the refusal states the free bytes on the binding
+volume and says the duration is not projected — with the reason, and with the advice to size the
+spool from the free bytes and the node's own report cadence. That is a deliberate `unknown`, not
+an unimplemented report.
 
 ## 6. Enforcement points
 
@@ -181,6 +215,7 @@ operator planning around a number that was invented stops planning.
 | `ArchiveEvent` | 90 % | refuse; the event stays `active` |
 | `QueryTrafficHistory` | 80 % | `ErrPressurePaused`, never an empty page |
 | `CapacityStatsExtended` | 80 % | payload-byte scan skipped, `BytesUnavailable = true`; catalogue counts still returned |
+| `RunOptionalAuthCleanup` | 80 % | the auth-state housekeeping sweep is skipped and logged; expired rows are still rejected on read |
 | maintenance loop | 80 % | due retention runs on a 5-minute floor instead of hourly |
 
 The catalogue counts in `CapacityStatsExtended` deliberately keep working at every rung: an
@@ -241,6 +276,10 @@ the System page reports `unknown` — the opt-out is not a claim of health.
 | `TestPolicyForClassIsTheOnlyMapping` | ingest refused only at 95 %; enrolment/archive limited only from 90 % |
 | `TestStopRungRefusesNewStreams` | token, enrolment and archive refused at 90 %; ingest still accepted; no partial state |
 | `TestDegradeRungPausesHistoricalReadsAndKeepsTheCounts` | history paused at 80 %; byte estimate flagged; counts still served |
+| `TestDegradeRungDefersTheOptionalAuthSweep` | the 80 % housekeeping pause has a reader: the sweep runs at `normal` and is skipped at `degrade`, and ingest still works |
+| `TestPartialMeasurementIsNeverHealthy` | one unreadable path is `unknown`, not the rung the other paths would suggest |
+| `TestPartialMeasurementKeepsTheMeasuredRefusal` | an incomplete measurement never removes a refusal the measured volumes had earned |
+| `TestMissingPathIsMeasuredThroughItsAncestor` | a not-yet-created path is measured on its volume, not reported as a failure |
 | `TestDegradeRungStillRunsDueRetention` | due rows pruned, unexpired rows kept |
 | `TestIngestRefusedAtTheEmergencyRung` | refusal before the transaction; no row, no high-water, no ACK |
 | `TestEmergencyRefusalAppendsNothingToTheLedger` | the refusal never touches the security ledger |
@@ -250,4 +289,4 @@ the System page reports `unknown` — the opt-out is not a claim of health.
 | `TestVocabularyMatchesTheStore` | the reported and enforced class vocabularies are identical |
 | `TestThresholdsMatchTheStoreDefaults` | the monitor and the page use the same numbers |
 | `TestCenterRefusesToStartWithoutDiskMeasurement` | the binary exits without binding a listener |
-| `TestUnprotectedOptOutIsLoud` | the escape hatch is explicit and logged |
+| `TestUnprotectedOptOutIsLoud` | the escape hatch is explicit and logged. It starts the binary on a database it CAN open, waits for `DISK PRESSURE UNPROTECTED`, and kills it — the previous revision pointed at an unreachable DSN, so the process died before the disk decision and the gate reported SKIP, which is a gate that cannot fail |

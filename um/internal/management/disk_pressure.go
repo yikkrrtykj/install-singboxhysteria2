@@ -21,10 +21,11 @@ package management
 // The ladder now protects the volume WITHOUT destroying anything:
 //
 //	70 %  warn, show the trend, state the available bytes and the projected risk
-//	80 %  run retention that is ALREADY DUE, pause optional large historical reads and
-//	      heavy maintenance, keep creating the partitions ingest needs
-//	90 %  pause rebuildable derived work and other high-load background jobs, limit new
-//	      nodes and archive overlap, show degraded mode — still delete nothing
+//	80 %  run retention that is ALREADY DUE, pause optional large historical reads and the
+//	      optional auth-state housekeeping sweep, keep creating the partitions ingest needs
+//	90 %  limit new nodes and archive overlap, show degraded mode — still delete nothing.
+//	      There is no rebuildable derived dataset in this build, so there is nothing further
+//	      to pause here and no flag pretending otherwise.
 //	95 %  refuse ingest, retryably, before any transaction opens
 //
 // The semantics of each rung live in ONE place: store.PolicyForClass. This package reports them;
@@ -129,11 +130,11 @@ type DiskPressure struct {
 	// PauseHistoricalQueries: at 80 % and above, optional large historical reads are paused and
 	// reported as paused — never answered with an empty result.
 	PauseHistoricalQueries bool `json:"pause_historical_queries"`
-	// PauseHeavyMaintenance: at 80 % and above, high-disk maintenance tasks are deferred.
+	// PauseHeavyMaintenance: at 80 % and above, the OPTIONAL periodic sweeps are deferred — the
+	// auth-state housekeeping (expired pre-auth rows, sessions, stale TOTP counters). Retention
+	// is not one of them: `RunDueRetention` is the opposite instruction, and partition creation
+	// continues because ingest cannot work without it.
 	PauseHeavyMaintenance bool `json:"pause_heavy_maintenance"`
-	// PauseDerivedWork: at 90 % and above, rebuildable derived data and high-load background
-	// jobs are paused. Nothing is fabricated in their place.
-	PauseDerivedWork bool `json:"pause_derived_work"`
 	// LimitNewNodes: at 90 % and above, enrolment is refused (a node is a permanent stream).
 	LimitNewNodes bool `json:"limit_new_nodes"`
 	// LimitArchive: at 90 % and above, archiving is refused (it extends the retention window).
@@ -164,7 +165,6 @@ func DiskPressureFromPolicy(p store.DiskPolicy) DiskPressure {
 		RunDueRetention:        p.RunDueRetention,
 		PauseHistoricalQueries: p.PauseHistoricalQueries,
 		PauseHeavyMaintenance:  p.PauseHeavyMaintenance,
-		PauseDerivedWork:       p.PauseDerivedWork,
 		LimitNewNodes:          p.LimitNewNodes,
 		LimitArchive:           p.LimitArchive,
 		DegradedMode:           p.DegradedMode,

@@ -114,8 +114,15 @@ func (s *Store) SecurityFactReflected(ctx context.Context, action, target string
 		// Target is the user id. `account_disabled` is the external action the mapper
 		// produces for the store's `umc_user_disabled` kind, so both spellings are
 		// accepted here.
+		//
+		// This reads the SECURITY pool, not the serving one. `umc_users` is `noAccess` for
+		// `umc_runtime` by design (a serving credential that can read password hashes is the
+		// defect E6.1 removes), so the serving pool gets SQLSTATE 42501 here — and a
+		// quarantine assessment that errors is a Center that refuses to start after every
+		// restore. The observer runs once at startup, before serving, which is exactly when
+		// the security pool is the right one.
 		var enabled sql.NullInt64
-		err := s.db.QueryRowContext(ctx,
+		err := s.sec().QueryRowContext(ctx,
 			`SELECT enabled FROM umc_users WHERE user_id = ?`, target).Scan(&enabled)
 		if errors.Is(err, sql.ErrNoRows) {
 			return true, nil // account absent: cannot authenticate

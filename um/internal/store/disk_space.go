@@ -15,12 +15,13 @@ package store
 //
 //	70 %  warn: capacity trend, real free space, and the risk stated in days.
 //	80 %  run the retention that is ALREADY DUE (legal expiry only), and stop spending disk on
-//	      optional work: large historical queries and heavy maintenance pause. Partition creation
-//	      continues (without it, ingest fails outright). Collection cadence is untouched. No
-//	      unexpired history is deleted.
-//	90 %  additionally pause rebuildable derived work, and refuse NEW load: no new nodes, no
-//	      archive (which duplicates a live event's payload into the archive window). Degraded mode
-//	      is shown. Still nothing deleted, still no cadence change.
+//	      optional work: large historical queries pause, and so does the optional auth-state
+//	      housekeeping sweep. Partition creation continues (without it, ingest fails outright).
+//	      Collection cadence is untouched. No unexpired history is deleted.
+//	90 %  refuse NEW load: no new nodes, no archive (which duplicates a live event's payload into
+//	      the archive window). Degraded mode is shown. Still nothing deleted, still no cadence
+//	      change. There is no rebuildable derived dataset in this build, so this rung pauses no
+//	      background job beyond the 80 % one — and carries no flag claiming otherwise.
 //	95 %  refuse ingest, retryably: no false ACK, no silent drop, nothing written. The node keeps
 //	      the report in its durable spool, and the refusal is reported with the spool's capacity
 //	      and the time it can sustain.
@@ -42,6 +43,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -121,6 +124,11 @@ type SpaceSnapshot struct {
 	Failures []string
 	// Measured is true only when at least one volume was read.
 	Measured bool
+	// MeasuredClass is the rung the volumes that COULD be read justify, before the incomplete
+	// measurement is taken into account. It is evidence: when a path is missing the effective
+	// class is Unknown, and this field is what stops the report from claiming the Center saw
+	// nothing at all.
+	MeasuredClass PressureClass
 }
 
 // WorstUsedPercent is the binding constraint across volumes: the fullest filesystem decides.
@@ -168,18 +176,29 @@ type DiskPolicy struct {
 	// Degrade and above.
 	RunDueRetention        bool
 	PauseHistoricalQueries bool
-	PauseHeavyMaintenance  bool
+	// PauseHeavyMaintenance pauses the OPTIONAL periodic sweeps — the auth-state housekeeping
+	// (expired pre-auth rows, sessions, stale TOTP counters). It does not pause retention
+	// (`RunDueRetention` is the opposite instruction) and it does not pause partition creation,
+	// without which ingest fails outright. Every one of the paused deletes is enforced on read
+	// as well, so skipping it defers work; it never makes an expired credential valid.
+	PauseHeavyMaintenance bool
 	// Stop and above.
-	PauseDerivedWork bool
-	LimitNewNodes    bool
-	LimitArchive     bool
-	DegradedMode     bool
+	LimitNewNodes bool
+	LimitArchive  bool
+	DegradedMode  bool
 	// Emergency only.
 	RefuseIngest bool
 }
 
 // PolicyForClass maps a rung onto its behaviour. It is the single place the ladder's semantics
 // live, so a class computed anywhere produces the same decisions.
+//
+// Every flag here has a reader. An independent review found two that did not — the 90 % rung
+// carried a "pause rebuildable derived work" flag that no code path consulted, because this
+// build has no rebuildable derived dataset: every summary the product shows is computed on read
+// from the raw rows, and `traffic_observation_buckets` is written at ingest, not rebuilt. The
+// flag was removed rather than left as a claim the System page would make and the code would not
+// honour. If a derived dataset is ever added, the rung must gain its reader in the same change.
 func PolicyForClass(class PressureClass) DiskPolicy {
 	p := DiskPolicy{Class: class}
 	switch class {
@@ -187,7 +206,6 @@ func PolicyForClass(class PressureClass) DiskPolicy {
 		p.RefuseIngest = true
 		fallthrough
 	case PressureStopSummaries:
-		p.PauseDerivedWork = true
 		p.LimitNewNodes = true
 		p.LimitArchive = true
 		p.DegradedMode = true
@@ -209,7 +227,6 @@ func PolicyForClass(class PressureClass) DiskPolicy {
 		p.RunDueRetention = true
 		p.PauseHistoricalQueries = true
 		p.PauseHeavyMaintenance = true
-		p.PauseDerivedWork = true
 		p.DegradedMode = true
 	}
 	return p
@@ -287,7 +304,13 @@ func (m *DiskSpaceMonitor) sampleLocked() SpaceSnapshot {
 	byVolume := map[string]*aggregate{}
 	var order []string
 	for _, path := range m.paths {
-		total, available, id, err := m.probe(path)
+		// A configured path that does not exist yet (a backup directory before the first
+		// backup, a work directory before the first archive) is not a measurement failure: the
+		// volume it will live on is the volume its nearest existing ancestor is on. Resolving
+		// the ancestor keeps the honest `unknown` state for real failures — a permission
+		// error, an I/O error, a volume that went away — instead of spending it on "not
+		// created yet", which would leave the Center permanently degraded on a healthy host.
+		total, available, id, err := m.probe(existingAncestor(path))
 		if err != nil {
 			snap.Failures = append(snap.Failures, path+": "+err.Error())
 			continue
@@ -328,10 +351,37 @@ func (m *DiskSpaceMonitor) sampleLocked() SpaceSnapshot {
 		})
 	}
 	snap.Measured = len(snap.Volumes) > 0
+	snap.MeasuredClass = classForPercent(snap.WorstUsedPercent(), m.thresholds)
+	if !snap.Measured {
+		snap.MeasuredClass = PressureUnknown
+	}
 	m.snapshot = snap
 	m.sampled = true
 	m.class = m.advanceLocked(snap)
 	return snap
+}
+
+// existingAncestor returns path if it exists, otherwise the nearest ancestor that does.
+//
+// The measurement is about a VOLUME, not a directory: `statfs` on `/var/lib/um/work` and on
+// `/var/lib/um` answer the same question when neither is a mount point. Walking up is
+// therefore not a guess — it is the same reading for the filesystem the path would be
+// created on. If nothing on the chain exists (an unmounted volume, a broken path) the
+// original path is returned and the probe reports the real error.
+func existingAncestor(path string) string {
+	if _, err := os.Stat(path); err == nil {
+		return path
+	}
+	for current := path; ; {
+		parent := filepath.Dir(current)
+		if parent == current {
+			return path
+		}
+		if _, err := os.Stat(parent); err == nil {
+			return parent
+		}
+		current = parent
+	}
 }
 
 // advanceLocked applies the hysteresis band to the worst used percentage.
@@ -341,6 +391,16 @@ func (m *DiskSpaceMonitor) advanceLocked(snap SpaceSnapshot) PressureClass {
 	}
 	percent := snap.WorstUsedPercent()
 	target := classForPercent(percent, m.thresholds)
+	if len(snap.Failures) > 0 {
+		// A PARTIAL measurement is not a measurement. The path that failed may be the fullest
+		// volume in the deployment, and a ladder computed from the ones that answered would
+		// report `normal` while an unmeasured filesystem is full — the precise failure this
+		// gate exists to prevent. So the effective class is the controlled state; the rung the
+		// measured volumes justify is kept in the snapshot and its REFUSALS are still applied
+		// by Policy(), so an incomplete measurement can never remove a protection that the
+		// measured evidence had already earned.
+		return PressureUnknown
+	}
 	if target == m.class {
 		return m.class
 	}
@@ -440,6 +500,18 @@ func (m *DiskSpaceMonitor) Policy() DiskPolicy {
 		p.BindingVolumeID = vol.ID
 		p.BindingPaths = append([]string(nil), vol.Paths...)
 	}
+	if len(snap.Failures) > 0 && snap.Measured {
+		// The controlled state is a FLOOR, never a ceiling. `Unknown` already pauses the
+		// optional work that `Degrade` pauses, but it does not limit new nodes, limit
+		// archiving or refuse ingest — and if the volumes that DID answer are at 92 % or
+		// 96 %, dropping those refusals because a third path failed would make an
+		// incomplete measurement strictly less protective than a complete one. The three
+		// refusal bits are therefore taken from the measured rung.
+		measured := PolicyForClass(snap.MeasuredClass)
+		p.LimitNewNodes = p.LimitNewNodes || measured.LimitNewNodes
+		p.LimitArchive = p.LimitArchive || measured.LimitArchive
+		p.RefuseIngest = p.RefuseIngest || measured.RefuseIngest
+	}
 	switch {
 	case !snap.Measured:
 		p.Reason = "no configured path could be measured"
@@ -447,8 +519,11 @@ func (m *DiskSpaceMonitor) Policy() DiskPolicy {
 			p.Reason += ": " + strings.Join(snap.Failures, "; ")
 		}
 	case len(snap.Failures) > 0:
-		p.Reason = fmt.Sprintf("%d of %d path(s) could not be measured: %s",
-			len(snap.Failures), len(snap.Failures)+len(snap.Volumes), strings.Join(snap.Failures, "; "))
+		p.Reason = fmt.Sprintf("%d of %d path(s) could not be measured, so the volume that "+
+			"matters may be the one that did not answer; the paths that did answer are at %d%% "+
+			"(%s): %s",
+			len(snap.Failures), len(snap.Failures)+len(snap.Volumes), p.UsedPercent,
+			snap.MeasuredClass, strings.Join(snap.Failures, "; "))
 	}
 	return p
 }
@@ -469,11 +544,12 @@ func (m *DiskSpaceMonitor) Start(ctx context.Context) {
 				return
 			case <-ticker.C:
 				snap := m.Sample()
-				if !snap.Measured {
+				if !snap.Measured || len(snap.Failures) > 0 {
 					// Loud, once per sample: an unmeasurable volume is a configuration defect and
 					// must not scroll past unnoticed.
-					log.Printf("E2 DISK PRESSURE: measurement failed on every configured path (%s); "+
-						"the Center is in its controlled unknown state, NOT healthy",
+					log.Printf("E2 DISK PRESSURE: measurement incomplete (%d of %d configured "+
+						"path(s) failed); the Center is in its controlled unknown state, NOT healthy: %s",
+						len(snap.Failures), len(snap.Failures)+len(snap.Volumes),
 						strings.Join(snap.Failures, "; "))
 				}
 			}
@@ -502,7 +578,13 @@ func (p DiskPolicy) EstimateSpool(bytesPerDay int64) SpoolEstimate {
 		return est
 	}
 	if bytesPerDay <= 0 {
-		est.Reason = "no ingest rate has been observed yet"
+		// Deliberately not a made-up rate. The Center has no measured ingest rate for this
+		// deployment (the store never sees the request body, and the accepted-bytes rate is not
+		// recorded anywhere), so the honest answer is the free space plus the reason the duration
+		// is missing. An operator sizes the spool from bytes and the node's own report cadence;
+		// inventing a duration here would be a number they could plan around and be wrong about.
+		est.Reason = "the Center has not measured this deployment's ingest rate, so it will not " +
+			"project a duration; size the spool from the free bytes and the node's report cadence"
 		return est
 	}
 	est.Known = true

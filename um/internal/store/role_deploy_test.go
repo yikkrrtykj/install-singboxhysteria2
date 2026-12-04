@@ -108,7 +108,11 @@ func TestCenterStartsWithRuntimeRole(t *testing.T) {
 // openPostgresExpecting opens with the real production path (OpenPostgres), which is what
 // runs the durability check and the (now conditional) migration step.
 func openPostgresExpecting(ctx context.Context, dsn string) (*store.Store, error) {
-	return store.OpenPostgres(ctx, store.PGConfigFromEnv(dsn))
+	cfg, err := store.PGConfigFromEnv(dsn)
+	if err != nil {
+		return nil, err
+	}
+	return store.OpenPostgres(ctx, cfg)
 }
 
 // openRaw opens a plain database handle for setup statements.

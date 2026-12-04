@@ -368,8 +368,19 @@ func TestE1PostPartitionCapacityAcceptance(t *testing.T) {
 	// `report_dedupe` holds 8 days of report ids (the frozen window); `nonce_dedupe` 24 h;
 	// `seq_dedupe` 256 rows per (node, boot); `boot_registry` 8 generations per node. They are
 	// seeded at the bound rather than grown, because a bound is what the steady state is.
+	//
+	// The window holds BOTH report kinds: a snapshot report every `cadence` and a metrics
+	// report every 60 s. An earlier revision seeded only the snapshot ids, which understated the
+	// bounded set by exactly the metrics share — 1,440 of 4,320 rows per node per day at 30 s.
 	dedupeStart := time.Now()
-	dedupeTicks := int64(8) * int64(86400/cadence)
+	dedupePerDay := int64(86400/cadence) + 86400/e1MetricsPeriodSeconds
+	dedupeTicks := int64(8) * dedupePerDay
+	// Spread the rows across the window instead of packing them into the first day and a half:
+	// the timestamps are not what is measured, but a fixture that claims "8 days" should span 8.
+	dedupeStep := int64(8*86400) / dedupeTicks
+	if dedupeStep < 1 {
+		dedupeStep = 1
+	}
 	for n := 0; n < nodes; n++ {
 		nodeID := fmt.Sprintf("e1%06d-2222-4222-8222-%012d", n, n)
 		var seq int64
@@ -387,7 +398,7 @@ func TestE1PostPartitionCapacityAcceptance(t *testing.T) {
 						ON CONFLICT (node_id,report_id) DO NOTHING`,
 						nodeID, fmt.Sprintf("e1%06d-3333-4333-8333-%012d", n, seq),
 						fmt.Sprintf("%064d", n*1_000_000+int(seq)),
-						now-int64(8*86400)+seq*int64(cadence)); err != nil {
+						now-int64(8*86400)+seq*dedupeStep); err != nil {
 						return err
 					}
 				}
@@ -626,13 +637,21 @@ func TestE1PostPartitionCapacityAcceptance(t *testing.T) {
 	// is LINEAR IN ROWS and is labelled as a projection; the per-row cost is measured.
 	projectedActive := steady + bounded + int64(float64(growing)*scale)
 
-	// The 60 s default is DERIVED from this run, not separately seeded. What halves when the
-	// cadence halves is the SNAPSHOT report rate and therefore `report_dedupe` and
-	// `nonce_dedupe`; `report_metrics` does not change (the agent sends it every 60 s whatever
-	// the cadence is) and neither do the 15-minute traffic buckets. Getting this wrong in either
-	// direction is how a capacity page ends up describing a product that does not exist.
+	// The 60 s default is DERIVED from this run, not separately seeded. What scales with the
+	// cadence is the SNAPSHOT report rate; `report_metrics` does not (the agent sends it every
+	// 60 s whatever the cadence is) and neither do the 15-minute traffic buckets. Getting this
+	// wrong in either direction is how a capacity page ends up describing a product that does
+	// not exist.
+	//
+	// The bounded pair therefore scales by TWO THIRDS, not one half. At 30 s a node files
+	// 2,880 snapshot reports and 1,440 metrics reports per day, so `report_dedupe` (and the
+	// `nonce_dedupe` entry each report creates) holds 4,320 rows per node per day. At 60 s it
+	// holds 1,440 + 1,440 = 2,880. An earlier revision halved the bounded set along with the
+	// snapshot rate, which is the same error as treating metrics as cadence-driven: it made the
+	// 60 s projection optimistically small by the metrics share.
+	const boundedAt60 = 2.0 / 3.0
 	projectedActive60 := steady +
-		bounded/2 +
+		int64(float64(bounded)*boundedAt60) +
 		int64(float64(logical["snapshots"])*scale*0.5) +
 		int64(float64(logical["report_metrics"]+logical["traffic_observation_buckets"])*scale)
 	// Policy-B overlap: the archived tail duplicates a live event's payload inside the window, and

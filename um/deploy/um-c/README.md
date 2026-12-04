@@ -68,6 +68,22 @@ The DSNs live only in `/etc/um-center/center.env` (mode 0600, `UM_CENTER_DB` and
 or a unit dump. The security DSN must **not** be readable by whoever can read the
 serving DSN, or the split is decorative.
 
+The Center verifies the split on the live connections at startup and refuses to
+serve when it is not real:
+
+- a security credential file that is **configured but unreadable or empty** is a
+  startup error, not a fallback to the serving role. "Neither variable set" is the
+  single-role developer/test case; "`_FILE` points at something that is not there"
+  is a mis-mounted credential, and the Center names the file instead of starting;
+- a serving pool that authenticates as `umc_runtime` with **no** security pool is
+  refused: the matrix removed that role's write access to the authorisation chain,
+  so it would start and then fail every login with `SQLSTATE 42501`;
+- a security pool that authenticates as the **same** role as the serving pool is
+  refused: that is the self-authorising configuration the split exists to remove.
+
+There is no override flag. The only single-role deployment that starts is one
+whose connecting role is not `umc_runtime` — the migrator step above, and tests.
+
 ### Disk pressure (mandatory measurement)
 
 `UM_CENTER_DISK_PATHS` names every path whose **volume** the 70/80/90/95 ladder

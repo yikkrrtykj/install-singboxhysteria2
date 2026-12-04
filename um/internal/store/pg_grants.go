@@ -127,9 +127,13 @@ var grantMatrix = []grantTable{
 		Note: "the serving role reads the version; only the migrator writes it (as owner)"},
 
 	// ---- audit and ledger ---------------------------------------------------------------
-	{Table: "admin_audit", Runtime: []string{pSelect, pInsert, pDelete}, Security: []string{pSelect, pInsert, pDelete},
-		Note: "ingest appends audit rows in its own transaction; DELETE is the 180-day class " +
-			"retention, and UPDATE is refused outright by the trigger for every role"},
+	{Table: "admin_audit", Runtime: []string{pSelect, pInsert}, Security: []string{pSelect, pInsert, pDelete},
+		Note: "ingest appends audit rows in its own transaction; the 180-day retention DELETE " +
+			"runs on the security pool (RunRetentionB2PolicyB opens s.sec()), and UPDATE is " +
+			"refused outright by the trigger for every role. An earlier revision granted " +
+			"DELETE to the serving role as well, which contradicted the forensic contract's " +
+			"\"UPDATE and DELETE stay denied\" and let a leaked serving credential erase the " +
+			"audit trail that makes a purge reviewable"},
 	{Table: "security_ledger", Runtime: appendOnly, Security: appendOnly,
 		Note: "append-only for both: ingest writes the in-database mirror inside its own " +
 			"transaction, and UPDATE/DELETE are denied to every role by grant AND trigger"},
@@ -287,6 +291,12 @@ func grantMatrixSQL() []string {
 // its startup diagnostics and the deployment docs can refer to one constant.
 const SecurityRoleName = "umc_security"
 
+// ServingRoleName is the role the Center serves as. It is named here because the startup
+// check in `verifyRoleSeparation` has to recognise it: a database provisioned with the
+// matrix has this role, and a Center connecting as it without a security pool is a
+// misconfiguration, not a single-role deployment.
+const ServingRoleName = "umc_runtime"
+
 // SecurityDSNEnv names the environment variable that carries the security pool's credential.
 //
 // The value is a full DSN, and the deployment contract requires it to be delivered from a
@@ -332,9 +342,15 @@ func applyGrantMatrix(ctx context.Context, db *sql.DB) error {
 	if !haveRuntime {
 		return nil
 	}
-	for _, stmt := range grantMatrixSQL() {
+	statements := grantMatrixSQL()
+	for i, stmt := range statements {
 		if _, err := db.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("store: apply grant matrix statement %q: %w", stmt, err)
+			// Report WHERE it stopped. The caller distinguishes "this role may not grant at all"
+			// (statement 0, which is the expected state when the Center starts as the serving
+			// role and the migrator already installed the matrix) from "the matrix was applied
+			// part-way and then failed" — which is a real inconsistency and must not be logged
+			// as a benign skip. An earlier revision collapsed both into a single `return nil`.
+			return &grantMatrixFailure{Applied: i, Total: len(statements), SQL: stmt, Err: err}
 		}
 	}
 	// TRUNCATE is the one privilege whose absence is load-bearing on its own: a role that can
@@ -399,6 +415,27 @@ func applyGrantMatrix(ctx context.Context, db *sql.DB) error {
 	}
 	return nil
 }
+
+// grantMatrixFailure says how far the matrix got before it failed.
+//
+// It exists because the two failures mean different things. A role that holds no GRANT
+// privilege fails on the FIRST statement, before anything changed — that is the documented
+// steady state of a Center started as the serving role, and the caller logs it and serves. A
+// failure after N statements means the database is now in a state that is neither the old
+// matrix nor the new one, and the caller must fail the start rather than describe it as a skip.
+type grantMatrixFailure struct {
+	Applied int
+	Total   int
+	SQL     string
+	Err     error
+}
+
+func (e *grantMatrixFailure) Error() string {
+	return fmt.Sprintf("store: apply grant matrix statement %d of %d (%q): %v",
+		e.Applied+1, e.Total, e.SQL, e.Err)
+}
+
+func (e *grantMatrixFailure) Unwrap() error { return e.Err }
 
 // quoteIdent quotes a PostgreSQL identifier. Schema names come from the catalogue, not from
 // user input, but quoting is still correct and cheap.
