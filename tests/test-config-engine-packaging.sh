@@ -139,6 +139,88 @@ else
     skip 'symlink creation needs a privilege this test does not require'
 fi
 
+printf '\n== an artifact that fails the digest is NEVER EXECUTED ==\n'
+# The point of the ordering fix. A digest check that runs AFTER `"$src" version` has
+# already executed the bytes it was supposed to vet, so "the digest was wrong" and "the
+# binary ran" can both be true. This artifact makes its execution observable: it appends
+# to a file. If that file is non-empty afterwards, an unverified binary was invoked.
+#
+# It reports the EXPECTED version and the host's own target, so a version or architecture
+# mismatch cannot be the reason it is refused: the only thing that can reject it is the
+# digest comparison, which is the code path under test.
+SIDEFECT="$TMP/sideeffect.log"
+IMPOSTOR="$TMP/um-config-txn-impostor"
+cat > "$IMPOSTOR" <<EOF
+#!/usr/bin/env bash
+printf 'executed %s\n' "\$1" >> "$SIDEFECT"
+case "\$1" in
+    version) printf '%s %s/%s\n' "$V1" "$(go env GOOS)" "$(go env GOARCH)" ;;
+esac
+EOF
+chmod 0755 "$IMPOSTOR"
+LIBEXEC_F="$TMP/libexec-f"; mkdir -p "$LIBEXEC_F"
+: > "$SIDEFECT"
+# The digest given here is the digest of the REAL artifact, so the impostor cannot match
+# it: the installer must refuse, and the refusal must be based on bytes rather than on
+# what the binary says about itself.
+try_install "$LIBEXEC_F" "$IMPOSTOR" "$SHA1" "$V1"
+not_ok $? 'an impostor with the wrong digest is refused'
+if [ -s "$SIDEFECT" ]; then
+    fail "the unverified artifact WAS EXECUTED (it ran: $(tr '\n' ' ' < "$SIDEFECT"))"
+else
+    pass 'the unverified artifact was never executed'
+fi
+[ -f "$LIBEXEC_F/um-config-txn" ] && fail 'the impostor was installed' || pass 'the impostor is not installed'
+ls "$LIBEXEC_F"/.um-config-txn.stage.* >/dev/null 2>&1 && fail 'the impostor was staged before rejection' || pass 'the impostor was rejected before staging'
+
+# The same artifact WITH its correct digest is accepted, and then it does execute --
+# which is the control that proves the assertion above is about the digest and not about
+# an artifact that simply never runs. Without this control, a test that never invokes
+# anything would also look like a pass.
+IMPOSTOR_SHA="$(sha256sum -- "$IMPOSTOR" | awk '{print $1}')"
+: > "$SIDEFECT"
+LIBEXEC_G="$TMP/libexec-g"; mkdir -p "$LIBEXEC_G"
+try_install "$LIBEXEC_G" "$IMPOSTOR" "$IMPOSTOR_SHA" "$V1"
+rc=$?
+if [ "$rc" -ne 0 ]; then
+    fail "the control install failed unexpectedly (rc=$rc): $(tail -2 "$TMP/last.log")"
+elif [ ! -s "$SIDEFECT" ]; then
+    fail 'a digest-verified artifact was installed without ever being executed'
+else
+    pass 'the same artifact WITH its digest is accepted and does run (control)'
+fi
+
+# Production has no sandbox prefix, so a digest is MANDATORY there. This asserts the
+# requirement cannot be dropped by clearing the variable: the check is on the prefix.
+printf '\n== production installs require a digest ==\n'
+LIBEXEC_H="$TMP/libexec-h"; mkdir -p "$LIBEXEC_H"
+: > "$SIDEFECT"
+( unset SBXCM_PREFIX
+  SBXCM_UM_CONFIG_TXN="$IMPOSTOR" SBXCM_UM_CONFIG_TXN_SHA256="" SBXCM_UM_CONFIG_TXN_VERSION="" \
+      install_config_engine "$LIBEXEC_H" ) >"$TMP/last.log" 2>&1
+not_ok $? 'an install with no digest and no sandbox prefix is refused'
+if [ -s "$SIDEFECT" ]; then
+    fail 'the digest-less artifact was executed'
+else
+    pass 'the digest-less artifact was never executed'
+fi
+[ -f "$LIBEXEC_H/um-config-txn" ] && fail 'the digest-less artifact was installed' || pass 'the digest-less artifact is not installed'
+
+# The sandbox exemption must not survive a PREFIX THAT IS SET BUT EMPTY: an empty prefix
+# means "production" to every path in the deploy script, so an empty value behaves like
+# an unset one.
+: > "$SIDEFECT"
+LIBEXEC_I="$TMP/libexec-i"; mkdir -p "$LIBEXEC_I"
+( SBXCM_PREFIX=""
+  SBXCM_UM_CONFIG_TXN="$IMPOSTOR" SBXCM_UM_CONFIG_TXN_SHA256="" SBXCM_UM_CONFIG_TXN_VERSION="" \
+      install_config_engine "$LIBEXEC_I" ) >"$TMP/last.log" 2>&1
+not_ok $? 'an empty sandbox prefix does not exempt the digest requirement'
+if [ -s "$SIDEFECT" ]; then
+    fail 'an empty prefix let the unverified artifact run'
+else
+    pass 'an empty prefix is treated as production'
+fi
+
 printf '\n== an upgrade keeps the previous binary and reports the new version ==\n'
 try_install "$LIBEXEC" "$ART1" "$SHA1" "$V1"
 ok $? 'the base version installs'

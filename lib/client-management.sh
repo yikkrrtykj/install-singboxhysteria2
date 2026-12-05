@@ -674,16 +674,15 @@ validate_client_name() { # validate_client_name <name> -> rc 0 if allowed
     return 0
 }
 
+# The two per-inbound readers. They now delegate to cm_client_names_of so there is ONE
+# implementation of "which names are in this inbound": a caller that used the raw jq and
+# a caller that used the adapter would otherwise be able to disagree in go mode.
 get_reality_client_names() { # [config] -> one name per line ("" = unnamed user)
-    jq -r --arg tag "$REALITY_INBOUND_TAG" \
-        '.inbounds[] | select(.tag == $tag) | .users[]? | (.name // "")' \
-        "${1:-$SB_SERVER_CONFIG}" 2>/dev/null | tr -d '\r'
+    cm_client_names_of "$REALITY_INBOUND_TAG" "${1:-$SB_SERVER_CONFIG}"
 }
 
 get_hy2_client_names() { # [config] -> one name per line ("" = unnamed user)
-    jq -r --arg tag "$HY2_INBOUND_TAG" \
-        '.inbounds[] | select(.tag == $tag) | .users[]? | (.name // "")' \
-        "${1:-$SB_SERVER_CONFIG}" 2>/dev/null | tr -d '\r'
+    cm_client_names_of "$HY2_INBOUND_TAG" "${1:-$SB_SERVER_CONFIG}"
 }
 
 # Structural precheck only: root must be an object, .inbounds must exist and be
@@ -801,15 +800,7 @@ client_name_exists() { # client_name_exists <name> [config] -> rc 0 if present i
 }
 
 get_client_credentials() { # get_client_credentials <name> [config] -> "uuid\npassword"
-    local name="$1" cfg="${2:-$SB_SERVER_CONFIG}" uuid password
-    uuid="$(jq -r --arg name "$name" --arg tag "$REALITY_INBOUND_TAG" '
-        .inbounds[] | select(.tag == $tag) | .users[]? | select(.name == $name) | .uuid // ""
-    ' "$cfg" 2>/dev/null)"
-    password="$(jq -r --arg name "$name" --arg tag "$HY2_INBOUND_TAG" '
-        .inbounds[] | select(.tag == $tag) | .users[]? | select(.name == $name) | .password // ""
-    ' "$cfg" 2>/dev/null)"
-    [ -n "$uuid" ] && [ -n "$password" ] || return 1
-    printf '%s\n%s\n' "$uuid" "$password"
+    cm_client_credentials "$1" "${2:-$SB_SERVER_CONFIG}"
 }
 
 # ============================================================================
@@ -835,8 +826,193 @@ get_client_credentials() { # get_client_credentials <name> [config] -> "uuid\npa
 # historical template.
 # Failures are silent (rc only) -- the caller owns user-facing messages.
 # ============================================================================
+# ============================================================================
+# READ PATH ADAPTERS (UM-G1 final cutover)
+#
+# The four functions below are read-only: no lock, no journal, no reload, no write.
+# They exist because the same queries exist in Shell and a second implementation of
+# "what does this document say" is a second answer to the same question.
+#
+# WHAT MOVES AND WHAT DOES NOT
+#
+#   cm_client_names_of   get_reality_client_names / get_hy2_client_names  -> jq -r
+#   cm_client_credentials get_client_credentials                         -> jq -r x2
+#   cm_client_inventory   _list_locked's merge and sort                  -> jq/sort/awk
+#   cm_render_client_mihomo_yaml                                          -> jq + printf
+#
+# The last one is the interesting one: the YAML is the ONE template in the repository,
+# and the Shell builds it with a builtin printf whose interpolated values never touch
+# argv or a temporary file. The Go renderer holds the same literal and takes the values
+# as args to Sprintf, so the same property holds for the same reason. Both paths emit
+# through a mechanism that cannot be reinterpreted as a format string.
+#
+# THE SHELL BACKEND IS NOT DELETED. It stays as the explicit rollback path and as the
+# oracle the parity tests compare against. Removing it is UM-H's job, and only after the
+# Go path has been the default long enough to have evidence.
+#
+# FAIL-CLOSED. In go mode a missing engine or a bad exit is a FAILURE, never a fallback:
+# a silent retry on the legacy path would double-execute the work and hide a broken
+# deployment behind a plausible answer.
+# ============================================================================
+
+# Names in one inbound, one per line, "" for an unnamed user.
+# Reproduces get_reality_client_names / get_hy2_client_names.
+cm_client_names_of() { # <tag> [config] -> names on stdout
+    local tag="$1" cfg="${2:-$SB_SERVER_CONFIG}" bin=""
+    case "$(cm_config_engine_mode)" in
+        shell)
+            # The Shell reads the tag from the CALLER's variable, which is why this
+            # function takes the already-resolved tag rather than a role name: the two
+            # must not diverge when a deployment overrides REALITY_INBOUND_TAG.
+            jq -r --arg tag "$tag" \
+                '.inbounds[] | select(.tag == $tag) | .users[]? | (.name // "")' \
+                "$cfg" 2>/dev/null | tr -d '\r'
+            return ${PIPESTATUS[0]:-0}
+            ;;
+        go)
+            if ! bin="$(cm_config_engine_bin)"; then
+                cm_config_engine_unavailable "读取客户端名称失败"
+                return 1
+            fi
+            "$bin" names --config "$cfg" --inbound "$tag"
+            ;;
+        *)
+            warning "SB_CONFIG_ENGINE=${SB_CONFIG_ENGINE:-} 无法识别（仅支持 shell|go）"
+            return 1
+            ;;
+    esac
+}
+
+# The "uuid\npassword" pair. Reproduces get_client_credentials.
+#
+# The two-line form is the frozen interface: every caller parses it with `mapfile -t` or
+# `sed -n '1p/'2p'`, so a different shape would silently swap one field for the other.
+cm_client_credentials() { # <name> [config] -> pair on stdout, rc!=0 if incomplete
+    local name="$1" cfg="${2:-$SB_SERVER_CONFIG}" bin="" uuid="" password=""
+    case "$(cm_config_engine_mode)" in
+        shell)
+            uuid="$(jq -r --arg name "$name" --arg tag "$REALITY_INBOUND_TAG" '
+                .inbounds[] | select(.tag == $tag) | .users[]? | select(.name == $name) | .uuid // ""
+            ' "$cfg" 2>/dev/null)"
+            password="$(jq -r --arg name "$name" --arg tag "$HY2_INBOUND_TAG" '
+                .inbounds[] | select(.tag == $tag) | .users[]? | select(.name == $name) | .password // ""
+            ' "$cfg" 2>/dev/null)"
+            [ -n "$uuid" ] && [ -n "$password" ] || return 1
+            printf '%s\n%s\n' "$uuid" "$password"
+            return 0
+            ;;
+        go)
+            if ! bin="$(cm_config_engine_bin)"; then
+                cm_config_engine_unavailable "读取客户端凭据失败"
+                return 1
+            fi
+            "$bin" credentials --config "$cfg" --name "$name"
+            ;;
+        *)
+            warning "SB_CONFIG_ENGINE=${SB_CONFIG_ENGINE:-} 无法识别（仅支持 shell|go）"
+            return 1
+            ;;
+    esac
+}
+
+# The merged inventory as compact JSON: {"clients":[...],"truncated":...}
+# Reproduces the merge in sbox-cm-ops::_list_locked.
+#
+# Callers that then re-serialise the payload with jq get the same wire bytes either way,
+# because the payload's VALUE is what they consume. Callers that print it verbatim get
+# the Go printer's layout, which is jq's.
+cm_client_inventory() { # [config] [reserved] -> JSON on stdout
+    local cfg="${1:-$SB_SERVER_CONFIG}" reserved="${2:-$RESERVED_CLIENT_NAME}" bin=""
+    case "$(cm_config_engine_mode)" in
+        shell)
+            local rn="" hn="" ann="" total="" trunc=false
+            rn="$(cm_client_names_of "$REALITY_INBOUND_TAG" "$cfg" | tr -d '\011')" || return 1
+            hn="$(cm_client_names_of "$HY2_INBOUND_TAG" "$cfg" | tr -d '\011')" || return 1
+            ann="$(
+                {
+                    printf '%s\n' "$rn" | sed '/^$/d' | sed 's/$/\tR/'
+                    printf '%s\n' "$hn" | sed '/^$/d' | sed 's/$/\tH/'
+                } | LC_ALL=C sort | awk -F'\t' '
+                    { name=$1
+                      if (name != prev) {
+                          if (prev != "") print prev "\t" r "\t" h
+                          prev=name; r=0; h=0
+                      }
+                      if ($2=="R") r=1; else if ($2=="H") h=1
+                    }
+                    END { if (prev != "") print prev "\t" r "\t" h }
+                '
+            )"
+            total="$(printf '%s\n' "$ann" | sed '/^$/d' | wc -l | tr -d ' ')"
+            if [ "${total:-0}" -gt 1000 ]; then
+                ann="$(printf '%s\n' "$ann" | sed '/^$/d' | head -n 1000)"
+                trunc=true
+            fi
+            printf '%s\n' "$ann" | sed '/^$/d' \
+                | jq -R -s --arg reserved "$reserved" --argjson trunc "$trunc" '
+                    split("\n") | map(select(length>0))
+                    | map(split("\t") | {
+                          name: .[0],
+                          protocols: ((if .[1]=="1" then ["reality"] else [] end)
+                                      + (if .[2]=="1" then ["hy2"] else [] end)),
+                          reserved: (.[0]==$reserved),
+                          mutable: (.[0]!=$reserved),
+                          source: "untracked"
+                      })
+                    | {clients: ., truncated: $trunc}'
+            ;;
+        go)
+            if ! bin="$(cm_config_engine_bin)"; then
+                cm_config_engine_unavailable "读取客户端清单失败"
+                return 1
+            fi
+            "$bin" list --config "$cfg" --reserved "$reserved"
+            ;;
+        *)
+            warning "SB_CONFIG_ENGINE=${SB_CONFIG_ENGINE:-} 无法识别（仅支持 shell|go）"
+            return 1
+            ;;
+    esac
+}
+
+# ============================================================================
+# THE MIHOMO RENDERER.
+#
+# One template, two backends. In go mode the bytes come from configengine's copy of the
+# SAME literal, with the same properties:
+#
+#   - every interpolated value rides a %s ARGUMENT, so a credential containing % or \ is
+#     data in both implementations;
+#   - the credential never enters argv: the Shell keeps it in memory and the Go renderer
+#     reads it from the document and cross-checks the caller's copy;
+#   - a refusal emits ZERO bytes and returns non-zero, because the caller redirects
+#     stdout to a file or into an RPC frame.
+#
+# The credential is deliberately read from the DOCUMENT in go mode rather than passed in.
+# RenderMihomo takes the pair as input and refuses a mismatch, so an argument-based call
+# would work -- and would reintroduce the stale-pair window the check exists to close.
+# Reading it from the same document the values come from removes the window entirely.
+# ============================================================================
 cm_render_client_mihomo_yaml() { # <name> [config] -> mihomo YAML on stdout
-    local name="$1" cfg="${2:-$SB_SERVER_CONFIG}"
+    local name="$1" cfg="${2:-$SB_SERVER_CONFIG}" bin=""
+    case "$(cm_config_engine_mode)" in
+        go)
+            if ! bin="$(cm_config_engine_bin)"; then
+                cm_config_engine_unavailable "渲染客户端配置失败"
+                return 1
+            fi
+            "$bin" render-mihomo --config "$cfg" --state "$SB_STATE_FILE" --name "$name"
+            return $?
+            ;;
+        shell)
+            ;;
+        *)
+            warning "SB_CONFIG_ENGINE=${SB_CONFIG_ENGINE:-} 无法识别（仅支持 shell|go）"
+            return 1
+            ;;
+    esac
+
+    # ------------------------------------------------------------ shell backend --
     local creds uuid password reality_uuid hy_password
     local server_ip public_key reality_port reality_server_name short_id
     local hy_port hy_server_name ishopping hy_hopping_start hy_hopping_end

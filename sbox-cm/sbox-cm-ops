@@ -346,45 +346,16 @@ op_management_status() {
 
 # ------------------------------------------------------------- list --
 _list_locked() {
-    local cfg="$SB_SERVER_CONFIG" rn hn ann total
+    local cfg="$SB_SERVER_CONFIG"
     [ -f "$cfg" ] || return 2
     jq empty "$cfg" >/dev/null 2>&1 || return 2
-
-    rn="$(get_reality_client_names "$cfg" | tr -d '\011')"
-    hn="$(get_hy2_client_names "$cfg" | tr -d '\011')"
-    ann="$(
-        {
-            printf '%s\n' "$rn" | sed '/^$/d' | sed 's/$/\tR/'
-            printf '%s\n' "$hn" | sed '/^$/d' | sed 's/$/\tH/'
-        } | sort | awk -F'\t' '
-            { name=$1
-              if (name != prev) {
-                  if (prev != "") print prev "\t" r "\t" h
-                  prev=name; r=0; h=0
-              }
-              if ($2=="R") r=1; else if ($2=="H") h=1
-            }
-            END { if (prev != "") print prev "\t" r "\t" h }
-        '
-    )"
-    total="$(printf '%s\n' "$ann" | sed '/^$/d' | wc -l | tr -d ' ')"
-    LIST_TRUNCATED=false
-    if [ "${total:-0}" -gt 1000 ]; then
-        ann="$(printf '%s\n' "$ann" | sed '/^$/d' | head -n 1000)"
-        LIST_TRUNCATED=true
-    fi
-    LIST_JSON="$(printf '%s\n' "$ann" | sed '/^$/d' \
-        | jq -R -s --arg reserved "$RESERVED_CLIENT_NAME" --argjson trunc "$LIST_TRUNCATED" '
-            split("\n") | map(select(length>0))
-            | map(split("\t") | {
-                  name: .[0],
-                  protocols: ((if .[1]=="1" then ["reality"] else [] end)
-                              + (if .[2]=="1" then ["hy2"] else [] end)),
-                  reserved: (.[0]==$reserved),
-                  mutable: (.[0]!=$reserved),
-                  source: "untracked"
-              })
-            | {clients: ., truncated: $trunc}')"
+    # The merge, the byte-order sort and the 1000-name cap live in ONE place now:
+    # cm_client_inventory delegates to the engine in go mode and keeps the jq/sort/awk
+    # pipeline in shell mode, so the two backends cannot disagree about the inventory.
+    # The payload shape is unchanged -- it is what emit_ok already re-serialised, so the
+    # bytes on the wire are the same either way.
+    LIST_JSON="$(cm_client_inventory "$cfg" "$RESERVED_CLIENT_NAME")" || return 2
+    LIST_TRUNCATED="$(printf '%s' "$LIST_JSON" | jq -r '.truncated')"
     return 0
 }
 

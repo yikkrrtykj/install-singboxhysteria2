@@ -97,6 +97,14 @@ func main() {
 		err = runDigest(args)
 	case "planned-digest":
 		err = runPlannedDigest(args)
+	case "names":
+		err = runNames(args)
+	case "list":
+		err = runList(args)
+	case "credentials":
+		err = runCredentials(args)
+	case "render-mihomo":
+		err = runRenderMihomo(args)
 	case "backup":
 		err = runBackup(args)
 	case "replace":
@@ -181,6 +189,10 @@ performs one step per invocation and reserves stdout for document bytes.
   audit    <candidate>
   digest   --config <cfg> --name <n>
   planned-digest [--cred-fd 8]
+  names    --config <cfg> --inbound reality|hy2|<tag>     one name per line, "" if unnamed
+  list     --config <cfg> [--reserved legacy]             {"clients":[...],"truncated":}
+  credentials --config <cfg> --name <n>                   uuid, newline, password
+  render-mihomo --config <cfg> --state <state> --name <n>  the canonical Mihomo YAML
   backup   <live> <backup>
   replace  [--expect-sha256 <hex>] <candidate> <live>
   restore  <backup> <live> [mode]        mode defaults to 0600
@@ -188,8 +200,14 @@ performs one step per invocation and reserves stdout for document bytes.
   cleanup  <path>...
   version                                "<release> <goos>/<goarch>" on one line
 
-Credentials arrive on the inherited descriptor only; there is no flag that takes a uuid
-or a password. Exit: 0 ok, 1 failure, 2 usage, 3 refused (nothing produced),
+Every command is READ-ONLY except add/delete (they write a candidate path or stdout),
+backup, replace, restore and cleanup. None takes config.lock, journals, or reloads: those
+stay in the Shell orchestrator.
+
+Credentials arrive on the inherited descriptor only for the PLANNED pair; there is no flag
+that takes a uuid or a password. "credentials" and "render-mihomo" read the stored pair
+from the document, which is the sanctioned delivery boundary the Shell already has.
+Exit: 0 ok, 1 failure, 2 usage, 3 refused (nothing produced),
 4 unverified (the step ran and its result could not be confirmed; for "replace" the
 caller must roll back, because the rename already happened).
 `)

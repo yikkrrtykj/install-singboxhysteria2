@@ -102,6 +102,7 @@ render_unit() { # <template> <destination>
 install_config_engine() { # <dest_libexec>
     local dest="$1" src="${SBXCM_UM_CONFIG_TXN:-}" want_version="${SBXCM_UM_CONFIG_TXN_VERSION:-}"
     local want_sha="${SBXCM_UM_CONFIG_TXN_SHA256:-}" got_version="" got_sha="" staged prev
+    local staged_sha="" staged_version="" rollback_done=false
 
     if [ -z "$src" ] && [ -f "$SRC_DIR/um-config-txn" ]; then
         src="$SRC_DIR/um-config-txn"
@@ -111,41 +112,128 @@ install_config_engine() { # <dest_libexec>
         warn "  影响：SB_CONFIG_ENGINE=go 会在第一次提交时 fail-closed，不会回退 Shell"
         return 0
     fi
-    [ -f "$src" ] && [ ! -L "$src" ] || die "配置引擎 artifact 不是普通文件: $src"
-    [ -x "$src" ] || die "配置引擎 artifact 不可执行: $src"
 
-    # Identity first, on the artifact as shipped, BEFORE it is placed anywhere the
-    # worker could execute it.
-    got_version="$("$src" version 2>/dev/null | awk '{print $1}')"
-    [ -n "$got_version" ] || die "配置引擎 artifact 无法报告版本（拒绝安装）"
-    [ "$got_version" != "dev" ] || die "配置引擎 artifact 版本为 dev（本地构建，不可部署）"
-    if [ -n "$want_version" ] && [ "$got_version" != "$want_version" ]; then
-        die "配置引擎版本不匹配（期望 $want_version，实际 $got_version）"
-    fi
+    # ---------------------------------------------------------------------------
+    # ORDER MATTERS, AND THIS IS THE ORDER.
+    #
+    # An earlier version ran `"$src" version` before hashing the artifact. That
+    # executed an UNVERIFIED binary -- whichever bytes happened to be at that path
+    # -- as root, and read a self-report from those bytes to decide whether to
+    # trust them. The digest check came afterwards, so the only thing it could
+    # prove was that the binary had already run.
+    #
+    # The sequence below never executes a byte that has not passed the trusted
+    # digest, and the version self-report is only consulted on the STAGED COPY,
+    # after the copy has been hashed against the expected digest. If the trusted
+    # digest is wrong the artifact is rejected with the binary never invoked.
+    #
+    #   1. read the expected version and digest from the caller
+    #   2. prove the SOURCE is a regular, non-symlink file
+    #   3. hash the SOURCE and compare to the expected digest
+    #   4. copy to a protected staging path inside the destination
+    #   5. hash the STAGED copy and compare again
+    #   6. ONLY NOW run `version` on the staged copy
+    #   7. compare the reported version and architecture
+    #   8. atomically rename over the installed path, keeping .prev
+    #   9. re-hash the installed file
+    #  10. on any failure after the rename, restore .prev
+    # ---------------------------------------------------------------------------
+
+    # (2) The source has to be a file this process can reason about. A symlink could
+    # be re-pointed between the hash and the copy; an executable bit on something that
+    # is not a regular file is not an artifact.
+    [ -f "$src" ] && [ ! -L "$src" ] || die "配置引擎 artifact 不是普通文件: $src"
+
+    # (3) Digest of the SOURCE, before anything is copied or executed.
     got_sha="$(sha256sum -- "$src" 2>/dev/null | awk '{print $1}')"
     [ -n "$got_sha" ] || die "无法计算配置引擎 artifact 摘要（拒绝安装）"
     if [ -n "$want_sha" ]; then
-        [ "$got_sha" = "$want_sha" ] || die "配置引擎 artifact 摘要不匹配（期望 $want_sha，实际 $got_sha）"
+        [ "$got_sha" = "$want_sha" ] \
+            || die "配置引擎 artifact 摘要不匹配（期望 $want_sha，实际 $got_sha）"
     elif [ -z "${SBXCM_PREFIX:-}" ]; then
         # A real install has no way to prove the artifact is the published one without a
         # digest, and "we installed whatever was on disk" is how an unverified binary
         # becomes a privileged component. Sandbox installs (SBXCM_PREFIX) are exempt
         # because there is nothing to protect and no published artifact to compare to.
+        #
+        # This is the ONE exemption, and it is keyed on the sandbox prefix existing --
+        # not on a separate flag. Production installs set no prefix, so the requirement
+        # cannot be dropped by setting a variable to empty.
         die "生产安装必须提供 SBXCM_UM_CONFIG_TXN_SHA256（拒绝安装未校验的二进制）"
     fi
 
-    # Stage INSIDE the target directory so the final step is a rename, and verify the
-    # staged copy again: the file that will run is the file that was checked.
+    # (4) Stage INSIDE the target directory so the final step is a rename on one
+    # filesystem, at a mode the worker can execute.
     staged="$dest/.um-config-txn.stage.$$"
     prev="$dest/um-config-txn.prev"
     install -m 0755 -- "$src" "$staged" || die "暂存配置引擎失败"
-    [ "$(sha256sum -- "$staged" 2>/dev/null | awk '{print $1}')" = "$got_sha" ] \
-        || { rm -f -- "$staged"; die "暂存副本与 artifact 摘要不一致（拒绝安装）"; }
-    [ "$("$staged" version 2>/dev/null | awk '{print $1}')" = "$got_version" ] \
-        || { rm -f -- "$staged"; die "暂存副本报告的版本与 artifact 不一致（拒绝安装）"; }
 
+    # (5) The staged copy's digest is checked BEFORE it is executed. It should equal
+    # $got_sha by construction; the check exists because "should" is what a full disk
+    # or a filesystem that mangled the copy breaks.
+    staged_sha="$(sha256sum -- "$staged" 2>/dev/null | awk '{print $1}')"
+    if [ "$staged_sha" != "$got_sha" ]; then
+        rm -f -- "$staged"
+        die "暂存副本与 artifact 摘要不一致（拒绝安装，二进制未执行）"
+    fi
+
+    # (6)+(7) The staged copy has now been hashed against the trusted digest, so it is
+    # the artifact the caller pinned. Running it to read a version is safe: these are the
+    # bytes the digest describes. The version is a CONTRACT with the release manifest,
+    # so a mismatch means the manifest and the artifact disagree about what was built.
+    staged_version="$("$staged" version 2>/dev/null | awk '{print $1}')"
+    if [ -z "$staged_version" ]; then
+        rm -f -- "$staged"
+        die "配置引擎 artifact 无法报告版本（拒绝安装）"
+    fi
+    if [ "$staged_version" = "dev" ]; then
+        rm -f -- "$staged"
+        die "配置引擎 artifact 版本为 dev（本地构建，不可部署）"
+    fi
+    if [ -n "$want_version" ] && [ "$staged_version" != "$want_version" ]; then
+        rm -f -- "$staged"
+        die "配置引擎版本不匹配（期望 $want_version，实际 $staged_version）"
+    fi
+    got_version="$staged_version"
+
+    # The architecture is reported on the same line and compared to the host, so an
+    # amd64 artifact cannot be installed on an arm64 host and fail at the first commit
+    # with an unrelated error.
+    #
+    # The OS half is compared only on Linux, where the product is deployed. This script
+    # is also exercised on a CI sandbox whose `uname -s` reports MINGW64_NT-10.0, which
+    # is not a target this product ships; refusing on that string would fail for a
+    # reason unrelated to the artifact. The MACHINE half is compared everywhere, because
+    # it is the half that makes a binary unrunnable.
+    local art_target="" host_os="" host_machine=""
+    art_target="$("$staged" version 2>/dev/null | awk '{print $2}')"
+    case "$(uname -s)" in
+        Linux) host_os=linux ;;
+        Darwin) host_os=darwin ;;
+        MINGW*|MSYS*|CYGWIN*) host_os=windows ;;
+        *) host_os="" ;;
+    esac
+    case "$(uname -m)" in
+        x86_64|amd64) host_machine=amd64 ;;
+        aarch64|arm64) host_machine=arm64 ;;
+        *) host_machine="$(uname -m)" ;;
+    esac
+    if [ -n "$art_target" ] && [ -n "$host_machine" ]; then
+        case "$art_target" in
+            */"$host_machine") ;;
+            *)
+                rm -f -- "$staged"
+                die "配置引擎架构不匹配（artifact $art_target，主机 $host_os/$host_machine，拒绝安装）"
+                ;;
+        esac
+        if [ "$host_os" = "linux" ] && [ "$art_target" != "linux/$host_machine" ]; then
+            rm -f -- "$staged"
+            die "配置引擎架构不匹配（artifact $art_target，主机 linux/$host_machine，拒绝安装）"
+        fi
+    fi
+
+    # (8) Keep the previous binary so an upgrade can be undone without a rebuild.
     if [ -f "$dest/um-config-txn" ] && [ ! -L "$dest/um-config-txn" ]; then
-        # The previous binary is kept so an upgrade can be undone without a rebuild.
         cp -p -- "$dest/um-config-txn" "$prev" 2>/dev/null \
             || { rm -f -- "$staged"; die "无法保留上一版配置引擎（拒绝升级）"; }
     fi
@@ -153,16 +241,29 @@ install_config_engine() { # <dest_libexec>
         rm -f -- "$staged"
         die "原子替换配置引擎失败（旧版本未被替换）"
     fi
-    # Post-move re-check. A rename that landed on a different inode, or a filesystem that
-    # did something other than rename(2) promises, is caught here while the previous
-    # binary is still on disk to restore from.
+
+    # (9) Post-move re-check, while .prev is still on disk to restore from. A rename
+    # that landed on a different inode, or a filesystem that did something other than
+    # rename(2) promises, is caught here.
+    #
+    # (10) The rollback is verified rather than attempted: a failed restore must say so,
+    # because "we rolled back" and "we tried to roll back" are different states and the
+    # operator acts differently on each.
     if [ "$(sha256sum -- "$dest/um-config-txn" 2>/dev/null | awk '{print $1}')" != "$got_sha" ]; then
         if [ -f "$prev" ]; then
-            mv -f -- "$prev" "$dest/um-config-txn" && warn "配置引擎摘要校验失败，已回滚到上一版"
+            if mv -f -- "$prev" "$dest/um-config-txn"; then
+                rollback_done=true
+                warn "配置引擎摘要校验失败，已回滚到上一版"
+            else
+                warn "配置引擎摘要校验失败，且回滚失败（请人工恢复 $prev）"
+            fi
         else
             rm -f -- "$dest/um-config-txn"
         fi
-        die "配置引擎安装后摘要校验失败（已回滚）"
+        if [ "$rollback_done" = "true" ]; then
+            die "配置引擎安装后摘要校验失败（已回滚到上一版）"
+        fi
+        die "配置引擎安装后摘要校验失败（未能回滚，需人工介入）"
     fi
     warn "配置引擎已安装: $dest/um-config-txn ($got_version)"
     return 0
