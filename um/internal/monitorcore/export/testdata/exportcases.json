@@ -1,0 +1,686 @@
+{
+  "cases": [
+    {
+      "document": "{\"active_connections\":3,\"counter_scope\":\"observation_epoch\",\"exactness\":\"lower_bound\",\"generated_at\":1757000030,\"inbounds\":[{\"active_connections\":2,\"downlink_observed_rate_bps\":null,\"inbound_tag\":\"vless-in\",\"kind\":\"reality\",\"observed_at\":1757000029,\"observed_downlink_bytes\":2000,\"observed_uplink_bytes\":1000,\"quality\":\"lower_bound\",\"uplink_observed_rate_bps\":null},{\"active_connections\":1,\"downlink_observed_rate_bps\":null,\"inbound_tag\":\"hy2-in\",\"kind\":\"hysteria2\",\"observed_at\":1757000029,\"observed_downlink_bytes\":10,\"observed_uplink_bytes\":5,\"quality\":\"lower_bound\",\"uplink_observed_rate_bps\":null}],\"monitor_last_success_at\":1757000028,\"monitor_stale\":false,\"observed_at\":1757000029,\"rate_window_seconds\":null,\"schema\":\"singbox-monitor-traffic-export\",\"schema_version\":1,\"sequence\":0,\"source\":\"monitor-v2\",\"source_epoch\":\"0123456789abcdef0123456789abcdef\"}\n",
+      "generated_at": 1757000030,
+      "name": "lower-bound-two-inbounds",
+      "note": "the normal case: exact counters, no rates",
+      "projection": {
+        "active_connections": 3,
+        "inbounds": [
+          {
+            "active_connections": 2,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "vless-in",
+            "kind": "reality",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2000,
+            "observed_uplink_bytes": 1000,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": null
+          },
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "hy2-in",
+            "kind": "hysteria2",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 10,
+            "observed_uplink_bytes": 5,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": null
+          }
+        ],
+        "monitor_last_success_at": 1757000028,
+        "monitor_stale": false,
+        "observed_at": 1757000029,
+        "rate_window_seconds": null
+      },
+      "sequence": 0
+    },
+    {
+      "document": "{\"active_connections\":1,\"counter_scope\":\"observation_epoch\",\"exactness\":\"lower_bound\",\"generated_at\":1757000030,\"inbounds\":[{\"active_connections\":1,\"downlink_observed_rate_bps\":350.0,\"inbound_tag\":\"vless-in\",\"kind\":\"reality\",\"observed_at\":1757000029,\"observed_downlink_bytes\":2000,\"observed_uplink_bytes\":1000,\"quality\":\"lower_bound\",\"uplink_observed_rate_bps\":150.0}],\"monitor_last_success_at\":1757000028,\"monitor_stale\":false,\"observed_at\":1757000029,\"rate_window_seconds\":2.0,\"schema\":\"singbox-monitor-traffic-export\",\"schema_version\":1,\"sequence\":0,\"source\":\"monitor-v2\",\"source_epoch\":\"0123456789abcdef0123456789abcdef\"}\n",
+      "generated_at": 1757000030,
+      "name": "with-observed-rates",
+      "note": "observed rates require their window",
+      "projection": {
+        "active_connections": 1,
+        "inbounds": [
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": 350.0,
+            "inbound_tag": "vless-in",
+            "kind": "reality",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2000,
+            "observed_uplink_bytes": 1000,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": 150.0
+          }
+        ],
+        "monitor_last_success_at": 1757000028,
+        "monitor_stale": false,
+        "observed_at": 1757000029,
+        "rate_window_seconds": 2.0
+      },
+      "sequence": 0
+    },
+    {
+      "document": "{\"active_connections\":1,\"counter_scope\":\"observation_epoch\",\"exactness\":\"lower_bound\",\"generated_at\":1757000030,\"inbounds\":[{\"active_connections\":1,\"downlink_observed_rate_bps\":null,\"inbound_tag\":\"vless-in\",\"kind\":\"reality\",\"observed_at\":1757000029,\"observed_downlink_bytes\":2000,\"observed_uplink_bytes\":null,\"quality\":\"partial\",\"uplink_observed_rate_bps\":null}],\"monitor_last_success_at\":1757000028,\"monitor_stale\":false,\"observed_at\":1757000029,\"rate_window_seconds\":null,\"schema\":\"singbox-monitor-traffic-export\",\"schema_version\":1,\"sequence\":0,\"source\":\"monitor-v2\",\"source_epoch\":\"0123456789abcdef0123456789abcdef\"}\n",
+      "generated_at": 1757000030,
+      "name": "partial-one-counter-null",
+      "note": "a counter outside the safe integer range is withheld, never clamped",
+      "projection": {
+        "active_connections": 1,
+        "inbounds": [
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "vless-in",
+            "kind": "reality",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2000,
+            "observed_uplink_bytes": null,
+            "quality": "partial",
+            "uplink_observed_rate_bps": null
+          }
+        ],
+        "monitor_last_success_at": 1757000028,
+        "monitor_stale": false,
+        "observed_at": 1757000029,
+        "rate_window_seconds": null
+      },
+      "sequence": 0
+    },
+    {
+      "document": "{\"active_connections\":0,\"counter_scope\":\"observation_epoch\",\"exactness\":\"lower_bound\",\"generated_at\":1757000030,\"inbounds\":[{\"active_connections\":0,\"downlink_observed_rate_bps\":null,\"inbound_tag\":\"hy2-in\",\"kind\":\"hysteria2\",\"observed_at\":1757000029,\"observed_downlink_bytes\":null,\"observed_uplink_bytes\":null,\"quality\":\"unavailable\",\"uplink_observed_rate_bps\":null}],\"monitor_last_success_at\":1757000028,\"monitor_stale\":false,\"observed_at\":1757000029,\"rate_window_seconds\":null,\"schema\":\"singbox-monitor-traffic-export\",\"schema_version\":1,\"sequence\":0,\"source\":\"monitor-v2\",\"source_epoch\":\"0123456789abcdef0123456789abcdef\"}\n",
+      "generated_at": 1757000030,
+      "name": "unavailable-row",
+      "note": "a configured inbound that never produced traffic",
+      "projection": {
+        "active_connections": 0,
+        "inbounds": [
+          {
+            "active_connections": 0,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "hy2-in",
+            "kind": "hysteria2",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": null,
+            "observed_uplink_bytes": null,
+            "quality": "unavailable",
+            "uplink_observed_rate_bps": null
+          }
+        ],
+        "monitor_last_success_at": 1757000028,
+        "monitor_stale": false,
+        "observed_at": 1757000029,
+        "rate_window_seconds": null
+      },
+      "sequence": 0
+    },
+    {
+      "document": "{\"active_connections\":2,\"counter_scope\":\"observation_epoch\",\"exactness\":\"lower_bound\",\"generated_at\":1757000030,\"inbounds\":[{\"active_connections\":2,\"downlink_observed_rate_bps\":null,\"inbound_tag\":\"vless-in\",\"kind\":\"reality\",\"observed_at\":1757000029,\"observed_downlink_bytes\":2000,\"observed_uplink_bytes\":1000,\"quality\":\"partial\",\"uplink_observed_rate_bps\":null}],\"monitor_last_success_at\":1757000028,\"monitor_stale\":true,\"observed_at\":1757000029,\"rate_window_seconds\":null,\"schema\":\"singbox-monitor-traffic-export\",\"schema_version\":1,\"sequence\":0,\"source\":\"monitor-v2\",\"source_epoch\":\"0123456789abcdef0123456789abcdef\"}\n",
+      "generated_at": 1757000030,
+      "name": "stale-monitor-partial-rows",
+      "note": "a stale monitor keeps counters but drops rates",
+      "projection": {
+        "active_connections": 2,
+        "inbounds": [
+          {
+            "active_connections": 2,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "vless-in",
+            "kind": "reality",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2000,
+            "observed_uplink_bytes": 1000,
+            "quality": "partial",
+            "uplink_observed_rate_bps": null
+          }
+        ],
+        "monitor_last_success_at": 1757000028,
+        "monitor_stale": true,
+        "observed_at": 1757000029,
+        "rate_window_seconds": null
+      },
+      "sequence": 0
+    },
+    {
+      "document": "{\"active_connections\":0,\"counter_scope\":\"observation_epoch\",\"exactness\":\"lower_bound\",\"generated_at\":1757000030,\"inbounds\":[],\"monitor_last_success_at\":1757000028,\"monitor_stale\":true,\"observed_at\":1757000029,\"rate_window_seconds\":null,\"schema\":\"singbox-monitor-traffic-export\",\"schema_version\":1,\"sequence\":0,\"source\":\"monitor-v2\",\"source_epoch\":\"0123456789abcdef0123456789abcdef\"}\n",
+      "generated_at": 1757000030,
+      "name": "stale-monitor-omits-unobserved-tag",
+      "note": "the producer omits unobserved tags while stale; the consumer fills them",
+      "projection": {
+        "active_connections": 0,
+        "inbounds": [],
+        "monitor_last_success_at": 1757000028,
+        "monitor_stale": true,
+        "observed_at": 1757000029,
+        "rate_window_seconds": null
+      },
+      "sequence": 0
+    },
+    {
+      "document": "{\"active_connections\":1,\"counter_scope\":\"observation_epoch\",\"exactness\":\"lower_bound\",\"generated_at\":1757000030,\"inbounds\":[{\"active_connections\":1,\"downlink_observed_rate_bps\":null,\"inbound_tag\":\"vless-in\",\"kind\":\"reality\",\"observed_at\":1757000030,\"observed_downlink_bytes\":2,\"observed_uplink_bytes\":1,\"quality\":\"lower_bound\",\"uplink_observed_rate_bps\":null}],\"monitor_last_success_at\":1757000028,\"monitor_stale\":false,\"observed_at\":1757000030,\"rate_window_seconds\":null,\"schema\":\"singbox-monitor-traffic-export\",\"schema_version\":1,\"sequence\":0,\"source\":\"monitor-v2\",\"source_epoch\":\"0123456789abcdef0123456789abcdef\"}\n",
+      "generated_at": 1757000030,
+      "name": "observed-at-clamped-to-generated-at",
+      "note": "a synthetic clock can invert the timestamps; clamp, do not publish",
+      "projection": {
+        "active_connections": 1,
+        "inbounds": [
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "vless-in",
+            "kind": "reality",
+            "observed_at": 1757000099,
+            "observed_downlink_bytes": 2,
+            "observed_uplink_bytes": 1,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": null
+          }
+        ],
+        "monitor_last_success_at": 1757000028,
+        "monitor_stale": false,
+        "observed_at": 1757000099,
+        "rate_window_seconds": null
+      },
+      "sequence": 0
+    },
+    {
+      "document": "{\"active_connections\":1,\"counter_scope\":\"observation_epoch\",\"exactness\":\"lower_bound\",\"generated_at\":1757000030,\"inbounds\":[{\"active_connections\":1,\"downlink_observed_rate_bps\":null,\"inbound_tag\":\"vless-in\",\"kind\":\"reality\",\"observed_at\":1757000029,\"observed_downlink_bytes\":2,\"observed_uplink_bytes\":1,\"quality\":\"lower_bound\",\"uplink_observed_rate_bps\":null}],\"monitor_last_success_at\":1757000030,\"monitor_stale\":false,\"observed_at\":1757000029,\"rate_window_seconds\":null,\"schema\":\"singbox-monitor-traffic-export\",\"schema_version\":1,\"sequence\":0,\"source\":\"monitor-v2\",\"source_epoch\":\"0123456789abcdef0123456789abcdef\"}\n",
+      "generated_at": 1757000030,
+      "name": "last-success-clamped-to-generated-at",
+      "note": "a future last-success is refused by the consumer; clamp it",
+      "projection": {
+        "active_connections": 1,
+        "inbounds": [
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "vless-in",
+            "kind": "reality",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2,
+            "observed_uplink_bytes": 1,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": null
+          }
+        ],
+        "monitor_last_success_at": 1757000099,
+        "monitor_stale": false,
+        "observed_at": 1757000029,
+        "rate_window_seconds": null
+      },
+      "sequence": 0
+    },
+    {
+      "document": "{\"active_connections\":1,\"counter_scope\":\"observation_epoch\",\"exactness\":\"lower_bound\",\"generated_at\":1757000030,\"inbounds\":[{\"active_connections\":1,\"downlink_observed_rate_bps\":null,\"inbound_tag\":\"vless-in\",\"kind\":\"reality\",\"observed_at\":1757000029,\"observed_downlink_bytes\":0,\"observed_uplink_bytes\":0,\"quality\":\"lower_bound\",\"uplink_observed_rate_bps\":null}],\"monitor_last_success_at\":1757000028,\"monitor_stale\":false,\"observed_at\":1757000029,\"rate_window_seconds\":null,\"schema\":\"singbox-monitor-traffic-export\",\"schema_version\":1,\"sequence\":0,\"source\":\"monitor-v2\",\"source_epoch\":\"0123456789abcdef0123456789abcdef\"}\n",
+      "generated_at": 1757000030,
+      "name": "zero-counters-are-published",
+      "note": "an authoritative zero is data, not absence",
+      "projection": {
+        "active_connections": 1,
+        "inbounds": [
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "vless-in",
+            "kind": "reality",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 0,
+            "observed_uplink_bytes": 0,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": null
+          }
+        ],
+        "monitor_last_success_at": 1757000028,
+        "monitor_stale": false,
+        "observed_at": 1757000029,
+        "rate_window_seconds": null
+      },
+      "sequence": 0
+    },
+    {
+      "document": "{\"active_connections\":1,\"counter_scope\":\"observation_epoch\",\"exactness\":\"lower_bound\",\"generated_at\":1757000030,\"inbounds\":[{\"active_connections\":1,\"downlink_observed_rate_bps\":null,\"inbound_tag\":\"vless-in\",\"kind\":\"reality\",\"observed_at\":1757000029,\"observed_downlink_bytes\":9007199254740991,\"observed_uplink_bytes\":9007199254740991,\"quality\":\"lower_bound\",\"uplink_observed_rate_bps\":null}],\"monitor_last_success_at\":1757000028,\"monitor_stale\":false,\"observed_at\":1757000029,\"rate_window_seconds\":null,\"schema\":\"singbox-monitor-traffic-export\",\"schema_version\":1,\"sequence\":0,\"source\":\"monitor-v2\",\"source_epoch\":\"0123456789abcdef0123456789abcdef\"}\n",
+      "generated_at": 1757000030,
+      "name": "max-safe-integer",
+      "note": "the largest exactly representable counter must still be published",
+      "projection": {
+        "active_connections": 1,
+        "inbounds": [
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "vless-in",
+            "kind": "reality",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 9007199254740991,
+            "observed_uplink_bytes": 9007199254740991,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": null
+          }
+        ],
+        "monitor_last_success_at": 1757000028,
+        "monitor_stale": false,
+        "observed_at": 1757000029,
+        "rate_window_seconds": null
+      },
+      "sequence": 0
+    },
+    {
+      "error": "monitor_last_success_at: a non-stale document requires the last successful observation timestamp",
+      "generated_at": 1757000030,
+      "name": "non-stale-without-last-success",
+      "note": "a monitor that never succeeded cannot claim freshness",
+      "projection": {
+        "active_connections": 0,
+        "inbounds": [],
+        "monitor_last_success_at": null,
+        "monitor_stale": false,
+        "observed_at": 1757000029,
+        "rate_window_seconds": null
+      },
+      "sequence": 0
+    },
+    {
+      "error": "rate_window_seconds: observed rates require a rate window",
+      "generated_at": 1757000030,
+      "name": "rates-without-window",
+      "note": "the consumer refuses observed rates without their window",
+      "projection": {
+        "active_connections": 1,
+        "inbounds": [
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": 20.0,
+            "inbound_tag": "vless-in",
+            "kind": "reality",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2,
+            "observed_uplink_bytes": 1,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": 10.0
+          }
+        ],
+        "monitor_last_success_at": 1757000028,
+        "monitor_stale": false,
+        "observed_at": 1757000029,
+        "rate_window_seconds": null
+      },
+      "sequence": 0
+    },
+    {
+      "error": "active_connections: total must cover the per-inbound active sum",
+      "generated_at": 1757000030,
+      "name": "total-below-row-sum",
+      "note": "the consumer refuses a total that does not cover its rows",
+      "projection": {
+        "active_connections": 1,
+        "inbounds": [
+          {
+            "active_connections": 3,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "vless-in",
+            "kind": "reality",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2,
+            "observed_uplink_bytes": 1,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": null
+          }
+        ],
+        "monitor_last_success_at": 1757000028,
+        "monitor_stale": false,
+        "observed_at": 1757000029,
+        "rate_window_seconds": null
+      },
+      "sequence": 0
+    },
+    {
+      "error": "inbounds[0]: lower_bound requires fresh exact counters",
+      "generated_at": 1757000030,
+      "name": "lower-bound-while-stale",
+      "note": "a stale export may only claim partial",
+      "projection": {
+        "active_connections": 1,
+        "inbounds": [
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "vless-in",
+            "kind": "reality",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2,
+            "observed_uplink_bytes": 1,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": null
+          }
+        ],
+        "monitor_last_success_at": 1757000028,
+        "monitor_stale": true,
+        "observed_at": 1757000029,
+        "rate_window_seconds": null
+      },
+      "sequence": 0
+    },
+    {
+      "error": "inbounds[0]: unavailable requires null counters",
+      "generated_at": 1757000030,
+      "name": "unavailable-with-counters",
+      "note": "unavailable means the counters are unknown",
+      "projection": {
+        "active_connections": 1,
+        "inbounds": [
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "vless-in",
+            "kind": "reality",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2,
+            "observed_uplink_bytes": 1,
+            "quality": "unavailable",
+            "uplink_observed_rate_bps": null
+          }
+        ],
+        "monitor_last_success_at": 1757000028,
+        "monitor_stale": false,
+        "observed_at": 1757000029,
+        "rate_window_seconds": null
+      },
+      "sequence": 0
+    },
+    {
+      "error": "inbounds[0]: partial requires at least one observed counter or rate",
+      "generated_at": 1757000030,
+      "name": "partial-with-nothing-observed",
+      "note": "partial must carry at least one observed value",
+      "projection": {
+        "active_connections": 1,
+        "inbounds": [
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "vless-in",
+            "kind": "reality",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": null,
+            "observed_uplink_bytes": null,
+            "quality": "partial",
+            "uplink_observed_rate_bps": null
+          }
+        ],
+        "monitor_last_success_at": 1757000028,
+        "monitor_stale": false,
+        "observed_at": 1757000029,
+        "rate_window_seconds": null
+      },
+      "sequence": 0
+    },
+    {
+      "error": "inbounds[1]: duplicate inbound_tag 'vless-in'",
+      "generated_at": 1757000030,
+      "name": "duplicate-tag",
+      "note": "one inbound may not be declared twice",
+      "projection": {
+        "active_connections": 2,
+        "inbounds": [
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "vless-in",
+            "kind": "reality",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2,
+            "observed_uplink_bytes": 1,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": null
+          },
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "vless-in",
+            "kind": "reality",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 4,
+            "observed_uplink_bytes": 3,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": null
+          }
+        ],
+        "monitor_last_success_at": 1757000028,
+        "monitor_stale": false,
+        "observed_at": 1757000029,
+        "rate_window_seconds": null
+      },
+      "sequence": 0
+    },
+    {
+      "error": "inbounds[0]: invalid kind",
+      "generated_at": 1757000030,
+      "name": "invalid-kind",
+      "note": "the kind enum is frozen",
+      "projection": {
+        "active_connections": 1,
+        "inbounds": [
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "vless-in",
+            "kind": "vless",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2,
+            "observed_uplink_bytes": 1,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": null
+          }
+        ],
+        "monitor_last_success_at": 1757000028,
+        "monitor_stale": false,
+        "observed_at": 1757000029,
+        "rate_window_seconds": null
+      },
+      "sequence": 0
+    },
+    {
+      "error": "inbounds[0]: invalid inbound_tag",
+      "generated_at": 1757000030,
+      "name": "invalid-tag",
+      "note": "the tag grammar rejects whitespace",
+      "projection": {
+        "active_connections": 1,
+        "inbounds": [
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "vless in",
+            "kind": "reality",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2,
+            "observed_uplink_bytes": 1,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": null
+          }
+        ],
+        "monitor_last_success_at": 1757000028,
+        "monitor_stale": false,
+        "observed_at": 1757000029,
+        "rate_window_seconds": null
+      },
+      "sequence": 0
+    },
+    {
+      "error": "inbounds[0].uplink_observed_rate_bps: expected a non-negative bounded number (<= 1e+12 bps)",
+      "generated_at": 1757000030,
+      "name": "rate-above-bound",
+      "note": "rates are bounded so a buggy projection cannot publish nonsense",
+      "projection": {
+        "active_connections": 1,
+        "inbounds": [
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "vless-in",
+            "kind": "reality",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2,
+            "observed_uplink_bytes": 1,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": 10000000000000.0
+          }
+        ],
+        "monitor_last_success_at": 1757000028,
+        "monitor_stale": false,
+        "observed_at": 1757000029,
+        "rate_window_seconds": 2.0
+      },
+      "sequence": 0
+    },
+    {
+      "error": "rate_window_seconds: expected a finite number in (0, 3600]",
+      "generated_at": 1757000030,
+      "name": "window-above-bound",
+      "note": "the window is bounded too",
+      "projection": {
+        "active_connections": 1,
+        "inbounds": [
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "vless-in",
+            "kind": "reality",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2,
+            "observed_uplink_bytes": 1,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": null
+          }
+        ],
+        "monitor_last_success_at": 1757000028,
+        "monitor_stale": false,
+        "observed_at": 1757000029,
+        "rate_window_seconds": 7200.0
+      },
+      "sequence": 0
+    },
+    {
+      "error": "inbounds: more than 8 inbounds",
+      "generated_at": 1757000030,
+      "name": "too-many-inbounds",
+      "note": "at most eight operator inbounds",
+      "projection": {
+        "active_connections": 9,
+        "inbounds": [
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "in-0",
+            "kind": "other",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2,
+            "observed_uplink_bytes": 1,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": null
+          },
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "in-1",
+            "kind": "other",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2,
+            "observed_uplink_bytes": 1,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": null
+          },
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "in-2",
+            "kind": "other",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2,
+            "observed_uplink_bytes": 1,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": null
+          },
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "in-3",
+            "kind": "other",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2,
+            "observed_uplink_bytes": 1,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": null
+          },
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "in-4",
+            "kind": "other",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2,
+            "observed_uplink_bytes": 1,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": null
+          },
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "in-5",
+            "kind": "other",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2,
+            "observed_uplink_bytes": 1,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": null
+          },
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "in-6",
+            "kind": "other",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2,
+            "observed_uplink_bytes": 1,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": null
+          },
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "in-7",
+            "kind": "other",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2,
+            "observed_uplink_bytes": 1,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": null
+          },
+          {
+            "active_connections": 1,
+            "downlink_observed_rate_bps": null,
+            "inbound_tag": "in-8",
+            "kind": "other",
+            "observed_at": 1757000029,
+            "observed_downlink_bytes": 2,
+            "observed_uplink_bytes": 1,
+            "quality": "lower_bound",
+            "uplink_observed_rate_bps": null
+          }
+        ],
+        "monitor_last_success_at": 1757000028,
+        "monitor_stale": false,
+        "observed_at": 1757000029,
+        "rate_window_seconds": null
+      },
+      "sequence": 0
+    }
+  ],
+  "generator": "monitor-v2/export/{contract,writer}.py",
+  "source_epoch": "0123456789abcdef0123456789abcdef"
+}

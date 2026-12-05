@@ -1,0 +1,377 @@
+{
+  "_comment": [
+    "Bounded, repeatable differential corpus for the lifecycle tracker.",
+    "The Python runtime in monitor-v2/collector.py is the oracle: testdata/oracle.py",
+    "replays this file through it and writes snapshots.golden.json. The Go test",
+    "replays the SAME file through the Go tracker and compares canonical bytes.",
+    "Steps are ordered; every step applies one ConnectionEvents batch and then",
+    "takes a snapshot at the same clock reading, so a divergence is pinned to the",
+    "first step that produced it instead of surfacing somewhere downstream.",
+    "Timestamps are unix seconds; wire created_at/closed_at stay epoch millis,",
+    "exactly as the official proto carries them."
+  ],
+  "closed_ttl": 600.0,
+  "interval": 2.0,
+  "banked_cap": 4,
+  "steps": [
+    {
+      "name": "initial-reset",
+      "now": 1757000010.0,
+      "batch": {
+        "reset": true,
+        "events": [
+          {
+            "type": "NEW",
+            "id": "r1",
+            "connection": {
+              "id": "r1",
+              "user": "vmix-01",
+              "inbound": "vless-in",
+              "inbound_type": "vless",
+              "network": "tcp",
+              "source": "203.0.113.9:51000",
+              "destination": "example.com:443",
+              "created_at": 1757000000000,
+              "uplink_total": 1000,
+              "downlink_total": 2000
+            }
+          },
+          {
+            "type": "NEW",
+            "id": "h1",
+            "connection": {
+              "id": "h1",
+              "user": "vmix-01",
+              "inbound": "hy2-in",
+              "inbound_type": "hysteria2",
+              "network": "udp",
+              "source": "203.0.113.9:51001",
+              "destination": "example.com:443",
+              "created_at": 1757000001000,
+              "uplink_total": 5,
+              "downlink_total": 10
+            }
+          },
+          {
+            "type": "NEW",
+            "id": "c9",
+            "connection": {
+              "id": "c9",
+              "user": "legacy",
+              "inbound": "hy2-in",
+              "inbound_type": "hysteria2",
+              "network": "udp",
+              "source": "203.0.113.7:51002",
+              "destination": "example.com:443",
+              "created_at": 1756999000000,
+              "closed_at": 1000,
+              "uplink_total": 500,
+              "downlink_total": 700
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "idle-heartbeat",
+      "now": 1757000012.0,
+      "batch": {"reset": false, "events": []}
+    },
+    {
+      "name": "update-delta",
+      "now": 1757000014.0,
+      "batch": {
+        "reset": false,
+        "events": [{"type": "UPDATE", "id": "r1", "uplink_delta": 300, "downlink_delta": 700}]
+      }
+    },
+    {
+      "name": "update-authoritative-both",
+      "now": 1757000016.0,
+      "batch": {
+        "reset": false,
+        "events": [
+          {
+            "type": "UPDATE",
+            "id": "r1",
+            "connection": {
+              "id": "r1",
+              "user": "vmix-01",
+              "inbound": "vless-in",
+              "inbound_type": "vless",
+              "network": "tcp",
+              "source": "203.0.113.9:51000",
+              "destination": "example.com:443",
+              "created_at": 1757000000000,
+              "uplink_total": 5000,
+              "downlink_total": 9000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "update-authoritative-uplink-only",
+      "now": 1757000018.0,
+      "batch": {
+        "reset": false,
+        "events": [
+          {
+            "type": "UPDATE",
+            "id": "h1",
+            "connection": {
+              "id": "h1",
+              "user": "vmix-01",
+              "inbound": "hy2-in",
+              "inbound_type": "hysteria2",
+              "network": "udp",
+              "source": "203.0.113.9:51001",
+              "destination": "example.com:443",
+              "created_at": 1757000001000,
+              "uplink_total": 777
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "identity-drift",
+      "now": 1757000020.0,
+      "batch": {
+        "reset": false,
+        "events": [
+          {
+            "type": "UPDATE",
+            "id": "r1",
+            "uplink_delta": 1,
+            "downlink_delta": 1,
+            "connection": {
+              "id": "r1",
+              "user": "vmix-02",
+              "inbound": "hy2-in",
+              "inbound_type": "hysteria2",
+              "network": "udp",
+              "source": "203.0.113.9:51000",
+              "destination": "example.com:443",
+              "created_at": 1757000000000,
+              "uplink_total": 999999,
+              "downlink_total": 999999
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "reset-abandons-r1",
+      "now": 1757000022.0,
+      "batch": {
+        "reset": true,
+        "events": [
+          {
+            "type": "NEW",
+            "id": "h1",
+            "connection": {
+              "id": "h1",
+              "user": "vmix-01",
+              "inbound": "hy2-in",
+              "inbound_type": "hysteria2",
+              "network": "udp",
+              "source": "203.0.113.9:51001",
+              "destination": "example.com:443",
+              "created_at": 1757000001000,
+              "uplink_total": 777,
+              "downlink_total": 10
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "r1-returns-after-abandon",
+      "now": 1757000024.0,
+      "batch": {
+        "reset": false,
+        "events": [
+          {
+            "type": "NEW",
+            "id": "r1",
+            "connection": {
+              "id": "r1",
+              "user": "vmix-01",
+              "inbound": "vless-in",
+              "inbound_type": "vless",
+              "network": "tcp",
+              "source": "203.0.113.9:51000",
+              "destination": "example.com:443",
+              "created_at": 1757000000000,
+              "uplink_total": 5000,
+              "downlink_total": 9000
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "close-r1",
+      "now": 1757000026.0,
+      "batch": {
+        "reset": false,
+        "events": [{"type": "CLOSED", "id": "r1", "closed_at": 1757000026000}]
+      }
+    },
+    {
+      "name": "closed-replay",
+      "now": 1757000028.0,
+      "batch": {
+        "reset": false,
+        "events": [{"type": "CLOSED", "id": "r1", "closed_at": 1757000026000}]
+      }
+    },
+    {
+      "name": "reset-replays-old-closed-c9",
+      "now": 1757000030.0,
+      "batch": {
+        "reset": true,
+        "events": [
+          {
+            "type": "NEW",
+            "id": "h1",
+            "connection": {
+              "id": "h1",
+              "user": "vmix-01",
+              "inbound": "hy2-in",
+              "inbound_type": "hysteria2",
+              "network": "udp",
+              "source": "203.0.113.9:51001",
+              "destination": "example.com:443",
+              "created_at": 1757000001000,
+              "uplink_total": 777,
+              "downlink_total": 10
+            }
+          },
+          {
+            "type": "NEW",
+            "id": "c9",
+            "connection": {
+              "id": "c9",
+              "user": "legacy",
+              "inbound": "hy2-in",
+              "inbound_type": "hysteria2",
+              "network": "udp",
+              "source": "203.0.113.7:51002",
+              "destination": "example.com:443",
+              "created_at": 1756999000000,
+              "closed_at": 1000,
+              "uplink_total": 500,
+              "downlink_total": 700
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "malformed-and-unknown",
+      "now": 1757000032.0,
+      "batch": {
+        "reset": false,
+        "events": [
+          {"type": "UPDATE", "id": "ghost", "uplink_delta": 42, "downlink_delta": 42},
+          {"type": "CLOSED", "id": "ghost2"},
+          {"type": "NEW"},
+          {"type": "SOMETHING-ELSE", "id": "h1"}
+        ]
+      }
+    },
+    {
+      "name": "banked-cache-pressure",
+      "now": 1757000034.0,
+      "batch": {
+        "reset": false,
+        "events": [
+          {
+            "type": "NEW",
+            "id": "b1",
+            "connection": {
+              "id": "b1",
+              "user": "vmix-03",
+              "inbound": "vless-in",
+              "inbound_type": "vless",
+              "network": "tcp",
+              "source": "198.51.100.1:1000",
+              "destination": "example.com:443",
+              "created_at": 1757000030000,
+              "uplink_total": 11,
+              "downlink_total": 12
+            }
+          },
+          {
+            "type": "NEW",
+            "id": "b2",
+            "connection": {
+              "id": "b2",
+              "user": "vmix-03",
+              "inbound": "vless-in",
+              "inbound_type": "vless",
+              "network": "tcp",
+              "source": "198.51.100.2:1000",
+              "destination": "example.com:443",
+              "created_at": 1757000030001,
+              "uplink_total": 21,
+              "downlink_total": 22
+            }
+          },
+          {
+            "type": "NEW",
+            "id": "b3",
+            "connection": {
+              "id": "b3",
+              "user": "vmix-03",
+              "inbound": "hy2-in",
+              "inbound_type": "hysteria2",
+              "network": "udp",
+              "source": "198.51.100.3:1000",
+              "destination": "example.com:443",
+              "created_at": 1757000030002,
+              "uplink_total": 31,
+              "downlink_total": 32
+            }
+          },
+          {"type": "CLOSED", "id": "b1", "closed_at": 1757000034000},
+          {"type": "CLOSED", "id": "b2", "closed_at": 1757000034001},
+          {"type": "CLOSED", "id": "b3", "closed_at": 1757000034002}
+        ]
+      }
+    },
+    {
+      "name": "banked-cache-evicted-replay",
+      "now": 1757000036.0,
+      "batch": {
+        "reset": false,
+        "events": [
+          {
+            "type": "NEW",
+            "id": "c9",
+            "connection": {
+              "id": "c9",
+              "user": "legacy",
+              "inbound": "hy2-in",
+              "inbound_type": "hysteria2",
+              "network": "udp",
+              "source": "203.0.113.7:51002",
+              "destination": "example.com:443",
+              "created_at": 1756999000000,
+              "closed_at": 1000,
+              "uplink_total": 500,
+              "downlink_total": 700
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "ttl-pruned",
+      "now": 1757000700.0,
+      "batch": {"reset": false, "events": []}
+    }
+  ]
+}
