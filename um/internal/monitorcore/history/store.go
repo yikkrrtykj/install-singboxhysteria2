@@ -34,6 +34,14 @@ const (
 	CodeWriteFailed       = "history_write_failed"
 	CodeRetentionFailed   = "history_retention_failed"
 	CodeReadFailed        = "history_read_failed"
+	// CodeIngestApplyFailed is the settlement transaction's refusal. Nothing
+	// settled and higher sequences do not leapfrog the blocked one.
+	CodeIngestApplyFailed = "history_ingest_apply_failed"
+	// CodeExchangeUnreadable is the B7-B distinction: the journal exchange
+	// directory could not be enumerated AT ALL. It is NOT an empty directory --
+	// "I could not look" is a storage failure, "I looked and found nothing" is a
+	// clean pass, and collapsing them freezes ingest while looking healthy.
+	CodeExchangeUnreadable = "history_journal_exchange_unreadable"
 )
 
 // Column allow-lists. A projection is a fixed list of columns, never "SELECT *":
@@ -439,6 +447,13 @@ func (s *Store) Health() Health {
 		out.LastSuccessAt = isoSeconds(s.lastSuccessTS)
 	}
 	return out
+}
+
+// noteSuccess clears the degraded flag after a journal settlement. It is separate
+// from recordFailure so a successful settlement cannot be mistaken for a full
+// health recovery: only an ordinary sample write proves the storage plane healthy.
+func (s *Store) noteSuccess(now float64) {
+	s.lastSuccessTS = now
 }
 
 func (s *Store) recordFailure(code string) {
