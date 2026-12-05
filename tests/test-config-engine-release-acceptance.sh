@@ -22,7 +22,7 @@
 # install.
 set -uo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PINLIB="$ROOT/lib/um-config-txn-pin.sh"
 INSTALL="$ROOT/install.sh"
 
