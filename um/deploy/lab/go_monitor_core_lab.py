@@ -39,6 +39,7 @@ import stat
 import sys
 import tempfile
 import time
+import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
@@ -745,7 +746,7 @@ def stage_stale(run: CoreLab) -> dict:
             % (recovered_bytes, before_bytes))
     run.assert_privacy(recovered)
     return {"before": before_bytes, "stale": stale_bytes,
-            "recovered": recovered_bytes, "stale_quality": quality}
+            "recovered": recovered_bytes, "stale_quality": qualities}
 
 
 def stage_agent_smoke(run: CoreLab) -> dict:
@@ -832,6 +833,15 @@ def main(argv: list[str] | None = None) -> int:
             except (LabFailure, lab.LabAssertionFailed, lab.ExportValidationError,
                     lab.LabError, AssertionError) as exc:
                 detail, outcome = {"error": str(exc)[:4000]}, "FAIL"
+                failures += 1
+            except Exception as exc:  # noqa: BLE001
+                # A defect in the LAB itself must not take the run down: a crash here
+                # once produced a NameError that skipped the remaining stages and left
+                # no per-stage verdict at all. It is still a failure, and it is
+                # reported with its type so it cannot be mistaken for a product bug.
+                detail = {"error": "%s: %s" % (type(exc).__name__, exc),
+                          "traceback": traceback.format_exc()[-2000:]}
+                outcome = "FAIL"
                 failures += 1
             elapsed = round(time.time() - started, 1)
             print("--- %s %s (%.1fs)" % (name, outcome, elapsed), flush=True)

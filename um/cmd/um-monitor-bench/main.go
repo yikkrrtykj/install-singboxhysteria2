@@ -30,8 +30,13 @@ import (
 )
 
 const (
-	defaultConnections = 400
-	defaultUpdates     = 50
+	// These MUST equal the defaults in deploy/lab/monitor_core_bench.py. The two
+	// halves exist to be compared line by line, and a silent default drift makes
+	// that comparison meaningless: the first CI run of this harness measured Go at
+	// 400x50 and Python at 200x25, which is two different workloads reported as one
+	// baseline. 200x25 = 5,200 events is the figure the qualification note quotes.
+	defaultConnections = 200
+	defaultUpdates     = 25
 	defaultRounds      = 5
 	baseEpoch          = 1757000000.0
 )

@@ -140,10 +140,14 @@ jobs:
         run: |
           set -euxo pipefail
           command -v /usr/bin/time
+          # Explicit, identical sizes on both sides. The defaults used to disagree
+          # (Go 400x50, Python 200x25), so the first run of this step reported two
+          # different workloads as one baseline.
+          load="--connections 200 --updates 25"
           go build -trimpath -o "$RUNNER_TEMP/um-monitor-bench" ./cmd/um-monitor-bench
-          /usr/bin/time -v "$RUNNER_TEMP/um-monitor-bench" \
+          /usr/bin/time -v "$RUNNER_TEMP/um-monitor-bench" $load \
             > "$RUNNER_TEMP/bench-go.json" 2> "$RUNNER_TEMP/bench-go.time"
-          /usr/bin/time -v python3 deploy/lab/monitor_core_bench.py \
+          /usr/bin/time -v python3 deploy/lab/monitor_core_bench.py $load \
             > "$RUNNER_TEMP/bench-python.json" 2> "$RUNNER_TEMP/bench-python.time"
           for side in go python; do
             echo "== $side wall clock, CPU and peak RSS"
