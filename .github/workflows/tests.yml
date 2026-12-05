@@ -56,6 +56,7 @@ jobs:
           bash -n tests/test-config-engine-interrupt.sh
           bash -n tests/test-config-engine-packaging.sh
           bash -n um/scripts/build-release.sh
+          bash -n um/scripts/release-notes.sh
           bash -n tests/test-existing-api-auth-migration.sh
           bash -n tests/test-journal-time-compat.sh
           bash -n tests/lib/journal-time.sh
