@@ -746,19 +746,37 @@ def stage_agent_smoke(run: CoreLab) -> dict:
     run.start_core()
     run.export(predicate=lambda doc: not doc["raw"]["monitor_stale"])
     down = run.fetch("reality", 131072)
-    run.export(predicate=lambda doc: (lab.export_observed(
+    settled = run.export(predicate=lambda doc: (lab.export_observed(
         doc, lab.REALITY_TAG, "downlink") or 0) >= down, timeout=45)
+    published_epoch = settled["raw"]["source_epoch"]
 
-    status = lab.run_capture(
-        [run.args.agent_bin, "status", "--json"], timeout=120)
-    # The agent's own status is the compatibility statement: it parses the file with
-    # the rev-7 consumer and reports what it read. Any wire change would surface as a
-    # rejection here rather than as a green lab.
+    info = os.stat(run.export_path)
+    require(info.st_uid != 0,
+            "the export is owned by root, which the agent refuses by design")
+    # `diagnose-export` is the shipped consumer's own fail-closed read of the file:
+    # path shape, then owner/group/mode authorization, then the rev-7 parse. It
+    # prints one payload-free JSON object and exits 0 only for ok/disabled. Using
+    # it (rather than a re-parse here) is what makes this a compatibility statement
+    # about the consumer instead of about the lab.
+    status = lab.run_capture([
+        run.args.agent_bin, "diagnose-export",
+        "--monitor-export-file", run.export_path,
+        "--monitor-export-owner-uid", str(info.st_uid),
+        "--monitor-export-group-gid", str(info.st_gid),
+        "--monitor-export-mode", "0%o" % stat.S_IMODE(info.st_mode),
+    ], timeout=120)
     require(status.returncode == 0,
-            "the shipped agent rejected the Go-produced export: %s"
-            % (status.stderr or status.stdout)[-1500:])
-    document = json.loads(status.stdout)
-    return {"agent_status_keys": sorted(document.keys())[:20],
+            "the shipped agent rejected the Go-produced export (exit %d): %s"
+            % (status.returncode, (status.stderr or status.stdout)[-1500:]))
+    diagnosis = json.loads(status.stdout)
+    require(diagnosis.get("code") == "ok",
+            "the agent did not report the export as ok: %r" % (diagnosis,))
+    require(diagnosis.get("inbounds") == len(lab.EXPECTED_TAGS),
+            "the agent read %r inbounds, expected %d"
+            % (diagnosis.get("inbounds"), len(lab.EXPECTED_TAGS)))
+    require(diagnosis.get("source_epoch") == published_epoch,
+            "the agent read a different source_epoch than the core published")
+    return {"agent_diagnosis": diagnosis,
             "agent_returncode": status.returncode}
 
 
