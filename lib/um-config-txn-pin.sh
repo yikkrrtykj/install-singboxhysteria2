@@ -33,11 +33,18 @@ SBXCM_UM_CONFIG_TXN_PIN_STATE="unpublished"
 # The component version the installer expects. A binary reporting anything else is refused
 # even when its digest matches -- digest and version are two independent claims, and either
 # one alone is defeatable.
-SBXCM_UM_CONFIG_TXN_PIN_VERSION="1.0.0-rc.1"
+#
+# 1.0.0-rc.1 was tagged and never published: its build job died at the arm64 step
+# ("qemu-user-static has no installation candidate" on the rolled 26.04 image) before any
+# release was created, so no artifact of that version ever existed. It is superseded, not
+# retracted -- there is nothing to retract. rc.2 is the corrected candidate: same source
+# capability, with the build image pinned so the arm64 artifact is EXECUTED rather than
+# only inspected.
+SBXCM_UM_CONFIG_TXN_PIN_VERSION="1.0.0-rc.2"
 
 # Where the artifact for each host architecture is downloaded from. This is a location, not
 # evidence: nothing in it is trusted until the digest below matches.
-SBXCM_UM_CONFIG_TXN_PIN_BASE_URL="https://github.com/yikkrrtykj/install-singboxhysteria2/releases/download/um-config-txn-v1.0.0-rc.1"
+SBXCM_UM_CONFIG_TXN_PIN_BASE_URL="https://github.com/yikkrrtykj/install-singboxhysteria2/releases/download/um-config-txn-v1.0.0-rc.2"
 
 # The trusted digests, per architecture, of the artifacts published for PIN_VERSION.
 # PLACEHOLDER until PIN_STATE becomes "published": these are not the hashes of anything.
