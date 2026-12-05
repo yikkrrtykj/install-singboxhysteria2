@@ -202,6 +202,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.preflight.outputs.tag }}
+          VERSION: ${{ needs.preflight.outputs.version }}
           AMD64: ${{ needs.build.outputs.amd64_sha }}
           ARM64: ${{ needs.build.outputs.arm64_sha }}
           COMMIT: ${{ needs.preflight.outputs.commit }}
@@ -219,6 +220,21 @@ jobs:
             echo "| workflow run | $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID |"
             echo ""
             echo "This is a component pre-release. The product remains on production hold."
+            echo ""
+            echo "### Pin block for the Integration Commit"
+            echo ""
+            echo "The installer reads its trusted digests from \`lib/um-config-txn-pin.sh\`,"
+            echo "never from the download. This workflow deliberately does NOT edit that file:"
+            echo "the pin is reviewed source, and a release pipeline that rewrites its own"
+            echo "trust anchor would make the anchor part of the pipeline. Paste these"
+            echo "values into it in the follow-up commit instead, and flip PIN_STATE:"
+            echo ""
+            echo '```'
+            echo 'SBXCM_UM_CONFIG_TXN_PIN_STATE="published"'
+            echo "SBXCM_UM_CONFIG_TXN_PIN_VERSION=\"${VERSION}\""
+            echo "SBXCM_UM_CONFIG_TXN_PIN_SHA256_AMD64=\"$AMD64\""
+            echo "SBXCM_UM_CONFIG_TXN_PIN_SHA256_ARM64=\"$ARM64\""
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
   # Stable aggregator, so a required check only ever has to track one name, and a skipped

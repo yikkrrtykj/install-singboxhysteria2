@@ -917,7 +917,7 @@ pin_value() { # <variable-name>
 }
 
 install_config_engine() {
-    local version="" base="" want_sha="" name="" url="" tmpdir=""
+    local version="" base="" want_sha="" name="" url="" tmpdir="" state=""
     local src="" staged="" got_sha="" staged_sha="" reported="" target="" prev=""
     local host_os="" host_machine=""
 
@@ -926,6 +926,23 @@ install_config_engine() {
 
     version="$(pin_value SBXCM_UM_CONFIG_TXN_PIN_VERSION)" \
         || error "配置引擎 pin 缺少版本：拒绝安装"
+
+    # Publication state. This is the ONLY place that can say "not yet published", and it
+    # says it in those words. Everything below is a comparison against a digest that is
+    # supposed to be real, so a stand-in reaching that comparison would be reported as a
+    # corrupt download -- an accurate-looking error about the wrong thing.
+    #
+    # State is checked after the version is known only so the refusal can name the version
+    # that is not published; it is still checked before anything is fetched or hashed.
+    state="$(pin_value SBXCM_UM_CONFIG_TXN_PIN_STATE)" || state=""
+    case "$state" in
+        published) ;;
+        unpublished)
+            error "配置引擎 $version 尚未发布：pin 声明 PIN_STATE=unpublished，没有可供校验的制品" ;;
+        *)
+            error "配置引擎 pin 的 PIN_STATE 无法识别（'$state'）：拒绝安装" ;;
+    esac
+
     base="$(pin_value SBXCM_UM_CONFIG_TXN_PIN_BASE_URL)" \
         || error "配置引擎 pin 缺少下载位置：拒绝安装"
 
@@ -945,15 +962,20 @@ install_config_engine() {
         arm64) want_sha="$(pin_value SBXCM_UM_CONFIG_TXN_PIN_SHA256_ARM64)" ;;
     esac
     [ -n "$want_sha" ] || error "配置引擎 pin 缺少 $host_machine 的可信摘要：拒绝安装未校验的二进制"
-    # A placeholder must never behave like a digest. If the pin still carries the shape of
-    # the template (an unbroken run of one repeated byte pattern), every real artifact would
-    # fail against it -- but if a placeholder were later "fixed" by copying whatever the
-    # download hashed to, the pin would silently stop being an independent check. Refusing
-    # outright makes the difference between "not yet published" and "published" visible.
+    # A digest has to BE a digest before it can be compared. Checking the shape rather than
+    # a few known placeholder strings matters because a plausible-looking placeholder is
+    # the dangerous kind: an all-zero value fails loudly against any real artifact, but a
+    # hash-shaped stand-in would fail as "digest mismatch" -- which reads as "the download
+    # is corrupt" when the truth is "this version was never published", and sends the
+    # reader to the wrong problem. It would also tempt someone to "fix" it by pasting the
+    # digest the download reported, which turns the pin from an independent check into a
+    # rubber stamp. Refusing on shape makes "not yet published" say so.
     case "$want_sha" in
-        *0000000000000000*|*1111111111111111*|*ffffffffffffffff*)
-            error "配置引擎 pin 中的摘要仍是占位值：该组件版本尚未实际发布，拒绝安装" ;;
+        *[!0-9a-f]*|"")
+            error "配置引擎 pin 中的摘要不是 SHA-256 十六进制值：拒绝安装" ;;
     esac
+    [ "${#want_sha}" -eq 64 ] \
+        || error "配置引擎 pin 中的摘要长度不是 64（实际 ${#want_sha}）：拒绝安装"
 
     name="um-config-txn-${version}-${host_os}-${host_machine}"
     url="${base%/}/${name}"

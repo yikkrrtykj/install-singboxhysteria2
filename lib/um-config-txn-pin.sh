@@ -17,6 +17,19 @@
 # Keep this file data-only. Nothing here may compute, download or guess: the installer reads
 # these values and compares them, and a value it cannot read is a refusal.
 
+# PUBLICATION STATE.
+#
+# "unpublished" means no component candidate has been published yet, and the digests below
+# are not real. The installer refuses outright on this value rather than comparing a real
+# download against a stand-in: a stand-in would fail as "digest mismatch", which reads as a
+# corrupt download when the truth is that there is nothing to download yet, and it would
+# invite someone to "fix" it by pasting whatever the download hashed to -- turning this file
+# from an independent check into a rubber stamp.
+#
+# The release workflow stamps this to "published" in the Integration Commit, together with
+# the digests it read off the artifacts it built. Nothing else may change it.
+SBXCM_UM_CONFIG_TXN_PIN_STATE="unpublished"
+
 # The component version the installer expects. A binary reporting anything else is refused
 # even when its digest matches -- digest and version are two independent claims, and either
 # one alone is defeatable.
@@ -27,5 +40,6 @@ SBXCM_UM_CONFIG_TXN_PIN_VERSION="1.0.0-rc.1"
 SBXCM_UM_CONFIG_TXN_PIN_BASE_URL="https://github.com/yikkrrtykj/install-singboxhysteria2/releases/download/um-config-txn-v1.0.0-rc.1"
 
 # The trusted digests, per architecture, of the artifacts published for PIN_VERSION.
-SBXCM_UM_CONFIG_TXN_PIN_SHA256_AMD64="c82dbe7ce5d58b460e88c64c7c2a9f2fb0b3c3c6e1cf0d0e7a35a5b8c2fb0f01"
-SBXCM_UM_CONFIG_TXN_PIN_SHA256_ARM64="c82dbe7ce5d58b460e88c64c7c2a9f2fb0b3c3c6e1cf0d0e7a35a5b8c2fb0f02"
+# PLACEHOLDER until PIN_STATE becomes "published": these are not the hashes of anything.
+SBXCM_UM_CONFIG_TXN_PIN_SHA256_AMD64=""
+SBXCM_UM_CONFIG_TXN_PIN_SHA256_ARM64=""

@@ -414,6 +414,80 @@ else
     pass "the engine resolved to a protected absolute path: $resolved"
 fi
 
+printf '\n== the pin file can say "not published", and it is the only thing that can ==\n'
+# The pin is the installer's trust anchor, so how it is READ matters as much as what it
+# says. Three properties, each of which has a way to go wrong:
+#
+#   1. it is read as DATA, never sourced -- a data file that gets executed is code;
+#   2. an unpublished pin refuses BEFORE anything is downloaded or hashed, so the operator
+#      is told "not published" instead of "digest mismatch" (which reads as corruption and
+#      invites pasting in whatever the download hashed to);
+#   3. an unpublished digest value is empty rather than a plausible-looking stand-in, so it
+#      cannot pass a comparison by accident.
+PINLIB="$ROOT/lib/um-config-txn-pin.sh"
+if [ ! -f "$PINLIB" ]; then
+    fail 'the pin file is missing from the repository'
+else
+    pass 'the pin file is present'
+
+    # (1) data-only: no command substitution, no sourcing, no executes.
+    if grep -nE '\$\(|`|<\(|^[[:space:]]*\.|^[[:space:]]*source ' "$PINLIB" | grep -vE '^[0-9]+:[[:space:]]*#' | grep -q .; then
+        fail 'the pin file contains something executable'
+    else
+        pass 'the pin file is data-only (no execution constructs)'
+    fi
+
+    # (2) the installer refuses an unpublished pin, and says so in those words.
+    unpub_out="$TMP/unpublished.out"
+    ( export SBXCM_TEST_SANDBOX=1
+      # A copy of the installer with the pin forced to unpublished, so this check does not
+      # depend on the state the repository happens to be in today.
+      sed 's/^SBXCM_UM_CONFIG_TXN_PIN_STATE=.*/SBXCM_UM_CONFIG_TXN_PIN_STATE="unpublished"/' \
+          "$PINLIB" > "$TMP/pin-unpub.sh"
+      UM_CONFIG_TXN_PIN_FORCE="$TMP/pin-unpub.sh"
+      export UM_CONFIG_TXN_PIN_FORCE
+      bash -c '
+        eval "$(sed -n "/^pin_value() {/,/^}/p" "$1")"
+        eval "$(sed -n "/^install_config_engine() {/,/^}/p" "$1")"
+        UM_CONFIG_TXN_PIN_LIB="$2"
+        UM_CONFIG_TXN_BIN="$3/um-config-txn"
+        resolve_um_config_txn_pin(){ return 0; }
+        # The real error() exits; a stub that merely returns would let the function
+        # continue past a refusal and then blame a later step for it.
+        error(){ printf "ERROR: %s\n" "$*" >&2; exit 1; }
+        info(){ :; }; warn(){ :; }; die(){ error "$*"; }
+        install_config_engine
+        printf "RETURNED-WITHOUT-REFUSAL\n"
+      ' bash "$ROOT/install.sh" "$TMP/pin-unpub.sh" "$TMP/unpub-dest"
+    ) > "$unpub_out" 2>&1
+    if grep -q '尚未发布' "$unpub_out"; then
+        pass 'an unpublished pin is refused with a "not published" reason'
+    else
+        fail "an unpublished pin was not refused as unpublished: $(tail -2 "$unpub_out" | tr '\n' ' ')"
+    fi
+    if grep -q 'RETURNED-WITHOUT-REFUSAL' "$unpub_out"; then
+        fail 'the install continued past an unpublished pin'
+    else
+        pass 'the install does not continue past an unpublished pin'
+    fi
+    if grep -qiE 'curl|下载配置引擎' "$unpub_out"; then
+        fail 'the refusal happened only after a download was attempted'
+    else
+        pass 'nothing is downloaded when the pin says unpublished'
+    fi
+    if [ -e "$TMP/unpub-dest/um-config-txn" ]; then
+        fail 'an unpublished pin still installed a binary'
+    else
+        pass 'an unpublished pin installs nothing'
+    fi
+
+    # (3) the empty-digest contract: whatever the state, an empty digest is refused and is
+    # never treated as "matches nothing, so install anyway".
+    grep -qE '^SBXCM_UM_CONFIG_TXN_PIN_SHA256_AMD64=""$' "$TMP/pin-unpub.sh" \
+        && pass 'an unpublished pin carries an empty digest rather than a stand-in' \
+        || fail 'an unpublished pin carries a non-empty digest (a stand-in could be compared as real)'
+fi
+
 printf '\nPASS=%d FAIL=%d SKIP=%d\n' "$PASS" "$FAIL" "$SKIP"
 [ "$FAIL" -eq 0 ] || exit 1
 printf 'CONFIG_ENGINE_PACKAGING=PASS\n'
