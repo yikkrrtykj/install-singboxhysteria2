@@ -133,6 +133,12 @@ jobs:
           [ "$n" -eq 2 ] || { echo "::error::manifest lists $n artifacts, expected 2"; exit 1; }
           [ "$(jq -r '.commit' um/dist/artifact.json)" = "$COMMIT" ] \
             || { echo "::error::manifest commit is not the tagged commit"; exit 1; }
+          # A dev build is real bytes and a real digest, but it may target an architecture
+          # we do not ship. Only class=release may reach a release.
+          [ "$(jq -r '.class' um/dist/artifact.json)" = "release" ] \
+            || { echo "::error::manifest class is not release"; exit 1; }
+          [ "$(jq -r '.tag' um/dist/artifact.json)" = "${{ needs.preflight.outputs.tag }}" ] \
+            || { echo "::error::manifest tag is not the release tag"; exit 1; }
           for name in $(jq -r '.artifacts[].name' um/dist/artifact.json); do
             want="$(jq -r --arg n "$name" '.artifacts[] | select(.name == $n) | .sha256' um/dist/artifact.json)"
             got="$(sha256sum "um/dist/$name" | awk '{print $1}')"

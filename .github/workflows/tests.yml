@@ -56,6 +56,7 @@ jobs:
           bash -n tests/test-config-engine-interrupt.sh
           bash -n tests/test-config-engine-packaging.sh
           bash -n tests/test-release-binding.sh
+          bash -n tests/test-backend-selector-reach.sh
           bash -n um/scripts/build-release.sh
           bash -n um/scripts/release-notes.sh
           bash -n tests/test-existing-api-auth-migration.sh
@@ -326,6 +327,12 @@ jobs:
       # from the working tree, so what it grades is what is on disk.
       - name: "Release binding (the manifest may not claim what the build did not prove)"
         run: bash tests/test-release-binding.sh
+
+      # The default is go and the Shell path is described as the controlled rollback.
+      # That is only true where the selector can be set: the production worker refuses
+      # any SB* injection, so on the worker the switch does not exist. Measured, not assumed.
+      - name: "Backend selector reach (CLI can switch, the worker cannot)"
+        run: bash tests/test-backend-selector-reach.sh
 
       # The crash contract must hold on the backend that is about to become the
       # default, not only on the legacy one. This is the same suite as

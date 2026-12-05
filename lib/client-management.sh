@@ -270,6 +270,19 @@ cm_tx_journal_phase() { # <phase>
 # transaction twice. That is why the installer must not flip this default
 # before the binary is actually in place: a half-finished install with the
 # default at go does not degrade, it stops the config plane.
+#
+# WHERE THE SELECTOR CAN BE SET, AND WHERE IT CANNOT. This variable is readable
+# by the root CLI, which sources this library in its own process -- so
+# `SB_CONFIG_ENGINE=shell` there runs a rollback or a compatibility comparison.
+# The production WORKER cannot be switched this way: `w_enforce_environment`
+# refuses ANY `SB*` environment injection, fail-closed, and SB_CONFIG_ENGINE
+# starts with SB_. That guard is not bypassed for this one name on purpose --
+# it is what stops a caller from redirecting the privileged process -- so a
+# worker always runs the default backend. The production worker refuses an
+# environment-injected backend rather than honouring it. Rolling the WORKER
+# back is therefore a file-level action (put the previous library or engine
+# back), never an environment change. tests/test-backend-selector-reach.sh
+# measures exactly this.
 # ============================================================================
 
 cm_config_engine_mode() { # -> shell | go | invalid

@@ -253,9 +253,20 @@ The selector fails closed, and this is asserted without needing a toolchain:
 
 | Situation | Result |
 | --- | --- |
-| `SB_CONFIG_ENGINE` unset | `shell` (default unchanged) |
+| `SB_CONFIG_ENGINE` unset | `go` (**UM-G1 §7 default**; was `shell` through UM-G1-B) |
 | `SB_CONFIG_ENGINE=go`, binary missing | commit fails, **no fallback**, live config untouched |
 | `SB_CONFIG_ENGINE=<anything else>` | commit fails, live config untouched |
+
+**Where the selector can be set, and where it cannot** (measured by
+`tests/test-backend-selector-reach.sh`): the root CLI sources the library in its own
+process, so `SB_CONFIG_ENGINE=shell` there is a real rollback and a real oracle. The
+production **worker** refuses *any* `SB*` environment injection, fail-closed, and
+`SB_CONFIG_ENGINE` starts with `SB_` — so the worker always runs the default. That guard is
+not excepted for this one name: it is what stops a caller from redirecting the privileged
+process. Rolling the worker's *backend* back is therefore a file-level action (restore the
+previous library or engine), not an environment change. An earlier version of this table
+implied the environment switch worked everywhere; it does not, and the suite now measures
+the difference.
 
 There is no automatic retry on the Shell path after a Go failure. A silent fallback would
 turn a broken deployment into a successful-looking commit and would run the transaction
@@ -287,7 +298,9 @@ refusal being hidden, which is the failure mode G1-A §A2 was about.
 ## 9. Boundaries held
 
 - **PRODUCTION HOLD**, **R1 HOLD**, `singbox_api` **DISABLED**, P1-10 **FAIL / NOT PROVEN**, **UM-F DEFERRED** — all unchanged.
-- The Go backend is **not** enabled anywhere by default; `SB_CONFIG_ENGINE=shell`.
+- UM-G1-B did not change the default (`SB_CONFIG_ENGINE=shell`). **UM-G1 §7 does**: the
+  default is now `go`, the installer installs the engine before the library that defaults
+  to it, and a real install without an engine is fatal. See §11.
 - No real server was contacted. Every path in every test is inside a `mktemp` sandbox.
 - No production entry point was removed, and the Shell install/systemd/TLS/firewall/BBR paths are untouched.
 - The PR is **Draft** and is not merged; #127 remains open.
