@@ -80,19 +80,29 @@ require_config_engine() {
 
     # Keep the build's own stderr: a discarded compile error turns "the fixture could not
     # build the engine" into a message that names no cause, and the next person has to
-    # reproduce the whole lane to learn what the compiler said. The log goes to the temp
-    # dir, not to $dest, so a read-only destination does not hide the reason it failed.
-    local blog="${TMPDIR:-/tmp}/um-config-txn-build.$$.log"
-    if ! ( cd "$root/um" && go build -trimpath \
+    # reproduce the whole lane to learn what the compiler said. The log is a mktemp file,
+    # not a path under $dest, so a read-only destination cannot hide the reason it failed.
+    # (mktemp with no template uses the system temp dir, which is what this needs and what
+    # the scratch-hygiene gate in tests.yml expects a suite to do.)
+    local blog="" build_rc=0
+    blog="$(mktemp 2>/dev/null)" || blog=""
+    if [ -n "$blog" ]; then
+        ( cd "$root/um" && go build -trimpath \
             -ldflags "-s -w -X main.version=0.0.0-fixture" \
-            -o "$cached" ./cmd/um-config-txn ) 2> "$blog"; then
+            -o "$cached" ./cmd/um-config-txn ) 2> "$blog" || build_rc=$?
+    else
+        ( cd "$root/um" && go build -trimpath \
+            -ldflags "-s -w -X main.version=0.0.0-fixture" \
+            -o "$cached" ./cmd/um-config-txn ) 2>/dev/null || build_rc=$?
+    fi
+    if [ "$build_rc" -ne 0 ]; then
         printf '  (the config engine failed to build; compiler said:\n' >&2
-        sed 's/^/     /' "$blog" >&2 2>/dev/null
+        [ -n "$blog" ] && sed 's/^/     /' "$blog" >&2 2>/dev/null
         printf '  )\n' >&2
-        rm -f "$blog" 2>/dev/null
+        [ -n "$blog" ] && rm -f "$blog" 2>/dev/null
         return 1
     fi
-    rm -f "$blog" 2>/dev/null
+    [ -n "$blog" ] && rm -f "$blog" 2>/dev/null
     # A build that reported success but produced nothing runnable is its own failure mode,
     # and it is not the same one as "the compiler failed": say which happened.
     if [ ! -x "$cached" ]; then
