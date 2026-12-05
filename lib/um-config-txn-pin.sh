@@ -28,7 +28,7 @@
 #
 # The release workflow stamps this to "published" in the Integration Commit, together with
 # the digests it read off the artifacts it built. Nothing else may change it.
-SBXCM_UM_CONFIG_TXN_PIN_STATE="unpublished"
+SBXCM_UM_CONFIG_TXN_PIN_STATE="published"
 
 # The component version the installer expects. A binary reporting anything else is refused
 # even when its digest matches -- digest and version are two independent claims, and either
@@ -51,6 +51,15 @@ SBXCM_UM_CONFIG_TXN_PIN_VERSION="1.0.0-rc.3"
 SBXCM_UM_CONFIG_TXN_PIN_BASE_URL="https://github.com/yikkrrtykj/install-singboxhysteria2/releases/download/um-config-txn-v1.0.0-rc.3"
 
 # The trusted digests, per architecture, of the artifacts published for PIN_VERSION.
-# PLACEHOLDER until PIN_STATE becomes "published": these are not the hashes of anything.
-SBXCM_UM_CONFIG_TXN_PIN_SHA256_AMD64=""
-SBXCM_UM_CONFIG_TXN_PIN_SHA256_ARM64=""
+#
+# These were read off the PUBLISHED artifacts, after downloading them independently of the
+# build that produced them and re-hashing locally; the published SHA256SUMS verified against
+# the bytes it names (both `OK`). They are not copied from anything the download asserts
+# about itself -- a digest taken from the same place as the bytes proves only that the two
+# agree, which is exactly the check an attacker who controls the download can satisfy.
+#
+# If these stop matching, the artifacts changed under a version that must not change. That is
+# a compromised or republished release, not a corrupt download to be re-pinned: investigate
+# before touching either value.
+SBXCM_UM_CONFIG_TXN_PIN_SHA256_AMD64="46a1740898baa8b44cce1c4f7869512a66df4c79aacc8c47b5e81daebf0b45da"
+SBXCM_UM_CONFIG_TXN_PIN_SHA256_ARM64="0b201ff395430c757a27d80985e79e59068163c57cea7c3bbcfa6c7c1309bf1a"

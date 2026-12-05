@@ -442,7 +442,14 @@ else
     ( export SBXCM_TEST_SANDBOX=1
       # A copy of the installer with the pin forced to unpublished, so this check does not
       # depend on the state the repository happens to be in today.
-      sed 's/^SBXCM_UM_CONFIG_TXN_PIN_STATE=.*/SBXCM_UM_CONFIG_TXN_PIN_STATE="unpublished"/' \
+      #
+      # The state and the digests are rewritten TOGETHER. Setting only the state would leave
+      # the real, published digests in place and produce a fixture that claims "unpublished"
+      # while carrying hashes of published artifacts -- a shape the contract forbids, so the
+      # assertions below would be checking a state the installer can never actually be in.
+      sed -e 's/^SBXCM_UM_CONFIG_TXN_PIN_STATE=.*/SBXCM_UM_CONFIG_TXN_PIN_STATE="unpublished"/' \
+          -e 's/^SBXCM_UM_CONFIG_TXN_PIN_SHA256_AMD64=.*/SBXCM_UM_CONFIG_TXN_PIN_SHA256_AMD64=""/' \
+          -e 's/^SBXCM_UM_CONFIG_TXN_PIN_SHA256_ARM64=.*/SBXCM_UM_CONFIG_TXN_PIN_SHA256_ARM64=""/' \
           "$PINLIB" > "$TMP/pin-unpub.sh"
       UM_CONFIG_TXN_PIN_FORCE="$TMP/pin-unpub.sh"
       export UM_CONFIG_TXN_PIN_FORCE
