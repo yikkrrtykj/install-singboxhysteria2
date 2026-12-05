@@ -84,7 +84,14 @@ jobs:
   # linux/amd64 runs on the build host itself, so its version check is a real execution.
   build:
     needs: [preflight]
-    runs-on: ubuntu-latest
+    # PINNED, not `ubuntu-latest`. Two reasons, and both are about the bytes:
+    #   * `ubuntu-latest` currently rolls to 26.04, where `qemu-user-static` has no
+    #     installation candidate -- the arm64 artifact could then only be grep-verified,
+    #     which is a weaker claim than the one this job exists to make;
+    #   * a published artifact should be built on an image that does not change under it.
+    #     24.04 is an LTS with qemu-user-static, so the arm64 binary is EXECUTED here.
+    # When this needs to move, it moves deliberately, in a commit, not silently.
+    runs-on: ubuntu-24.04
     outputs:
       amd64_sha: ${{ steps.build.outputs.amd64_sha }}
       arm64_sha: ${{ steps.build.outputs.arm64_sha }}
