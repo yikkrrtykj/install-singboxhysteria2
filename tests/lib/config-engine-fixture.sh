@@ -42,7 +42,7 @@ probe_exec_dir() { # <dir>
 }
 
 require_config_engine() {
-    local root="$1" dest="$2" cached=""
+    local root="$1" dest="$2" cached="" builddir=""
 
     if [ -n "${SB_UM_CONFIG_TXN:-}" ] && [ -x "${SB_UM_CONFIG_TXN}" ]; then
         return 0
@@ -53,7 +53,6 @@ require_config_engine() {
         return 1
     fi
 
-    cached="$dest/um-config-txn"
     # mkdir can fail silently as non-root when the caller's destination is under /run, and a
     # silent failure here reads downstream as "the engine could not be built" -- naming the
     # compiler when the real cause is a directory this process may not create. Say which.
@@ -61,13 +60,29 @@ require_config_engine() {
         printf '  (cannot create the engine directory %s -- check ownership/permissions)\n' "$dest" >&2
         return 1
     fi
-    # The binary is executed below (version) and by every caller, so the directory must be
-    # exec-capable. /run is noexec-prone on these runners, and a build that succeeds into a
-    # noexec directory fails later as a mysterious "not executable". Probe it instead.
+
+    # THE DESTINATION IS A REQUEST, NOT A PROMISE. The binary is executed here (version) and
+    # by every caller, so the directory it is built into must be able to execute files. Four
+    # suites ask for a path under /run, and runner images mount /run noexec -- measured on
+    # ubuntu-24.04, where the build succeeded and the first execution failed with EACCES,
+    # which reads downstream as "the engine is broken". Refusing the suite over a directory
+    # choice the fixture itself made is the wrong answer, so the build moves to a scratch
+    # directory instead. The note stays on stderr: a suite that silently built somewhere
+    # else would hide a destination that no longer works.
+    builddir="$dest"
     if ! probe_exec_dir "$dest"; then
-        printf '  (engine directory %s cannot execute files -- noexec mount?)\n' "$dest" >&2
-        return 1
+        printf '  (engine directory %s cannot execute files; building in a scratch directory instead)\n' "$dest" >&2
+        builddir="$(mktemp -d 2>/dev/null)" || builddir=""
+        if [ -z "$builddir" ]; then
+            printf '  (cannot create a scratch directory for the engine build)\n' >&2
+            return 1
+        fi
+        if ! probe_exec_dir "$builddir"; then
+            printf '  (scratch directory %s cannot execute files either -- noexec system temp?)\n' "$builddir" >&2
+            return 1
+        fi
     fi
+    cached="$builddir/um-config-txn"
     # Rebuild only when the source tree is newer than the cached binary, so a suite that
     # sources this in several places does not pay for the build repeatedly. `-trimpath` keeps
     # the local path out of the binary; the version is a fixture value, never "dev", because
@@ -131,8 +146,11 @@ config_engine_fixture_version() { "${SB_UM_CONFIG_TXN:?}" version 2>/dev/null | 
 require_config_engine_for_install() { # <repo-root> <destination-dir>
     local root="$1" dest="$2" staged=""
     require_config_engine "$root" "$dest" || return 1
-    staged="$dest/um-config-txn"
-    mkdir -p "$dest" 2>/dev/null || return 1
+    # Follow the build rather than assuming it landed in $dest: when that directory cannot
+    # execute files the fixture builds in a scratch directory instead, and the installer
+    # must be pointed at the bytes that actually exist.
+    staged="${SB_UM_CONFIG_TXN:-}"
+    [ -n "$staged" ] || staged="$dest/um-config-txn"
     SBXCM_UM_CONFIG_TXN="$staged"
     SBXCM_UM_CONFIG_TXN_SHA256="$(config_engine_fixture_sha)" || return 1
     SBXCM_UM_CONFIG_TXN_VERSION="$(config_engine_fixture_version)" || return 1
