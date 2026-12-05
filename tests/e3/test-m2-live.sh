@@ -156,6 +156,29 @@ systemctl enable --now sing-box >/dev/null 2>&1
 printf '0\n' > "$FIX/reload.count"
 
 # privileged helper: the REAL installer, then enable the socket.
+#
+# UM-G1 §7: a real install now ships the config engine, because the worker's default
+# backend IS that engine and there is no Shell fallback -- and this suite installs for
+# real, with no sandbox prefix, so the installer is production-strict here. Supplying one
+# is therefore part of what "install the helper" means now, not a test convenience; the
+# M1 suite next door does the same. Building it from this tree keeps the assertions below
+# on the Go path the product actually runs.
+if ! command -v go >/dev/null 2>&1; then
+    fail 'no Go toolchain: the engine the worker defaults to cannot be built'
+    printf '\nE3_M2_LIVE=FAIL\n'; exit 1
+fi
+ENGINE_STAGE="$FIX/um-config-txn"
+( cd "$ROOT/um" && go build -trimpath -ldflags "-s -w -X main.version=0.0.0-ci" \
+    -o "$ENGINE_STAGE" ./cmd/um-config-txn ) >/dev/null 2>&1 \
+    || { fail 'could not build the config engine'; printf '\nE3_M2_LIVE=FAIL\n'; exit 1; }
+ENGINE_SHA="$(sha256sum "$ENGINE_STAGE" | awk '{print $1}')"
+ENGINE_VERSION="$("$ENGINE_STAGE" version 2>/dev/null | awk '{print $1}')"
+[ -n "$ENGINE_SHA" ] && [ -n "$ENGINE_VERSION" ] \
+    || { fail 'the built engine has no digest or version'; printf '\nE3_M2_LIVE=FAIL\n'; exit 1; }
+export SBXCM_UM_CONFIG_TXN="$ENGINE_STAGE"
+export SBXCM_UM_CONFIG_TXN_SHA256="$ENGINE_SHA"
+export SBXCM_UM_CONFIG_TXN_VERSION="$ENGINE_VERSION"
+
 "$ROOT/sbox-cm/deploy/install-sbox-cm.sh" install >/dev/null 2>&1 \
     || { fail 'sbox-cm installer failed'; printf '\nE3_M2_LIVE=FAIL\n'; exit 1; }
 # The B-5 suite may have run earlier on this runner and left its ledger and

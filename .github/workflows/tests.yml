@@ -434,6 +434,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The E3 live suites install the privileged worker for real, and UM-G1 §7 made the
+      # Go config engine that worker's default backend with no Shell fallback. Both M1 and
+      # M2 build the engine from this tree and hand it to the installer; without the
+      # toolchain they fail at the install step, which reads as a broken installer rather
+      # than a missing compiler.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: um/go.mod
+          cache-dependency-path: um/go.sum
+
       - name: Install test dependencies
         run: |
           sudo apt-get update -y

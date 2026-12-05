@@ -582,11 +582,21 @@ if [ "$IS_LINUX" = "1" ]; then
     newest_bak="$(ls -1t "$SANDBOX"/sbconfig_server.json.bak.* | head -n1)"
     assert_rc 600 "$(mode_of "$newest_bak")" "backup of a 0644 config forced to 0600"
     assert_rc 600 "$(mode_of "$SB_SERVER_CONFIG")" "live config is 0600 after commit"
-    # chmod failure on the backup aborts the transaction before any mutation
+    # chmod failure on the backup aborts the transaction before any mutation.
+    #
+    # Pinned to the Shell backend ON PURPOSE, like C21 in test-phase-c: this breaks
+    # `chmod`, which is a step of the SHELL transaction. The Go engine performs its own
+    # backup inside one process and never calls chmod, so under the default backend the
+    # add would simply SUCCEED and this case would report "transaction aborted" while
+    # nothing had been aborted. Naming the backend makes the assertion true, and it keeps
+    # the Shell path covered as the declared rollback and compatibility oracle. The
+    # default-backend equivalent of this guarantee is mode-checked in S10's first half,
+    # which runs under whatever the product's default is.
     chmod() { if [[ "${2:-}" == *.bak.* ]]; then return 1; fi; command chmod "$@"; }
     pre_sha="$(sha "$SB_SERVER_CONFIG")"
-    add_client "bak-blocked" > "$TMP/s10.out" 2>&1
-    assert_rc 1 $? "transaction aborted when the backup cannot be hardened"
+    ( export SB_CONFIG_ENGINE=shell
+      add_client "bak-blocked" > "$TMP/s10.out" 2>&1 )
+    assert_rc 1 $? "transaction aborted when the backup cannot be hardened (shell)"
     if [ "$pre_sha" = "$(sha "$SB_SERVER_CONFIG")" ]; then pass "live config untouched when backup hardening fails"; else fail "live config mutated despite backup chmod failure"; fi
     unset -f chmod
 else
