@@ -1,0 +1,230 @@
+{
+  "busy_timeout_ms": 2000,
+  "db_name": "history.sqlite3",
+  "groups": [
+    {
+      "name": "meta",
+      "statements": [
+        {
+          "name": "meta",
+          "sql": "CREATE TABLE meta ( key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL)",
+          "type": "table"
+        }
+      ]
+    },
+    {
+      "name": "v1",
+      "statements": [
+        {
+          "name": "timeline_samples",
+          "sql": "CREATE TABLE timeline_samples ( epoch REAL NOT NULL, iso_utc TEXT NOT NULL, run_id TEXT NOT NULL, monitor_uptime_seconds REAL, snapshot_version INTEGER, snapshot_generated_at TEXT, last_success_at TEXT, collector_stale INTEGER NOT NULL, api_status TEXT, total_active_connections INTEGER NOT NULL, reality_active_connections INTEGER NOT NULL, hysteria2_active_connections INTEGER NOT NULL, other_active_connections INTEGER NOT NULL, uplink_rate REAL NOT NULL, downlink_rate REAL NOT NULL, skipped_events INTEGER NOT NULL, duplicate_events INTEGER NOT NULL, identity_conflicts INTEGER NOT NULL, abandoned_on_reset INTEGER NOT NULL)",
+          "type": "table"
+        },
+        {
+          "name": "idx_samples_epoch",
+          "sql": "CREATE INDEX idx_samples_epoch ON timeline_samples(epoch)",
+          "type": "index"
+        },
+        {
+          "name": "device_protocol_states",
+          "sql": "CREATE TABLE device_protocol_states ( epoch REAL NOT NULL, iso_utc TEXT NOT NULL, run_id TEXT NOT NULL, device TEXT NOT NULL, inbound TEXT NOT NULL, active_connections INTEGER NOT NULL, device_status TEXT, uplink_rate REAL NOT NULL, downlink_rate REAL NOT NULL, uplink_total REAL NOT NULL, downlink_total REAL NOT NULL, reason TEXT NOT NULL CHECK (reason IN ('change','heartbeat')))",
+          "type": "table"
+        },
+        {
+          "name": "idx_states_epoch",
+          "sql": "CREATE INDEX idx_states_epoch ON device_protocol_states(epoch)",
+          "type": "index"
+        },
+        {
+          "name": "idx_states_device",
+          "sql": "CREATE INDEX idx_states_device ON device_protocol_states(device, inbound, epoch)",
+          "type": "index"
+        }
+      ]
+    },
+    {
+      "name": "journal",
+      "statements": [
+        {
+          "name": "journal_runs",
+          "sql": "CREATE TABLE journal_runs ( seq INTEGER NOT NULL PRIMARY KEY, run TEXT NOT NULL CHECK (length(run) = 32), source_epoch INTEGER NOT NULL CHECK (source_epoch >= 1), boundary TEXT NOT NULL CHECK (boundary IN ('NONE', 'COLD_START', 'SOURCE_GAP')), lines INTEGER NOT NULL CHECK (lines >= 0), eligible INTEGER NOT NULL CHECK (eligible >= 0), info_dropped INTEGER NOT NULL CHECK (info_dropped >= 0), nomatch_dropped INTEGER NOT NULL CHECK (nomatch_dropped >= 0), priority_unusable INTEGER NOT NULL CHECK (priority_unusable >= 0), pfail INTEGER NOT NULL CHECK (pfail >= 0), limited INTEGER NOT NULL CHECK (limited >= 0), first_ts REAL, last_ts REAL, record_count INTEGER NOT NULL CHECK (record_count >= 0), event_count INTEGER NOT NULL CHECK (event_count >= 0), ingested_epoch REAL NOT NULL, ingested_at TEXT NOT NULL)",
+          "type": "table"
+        },
+        {
+          "name": "journal_events",
+          "sql": "CREATE TABLE journal_events ( seq INTEGER NOT NULL REFERENCES journal_runs(seq) ON DELETE CASCADE, ts REAL NOT NULL CHECK (ts >= 0), cls TEXT NOT NULL CHECK (cls IN ('dns', 'dial_timeout', 'reset', 'net_unreachable', 'tls_handshake', 'quic_error', 'eof_cancel', 'other')), proto TEXT NOT NULL CHECK (proto IN ('Reality', 'Hysteria2', 'OTHER')), port INTEGER NOT NULL CHECK (port BETWEEN 0 AND 65535), dcls TEXT NOT NULL CHECK (dcls IN ('NONE', 'https443', 'http80', 'quic', 'dns53', 'dot853', 'smtpish', 'other')), fp TEXT CHECK (fp IS NULL OR (length(fp) = 16 AND fp NOT GLOB '*[^0-9a-f]*')), n INTEGER NOT NULL CHECK (n >= 1), CHECK (fp IS NULL OR cls = 'other'), CHECK (dcls = 'NONE' OR port > 0))",
+          "type": "table"
+        },
+        {
+          "name": "idx_journal_events_seq",
+          "sql": "CREATE INDEX idx_journal_events_seq ON journal_events(seq)",
+          "type": "index"
+        },
+        {
+          "name": "journal_ingest_audit",
+          "sql": "CREATE TABLE journal_ingest_audit ( epoch REAL NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('gap', 'rejected')), seq INTEGER NOT NULL, code TEXT NOT NULL CHECK (code IN ('sequence_gap', 'exchange_bad_json', 'exchange_bad_name', 'exchange_bad_shape', 'exchange_empty', 'exchange_event_invalid', 'exchange_header_invalid', 'exchange_header_position', 'exchange_no_header', 'exchange_not_regular', 'exchange_seq_mismatch', 'exchange_too_large', 'exchange_unreadable')))",
+          "type": "table"
+        },
+        {
+          "name": "idx_journal_audit_epoch",
+          "sql": "CREATE INDEX idx_journal_audit_epoch ON journal_ingest_audit(epoch)",
+          "type": "index"
+        },
+        {
+          "name": "journal_ingest_state",
+          "sql": "CREATE TABLE journal_ingest_state ( id INTEGER PRIMARY KEY CHECK (id = 1), terminal_seq INTEGER NOT NULL CHECK (terminal_seq >= 0), last_consumed_seq INTEGER, gaps_total INTEGER NOT NULL CHECK (gaps_total >= 0), rejected_total INTEGER NOT NULL CHECK (rejected_total >= 0), updated_epoch REAL NOT NULL)",
+          "type": "table"
+        }
+      ]
+    },
+    {
+      "name": "probe",
+      "statements": [
+        {
+          "name": "network_probe_samples",
+          "sql": "CREATE TABLE network_probe_samples ( epoch REAL NOT NULL, iso_utc TEXT NOT NULL, run_id TEXT NOT NULL, cycle_id TEXT NOT NULL CHECK (length(cycle_id) = 32 AND cycle_id NOT GLOB '*[^0-9a-f]*'), result_version INTEGER NOT NULL CHECK (result_version = 1), dns_status TEXT NOT NULL CHECK (dns_status IN ('ok', 'failed')), dns_latency_ms INTEGER, dns_error_code TEXT NOT NULL CHECK (dns_error_code IN ('NONE', 'timeout', 'dns_failed', 'connect_failed', 'tls_failed', 'bad_response', 'protocol_failed', 'parse_failed', 'unavailable')), https_status TEXT NOT NULL CHECK (https_status IN ('ok', 'failed')), https_latency_ms INTEGER, https_error_code TEXT NOT NULL CHECK (https_error_code IN ('NONE', 'timeout', 'dns_failed', 'connect_failed', 'tls_failed', 'bad_response', 'protocol_failed', 'parse_failed', 'unavailable')), udp_status TEXT NOT NULL CHECK (udp_status IN ('ok', 'failed')), udp_latency_ms INTEGER, udp_error_code TEXT NOT NULL CHECK (udp_error_code IN ('NONE', 'timeout', 'dns_failed', 'connect_failed', 'tls_failed', 'bad_response', 'protocol_failed', 'parse_failed', 'unavailable')), egress_status TEXT NOT NULL CHECK (egress_status IN ('ok', 'failed')), egress_latency_ms INTEGER, egress_error_code TEXT NOT NULL CHECK (egress_error_code IN ('NONE', 'timeout', 'dns_failed', 'connect_failed', 'tls_failed', 'bad_response', 'protocol_failed', 'parse_failed', 'unavailable')), egress_ip TEXT, egress_change TEXT NOT NULL CHECK (egress_change IN ('unchanged', 'changed', 'unknown')), CHECK ((dns_status = 'ok' AND dns_error_code = 'NONE' AND dns_latency_ms IS NOT NULL AND dns_latency_ms >= 0 AND dns_latency_ms <= 120000) OR (dns_status = 'failed' AND dns_error_code <> 'NONE' AND dns_latency_ms IS NULL)), CHECK ((https_status = 'ok' AND https_error_code = 'NONE' AND https_latency_ms IS NOT NULL AND https_latency_ms >= 0 AND https_latency_ms <= 120000) OR (https_status = 'failed' AND https_error_code <> 'NONE' AND https_latency_ms IS NULL)), CHECK ((udp_status = 'ok' AND udp_error_code = 'NONE' AND udp_latency_ms IS NOT NULL AND udp_latency_ms >= 0 AND udp_latency_ms <= 120000) OR (udp_status = 'failed' AND udp_error_code <> 'NONE' AND udp_latency_ms IS NULL)), CHECK ((egress_status = 'ok' AND egress_error_code = 'NONE' AND egress_latency_ms IS NOT NULL AND egress_latency_ms >= 0 AND egress_latency_ms <= 120000) OR (egress_status = 'failed' AND egress_error_code <> 'NONE' AND egress_latency_ms IS NULL)), CHECK (egress_ip IS NULL OR ((egress_ip NOT GLOB '*,*') AND (egress_ip NOT GLOB '*[^0-9a-fA-F.:]*'))), CHECK (egress_change <> 'changed' OR (egress_status = 'ok' AND egress_ip IS NOT NULL)), CHECK (egress_change <> 'unchanged' OR (egress_status = 'ok' AND egress_ip IS NOT NULL)), CHECK (egress_status <> 'failed' OR egress_ip IS NULL))",
+          "type": "table"
+        },
+        {
+          "name": "idx_probe_samples_epoch",
+          "sql": "CREATE INDEX idx_probe_samples_epoch ON network_probe_samples(epoch)",
+          "type": "index"
+        },
+        {
+          "name": "idx_probe_samples_egress",
+          "sql": "CREATE INDEX idx_probe_samples_egress ON network_probe_samples(egress_status, epoch)",
+          "type": "index"
+        },
+        {
+          "name": "idx_probe_samples_cycle",
+          "sql": "CREATE UNIQUE INDEX idx_probe_samples_cycle ON network_probe_samples(cycle_id)",
+          "type": "index"
+        }
+      ]
+    },
+    {
+      "name": "incident",
+      "statements": [
+        {
+          "name": "incident_windows",
+          "sql": "CREATE TABLE incident_windows ( incident_id INTEGER PRIMARY KEY, classifier_version INTEGER NOT NULL CHECK (classifier_version = 1), state TEXT NOT NULL CHECK (state IN ('open','closed')), category TEXT NOT NULL CHECK (category IN ('common_inbound_client_office', 'hysteria2_udp_path', 'insufficient_evidence', 'reality_tcp_path', 'vps_outbound', 'vps_process_or_api')), analysis_start_epoch REAL NOT NULL CHECK (analysis_start_epoch >= 0), first_signal_epoch REAL NOT NULL CHECK (first_signal_epoch >= analysis_start_epoch), last_signal_epoch REAL NOT NULL CHECK (last_signal_epoch >= first_signal_epoch), last_classified_end_epoch REAL NOT NULL CHECK (last_classified_end_epoch >= first_signal_epoch), closed_epoch REAL CHECK (closed_epoch IS NULL OR closed_epoch >= last_signal_epoch), closure_reason TEXT CHECK (closure_reason IS NULL OR closure_reason IN ('clean_buckets', 'window_limit')), buckets INTEGER NOT NULL CHECK (buckets >= 1 AND buckets <= 60), evidence_bits INTEGER NOT NULL CHECK (evidence_bits BETWEEN 0 AND 35184372088831), unknown_bits INTEGER NOT NULL CHECK (unknown_bits BETWEEN 0 AND 268435455), created_epoch REAL NOT NULL, updated_epoch REAL NOT NULL CHECK (updated_epoch >= created_epoch), CHECK ((state = 'open' AND closed_epoch IS NULL AND closure_reason IS NULL) OR (state = 'closed' AND closed_epoch IS NOT NULL AND closure_reason IS NOT NULL)))",
+          "type": "table"
+        },
+        {
+          "name": "ux_incident_windows_one_open",
+          "sql": "CREATE UNIQUE INDEX ux_incident_windows_one_open ON incident_windows(state) WHERE state = 'open'",
+          "type": "index"
+        },
+        {
+          "name": "incident_runtime_state",
+          "sql": "CREATE TABLE incident_runtime_state ( id INTEGER PRIMARY KEY CHECK (id = 1), runtime_version INTEGER NOT NULL CHECK (runtime_version = 1), activation_floor_epoch REAL NOT NULL CHECK (activation_floor_epoch >= 0), last_evaluated_end_epoch REAL NOT NULL CHECK (last_evaluated_end_epoch >= 0), reader_fresh_since_epoch REAL CHECK (reader_fresh_since_epoch IS NULL OR reader_fresh_since_epoch >= 0), open_incident_id INTEGER CHECK (open_incident_id IS NULL OR open_incident_id >= 1), discovery_floor_epoch REAL CHECK (discovery_floor_epoch IS NULL OR discovery_floor_epoch >= activation_floor_epoch), rearm_required INTEGER NOT NULL CHECK (rearm_required IN (0, 1)), CHECK ((rearm_required = 0 OR (open_incident_id IS NULL AND discovery_floor_epoch IS NULL)) AND (activation_floor_epoch <= 0 OR rearm_required = 1 OR discovery_floor_epoch IS NOT NULL)))",
+          "type": "table"
+        }
+      ]
+    },
+    {
+      "name": "marker",
+      "statements": [
+        {
+          "name": "operator_markers",
+          "sql": "CREATE TABLE operator_markers ( marker_id INTEGER PRIMARY KEY, epoch REAL NOT NULL CHECK (epoch >= 0), kind TEXT NOT NULL CHECK (kind IN ('tt_live_studio_login_failed', 'operator_event')), created_epoch REAL NOT NULL CHECK (created_epoch >= 0 AND epoch <= created_epoch))",
+          "type": "table"
+        },
+        {
+          "name": "ix_operator_markers_epoch",
+          "sql": "CREATE INDEX ix_operator_markers_epoch ON operator_markers(epoch)",
+          "type": "index"
+        }
+      ]
+    }
+  ],
+  "query": {
+    "limit_default": 500,
+    "limit_max": 2000
+  },
+  "retention": {
+    "ceiling_bytes": 67108864,
+    "cleanup_interval_seconds": 3600.0,
+    "prune_batch_rows": 512,
+    "prune_sources": [
+      [
+        "timeline_samples",
+        "epoch"
+      ],
+      [
+        "device_protocol_states",
+        "epoch"
+      ],
+      [
+        "network_probe_samples",
+        "epoch"
+      ],
+      [
+        "journal_runs",
+        "ingested_epoch"
+      ],
+      [
+        "journal_ingest_audit",
+        "epoch"
+      ],
+      [
+        "operator_markers",
+        "epoch"
+      ]
+    ],
+    "seconds": 604800.0,
+    "target_bytes": 50331648
+  },
+  "schema_version": 5,
+  "shapes": {
+    "1": [
+      "device_protocol_states",
+      "meta",
+      "timeline_samples"
+    ],
+    "2": [
+      "device_protocol_states",
+      "journal_events",
+      "journal_ingest_audit",
+      "journal_ingest_state",
+      "journal_runs",
+      "meta",
+      "timeline_samples"
+    ],
+    "3": [
+      "device_protocol_states",
+      "journal_events",
+      "journal_ingest_audit",
+      "journal_ingest_state",
+      "journal_runs",
+      "meta",
+      "network_probe_samples",
+      "timeline_samples"
+    ],
+    "4": [
+      "device_protocol_states",
+      "incident_runtime_state",
+      "incident_windows",
+      "journal_events",
+      "journal_ingest_audit",
+      "journal_ingest_state",
+      "journal_runs",
+      "meta",
+      "network_probe_samples",
+      "timeline_samples"
+    ],
+    "5": [
+      "device_protocol_states",
+      "incident_runtime_state",
+      "incident_windows",
+      "journal_events",
+      "journal_ingest_audit",
+      "journal_ingest_state",
+      "journal_runs",
+      "meta",
+      "network_probe_samples",
+      "operator_markers",
+      "timeline_samples"
+    ]
+  }
+}
