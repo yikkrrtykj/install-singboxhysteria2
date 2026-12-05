@@ -541,10 +541,19 @@ func TestWriterFailureDoesNotStopTheWriter(t *testing.T) {
 	}}
 	writer.Submit(bad)
 
+	// recordError counts the error and then emits the line; the two are not
+	// atomic with respect to an observer, and the recorder widens that gap on
+	// purpose. So wait for BOTH conditions inside one deadline instead of
+	// treating the counter as proof that the line is already there -- reading
+	// the sink the moment Stats() moves is a race in the test, and -race on a
+	// loaded runner lost it.
+	var lines []string
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		if writer.Stats().Errors > 0 {
-			break
+			if lines = recorder.snapshot(); len(lines) > 0 {
+				break
+			}
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -554,7 +563,6 @@ func TestWriterFailureDoesNotStopTheWriter(t *testing.T) {
 	if !writer.Running() {
 		t.Fatal("the writer died on a publish failure")
 	}
-	lines := recorder.snapshot()
 	if len(lines) == 0 {
 		t.Fatal("no rate-limited failure line was emitted")
 	}

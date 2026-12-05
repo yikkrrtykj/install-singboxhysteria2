@@ -234,6 +234,13 @@
 | `47574204294` | **PASS** | 七个 job 全绿，六阶段全 PASS（`sing-box 1.14.5`） |
 | `47574938497` | FAIL | 我引入的 `NameError` 让 lab 崩溃（阶段循环未兜住）；bench 两侧跑的是**不同负载**（Go 400×50 / Python 200×25） |
 | `47576267204` | **PASS（exact head `55583028`）** | 七 job 全绿；六阶段全 PASS；bench 已对齐为 200×25 |
+| `47576984080` | FAIL（exact head `388b9582`，文档 commit） | 仅 `race` 失败，其余六 job 全绿：`TestWriterFailureDoesNotStopTheWriter` 报 "no rate-limited failure line was emitted" |
+
+**第 8 次运行的定性**：这不是生产缺陷，而是**我自己写的测试有竞态**。`recordError` 先给 `Stats().Errors` 加一、再调用 sink；`stderrRecorder.write` 又刻意在追加行之前 sleep 1 ms（为了给并发用例加宽重叠窗口）。测试把"计数器动了"当成"行已经写了"，直接读快照——`-race` 的二进制更慢，测试线程正好落进这 1 ms 窗口。同一份代码在 `55583028` 上是绿的，正说明它依赖调度。
+
+修法是让等待条件与断言条件一致：在**同一个** 2 s deadline 内同时等到"计数 > 0"与"快照非空"，任一不满足即失败。牙口验证：把 sink 调用注掉后，用例在 2.01 s 处必红（`no rate-limited failure line was emitted`），而不是变成静默通过。
+
+**关于本文件自身的 head**：本次提交只改文档，它的 CI 结果无法写进自己——该运行号记录在 PR #145 正文与 Issue #127 的集中报告里，不在此处冒充。
 
 artifact：`um-g2a-real-protocol-artifacts`（阶段报告 + 进程日志）、`core-tests-<os>`（测试日志 + CPU/RSS 基线）。
 
@@ -278,7 +285,7 @@ artifact：`um-g2a-real-protocol-artifacts`（阶段报告 + 进程日志）、`
 
 ## 11. FAIL / SKIP / NOT RUN 汇总
 
-- **FAIL**：无（在 §9 记录的 exact-head 运行上）。
+- **FAIL**：**一次**，`47576984080` 的 `race` job，原因是我自己测试的竞态（§9 已定性并修复）；修复后的 exact-head 运行结论记录在 PR #145 与 Issue #127。除这一次外，`55583028` 上的七个 job 全绿。
 - **SKIP**：无。CI 对任何 `--- SKIP` 直接失败。
 - **NOT RUN**：
   - soak / 长时间资源增长；
