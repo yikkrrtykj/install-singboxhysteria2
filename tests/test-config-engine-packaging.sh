@@ -41,8 +41,14 @@ fi
 
 # ------------------------------------------------------------- the artifacts --
 HOST_TARGET="$(go env GOOS)/$(go env GOARCH)"
+# ARTIFACT_CLASS=dev is not a way around the build's checks: commit, tree, worktree and
+# tag are still proven. It exists because these fixtures are built for the HOST's target,
+# which on a Windows or macOS developer machine is not an architecture we ship -- and a
+# blanket refusal there would push the tests into bypassing the release path entirely,
+# which is the opposite of what they are for. A dev manifest says class=dev so it can
+# never be published.
 build(){ ( cd "$ROOT/um" && VERSION="$1" TARGETS="$HOST_TARGET" OUT="$2" \
-    bash scripts/build-release.sh >/dev/null 2>&1 ); }
+    ARTIFACT_CLASS=dev bash scripts/build-release.sh >/dev/null 2>&1 ); }
 V1=9.9.9
 V2=9.9.10
 build "$V1" "$TMP/rel1" || { printf '  FAIL could not build %s\n' "$V1"; printf 'CONFIG_ENGINE_PACKAGING=FAIL\n'; exit 1; }
@@ -219,6 +225,101 @@ if [ -s "$SIDEFECT" ]; then
     fail 'an empty prefix let the unverified artifact run'
 else
     pass 'an empty prefix is treated as production'
+fi
+
+# UM-G1 §7: a REAL install may not proceed without an engine. The Shell path is a
+# rollback and an oracle now, not the default, so a host installed without an engine would
+# have a config plane that cannot commit anything. The sandbox branch keeps the old
+# non-fatal behaviour because there is no worker there to break.
+printf '\n== a real install refuses to proceed without an engine ==\n'
+# A directory of its own, not one an earlier case already installed into: "nothing was
+# installed" is a claim about THIS call, and a shared directory would make the assertion
+# read the previous case's artifact.
+LIBEXEC_G="$TMP/libexec-noengine"; mkdir -p "$LIBEXEC_G"
+( unset SBXCM_PREFIX SBXCM_UM_CONFIG_TXN
+  install_config_engine "$LIBEXEC_G" ) >"$TMP/last.log" 2>&1
+not_ok $? 'a production install with no engine artifact is refused'
+if grep -q '拒绝安装没有配置引擎的部署' "$TMP/last.log"; then
+    pass 'the refusal says the deployment would have no engine'
+else
+    fail "the refusal does not say why: $(tail -2 "$TMP/last.log" | tr '\n' ' ')"
+fi
+[ -e "$LIBEXEC_G/um-config-txn" ] && fail 'an engine appeared from nowhere' || pass 'nothing was installed'
+
+# ... and the SANDBOX branch must stay non-fatal, or the packaging suite and every fixture
+# install would have to fabricate an artifact just to get past this step.
+( SBXCM_PREFIX="$TMP/sandbox-prefix"
+  install_config_engine "$LIBEXEC_G" ) >"$TMP/last.log" 2>&1
+ok $? 'a sandbox install without an engine is a warning, not a failure'
+
+# UM-G1 §7: THE ORDER IS THE SAFETY ARGUMENT. The library whose default is `go` must not be
+# overwritten before the engine is in place, because that library has no fallback: a host
+# with the new library and no binary cannot commit configuration at all.
+#
+# The property is asserted STATICALLY, on the installer source, and that is deliberate. The
+# end-to-end version of this test can only be trusted where the deploy command can reach the
+# engine step, and on this host it cannot -- the P6 artifact stage fails first for a reason
+# unrelated to the engine (rmdir on a drive-prefixed path). An end-to-end run that stops
+# earlier and then finds the library untouched would PASS for the wrong reason, which is
+# worse than not running it. So the order is read off the source, where it is unambiguous,
+# and the runtime check below only speaks when it actually got that far.
+printf '\n== the engine is installed before the library that defaults to it ==\n'
+ENGINE_LINE="$(grep -n '^    install_config_engine "\$dest_libexec"' "$INSTALLER" | awk -F: '{print $1}' | head -1)"
+# The INSTALL of the library, not the `need_file` existence check: matching the path
+# alone found the precondition (line ~313, inside cmd_install's need_file block) and
+# reported an ordering failure that did not exist.
+LIBLINE="$(grep -nE '^[[:space:]]*install -m 0644 "\$SRC_DIR/\.\./lib/client-management\.sh"' \
+    "$INSTALLER" | awk -F: '{print $1}' | head -1)"
+if [ -n "$ENGINE_LINE" ] && [ -n "$LIBLINE" ]; then
+    if [ "$ENGINE_LINE" -lt "$LIBLINE" ]; then
+        pass "the engine install (line $ENGINE_LINE) precedes the library install (line $LIBLINE)"
+    else
+        fail "the library is installed (line $LIBLINE) before the engine (line $ENGINE_LINE): a failed engine step would leave a default-go host with no engine"
+    fi
+else
+    fail 'could not locate the engine and library install steps in the installer'
+fi
+# ... and the library must not be written from inside the engine step either, which would
+# put the swap back in the path that can fail late.
+if awk '/^install_config_engine\(\) \{/,/^\}/' "$INSTALLER" | grep -q 'client-management.sh'; then
+    fail 'the engine step installs the library itself'
+else
+    pass 'the engine step does not install the library'
+fi
+
+# The runtime half, only when the deploy actually reaches the engine. A seeded OLD library
+# in the target tree is the witness: if the installer wrote the library first, the seeded
+# default would be gone, which is precisely the state that must never exist on a host.
+if grep -q 'SB_CONFIG_ENGINE:-go' "$ROOT/lib/client-management.sh"; then
+    PREFIX_ORD="$TMP/order-prefix"
+    ORD_LIBEXEC="$PREFIX_ORD/usr/local/lib/sbox-cm"
+    mkdir -p "$ORD_LIBEXEC/lib"
+    sed 's/SB_CONFIG_ENGINE:-go/SB_CONFIG_ENGINE:-shell/' \
+        "$ROOT/lib/client-management.sh" > "$ORD_LIBEXEC/lib/client-management.sh"
+    env "${DEPLOY_ENV[@]}" SBXCM_PREFIX="$PREFIX_ORD" \
+        SBXCM_UM_CONFIG_TXN="$ART1" \
+        SBXCM_UM_CONFIG_TXN_SHA256="0000000000000000000000000000000000000000000000000000000000000000" \
+        SBXCM_UM_CONFIG_TXN_VERSION="$V1" \
+        "$INSTALLER" install >"$TMP/order-install.log" 2>&1
+    if grep -q 'P6' "$TMP/order-install.log" 2>/dev/null; then
+        skip 'the deploy cannot reach the engine step on this host (P6 stage first)'
+    elif grep -q '摘要不匹配' "$TMP/order-install.log" 2>/dev/null; then
+        # The deploy failed AT THE ENGINE, which is the point of the fixture.
+        if grep -q 'SB_CONFIG_ENGINE:-shell' "$ORD_LIBEXEC/lib/client-management.sh"; then
+            pass 'a refused engine left the seeded library (and its old default) untouched'
+        else
+            fail 'the library was swapped to default-go even though the engine was refused'
+        fi
+    else
+        fail "the deploy failed somewhere else: $(tail -2 "$TMP/order-install.log" | tr '\n' ' ')"
+    fi
+    if [ -e "$ORD_LIBEXEC/um-config-txn" ]; then
+        fail 'an engine was installed despite the refused digest'
+    else
+        pass 'no engine was installed'
+    fi
+else
+    skip 'the library does not default to go; the ordering check has no subject'
 fi
 
 printf '\n== an upgrade keeps the previous binary and reports the new version ==\n'

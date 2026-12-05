@@ -250,21 +250,30 @@ cm_tx_journal_phase() { # <phase>
 # restore. Each one is a jq pipeline or a cp/mv/chmod/cmp sequence below.
 #
 # SB_CONFIG_ENGINE selects the backend:
-#     shell (default)  the legacy implementation, unchanged
-#     go               delegate the steps to um-config-txn
+#     go (default)     delegate the steps to um-config-txn
+#     shell            the legacy implementation, kept as an explicit rollback and as
+#                      the compatibility oracle until UM-H removes it
 #
 # Any other value is a CONFIGURATION ERROR and fails the step. It must never
-# silently select the legacy path: that is how a migration becomes a no-op that
+# silently select either path: that is how a migration becomes a no-op that
 # nobody notices.
+#
+# WHY GO IS THE DEFAULT NOW. The engine is installed by the deploy script from a
+# published, digest-pinned artifact, so "the binary is missing" is a broken
+# install rather than the normal state of a host without a Go toolchain. Leaving
+# shell as the default would mean the release ships a component that nothing
+# calls, and the parity suite would be the only thing ever exercising it.
 #
 # There is deliberately NO fallback from go to shell. If the Go engine is
 # missing or fails, the commit fails. A silent retry on the legacy path would
 # turn a broken engine into a successful-looking commit and would run the
-# transaction twice.
+# transaction twice. That is why the installer must not flip this default
+# before the binary is actually in place: a half-finished install with the
+# default at go does not degrade, it stops the config plane.
 # ============================================================================
 
 cm_config_engine_mode() { # -> shell | go | invalid
-    case "${SB_CONFIG_ENGINE:-shell}" in
+    case "${SB_CONFIG_ENGINE:-go}" in
         shell) printf 'shell' ;;
         go) printf 'go' ;;
         *) printf 'invalid' ;;

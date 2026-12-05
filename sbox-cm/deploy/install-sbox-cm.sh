@@ -95,10 +95,22 @@ render_unit() { # <template> <destination>
 # artifact comes from the release build (um/scripts/build-release.sh), and it is accepted
 # only when its digest and its self-reported version both match what the caller expected.
 #
-# Failure to install the engine is NOT fatal: the worker's shell path still works, and a
-# missing engine makes SB_CONFIG_ENGINE=go fail CLOSED at the first commit rather than
-# silently falling back. What is fatal is installing a binary that cannot be identified,
-# so every identity check below refuses instead of warning.
+# The caller names THREE things, and all three are required for a real install:
+#   SBXCM_UM_CONFIG_TXN          the artifact file
+#   SBXCM_UM_CONFIG_TXN_VERSION  the component version it must report
+#   SBXCM_UM_CONFIG_TXN_SHA256   the digest it must match
+# The digest normally comes from the pinned trust anchor in this repository, not from the
+# download: a SHA256SUMS fetched from the same place as the binary proves only that the two
+# agree with each other.
+#
+# A MISSING artifact is FATAL for a real install. The Shell path still exists, but it is a
+# rollback and a compatibility oracle now, not the default -- so "installed without an
+# engine" would mean a host whose config plane cannot commit anything. Sandbox installs
+# (SBXCM_PREFIX) keep the old non-fatal behaviour: there is no worker there to break, and
+# the packaging suite provisions the engine itself.
+#
+# What is fatal in BOTH cases is installing a binary that cannot be identified, so every
+# identity check below refuses instead of warning.
 install_config_engine() { # <dest_libexec>
     local dest="$1" src="${SBXCM_UM_CONFIG_TXN:-}" want_version="${SBXCM_UM_CONFIG_TXN_VERSION:-}"
     local want_sha="${SBXCM_UM_CONFIG_TXN_SHA256:-}" got_version="" got_sha="" staged prev
@@ -108,9 +120,14 @@ install_config_engine() { # <dest_libexec>
         src="$SRC_DIR/um-config-txn"
     fi
     if [ -z "$src" ]; then
-        warn "未提供 um-config-txn artifact（SBXCM_UM_CONFIG_TXN），配置引擎未安装"
-        warn "  影响：SB_CONFIG_ENGINE=go 会在第一次提交时 fail-closed，不会回退 Shell"
-        return 0
+        if [ -n "${SBXCM_PREFIX:-}" ]; then
+            warn "未提供 um-config-txn artifact（SBXCM_UM_CONFIG_TXN），配置引擎未安装"
+            warn "  沙箱安装：无 worker 受影响"
+            return 0
+        fi
+        # A real host is left WITHOUT the engine by this path, and the library that is
+        # installed after it defaults to `go` with no fallback. So this is not a warning.
+        die "生产安装必须提供 um-config-txn artifact（SBXCM_UM_CONFIG_TXN）；拒绝安装没有配置引擎的部署"
     fi
 
     # ---------------------------------------------------------------------------
@@ -354,11 +371,26 @@ cmd_install() {
         mv -f -- "$artifact_stage/$artifact_name" "$artifact_dir/$artifact_name" || die "P6 artifact 发布失败"
     done
     rmdir -- "$artifact_stage" || die "P6 artifact 暂存清理失败"
+    # ORDER IS THE SAFETY ARGUMENT, on two levels.
+    #
+    # 1. The engine goes in BEFORE the shared library that makes `go` the default. The
+    #    library's `cm_config_engine_mode` now returns `go` when SB_CONFIG_ENGINE is unset,
+    #    and there is deliberately no fallback to the Shell path. So a host that has the
+    #    library but not the binary does not degrade to the old behaviour -- it stops
+    #    committing configuration entirely. Installing the library first would create
+    #    exactly that state for the duration of the install, and permanently if the engine
+    #    step then failed.
+    #
+    # 2. If the engine cannot be installed, this script exits BEFORE overwriting the
+    #    library. On an upgrade that leaves the previous library -- and its previous
+    #    default -- in place; on a fresh install it leaves no library at all, which is a
+    #    worker that refuses to start rather than a worker that quietly runs the engine
+    #    nobody installed.
+    install_config_engine "$dest_libexec"
     install -m 0644 "$SRC_DIR/../lib/client-management.sh" \
         "$dest_libexec/lib/client-management.sh" || die "安装共享库失败"
     install -m 0644 "$SRC_DIR/../lib/sbox-cm-state.sh" \
         "$dest_libexec/lib/sbox-cm-state.sh" || die "安装状态库失败"
-    install_config_engine "$dest_libexec"
     # The shared descriptor is the authoritative capability set: fail closed if
     # the installed tree and the shared list ever diverge.
     local rel

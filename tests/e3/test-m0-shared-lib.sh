@@ -75,6 +75,18 @@ sleep(){ :; }
 # intentionally exercises the commit/rollback mechanics with a neutral audit.
 candidate_problems(){ return 0; }
 
+# UM-G1 §7 makes `go` the default backend. THAT IS NOT EXERCISED HERE, and the reason is
+# structural rather than convenient: this suite neutralises the audit by replacing the
+# Shell function above, while the Go engine performs its own audit in a child process that
+# cannot see this stub. A suite whose subject is the ORCHESTRATION -- lock, journal,
+# reload, rollback -- therefore has to name the backend whose steps those stubs govern.
+#
+# The selector itself is still tested below, and the Go path is compared against this one
+# step for step in tests/test-config-engine-adapter.sh, which runs with a real engine.
+# Pinning it here is the honest option: pretending the Go backend ran, with the audit
+# stubbed out, would report parity that was never measured.
+SB_CONFIG_ENGINE=shell
+
 write_live(){
   printf '{"inbounds":[],"value":"old"}\n' > "$SB_SERVER_CONFIG"
 }
@@ -177,8 +189,11 @@ assert_rc "$before" "$(sha256sum "$SB_SERVER_CONFIG" | awk '{print $1}')" \
   'a missing Go engine leaves the live config untouched'
 unset SB_UM_CONFIG_TXN SB_CONFIG_ENGINE
 
-# The selector is the ONLY switch: with it unset the legacy path is still the default.
-assert_rc "shell" "$(cm_config_engine_mode)" 'the default backend is still shell'
+# UM-G1 §7: the selector is the ONLY switch, and its default is now GO. The engine is
+# installed from a digest-pinned published artifact, so an absent binary is a broken
+# install rather than the normal case -- and a component that nothing calls by default
+# would only ever be exercised by this suite.
+assert_rc "go" "$(cm_config_engine_mode)" 'the default backend is now go'
 
 printf '\nPASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
