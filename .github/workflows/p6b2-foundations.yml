@@ -53,8 +53,15 @@ jobs:
           getent group sboxweb || sudo groupadd --system sboxweb
       - name: Reproduce Client fixture under an isolated noexec runtime
         if: matrix.os == 'ubuntu-24.04'
+        env:
+          # This step also drives the worker through a real client.add, so it needs the
+          # engine for the same reason the provisioning step below does. Passing it here
+          # is not a convenience: without it the fixture fails closed at setup with a
+          # message about a missing engine, and the EACCES behaviour it exists to prove
+          # would go untested while the lane reported a failure about the wrong thing.
+          SB_UM_CONFIG_TXN: ${{ github.workspace }}/.ci-bin/um-config-txn
         run: |
-          sudo -n unshare --mount --propagation private bash -euo pipefail -c '
+          sudo -n --preserve-env=SB_UM_CONFIG_TXN unshare --mount --propagation private bash -euo pipefail -c '
             runtime="$(mktemp -d /run/p6b2-noexec.XXXXXXXX)"
             cleanup() { if mountpoint -q -- "$runtime"; then umount -- "$runtime"; fi; rmdir -- "$runtime"; }
             trap cleanup EXIT
