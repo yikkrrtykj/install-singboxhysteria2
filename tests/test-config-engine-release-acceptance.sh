@@ -107,13 +107,23 @@ if [ -s "$ART" ]; then
     assert_eq "$WANT_SHA" "$GOT_SHA" 'the download matches the reviewed pin (not the download SHA256SUMS)'
 
     printf '\n== the artifact reports the release it was pinned as ==\n'
-    # The bytes are now known-good, so executing them here is authorised: this is the same
-    # order the installer uses (hash, compare, and only then run).
+    # The bytes are now known-good, so executing them is authorised -- this is the same
+    # order the installer uses: hash, compare, and only THEN run.
+    #
+    # The download arrives without the executable bit (curl -o creates a plain file), so it
+    # is staged at 0755 first, exactly as install_config_engine stages it. Executing the raw
+    # download would fail for a reason that has nothing to do with the artifact.
     if [ "$GOT_SHA" = "$WANT_SHA" ]; then
-        REPORTED="$("$ART" version 2>/dev/null | awk '{print $1}')"
-        TARGET="$("$ART" version 2>/dev/null | awk '{print $2}')"
-        assert_eq "$VERSION" "$REPORTED" 'the published binary reports the pinned version'
-        assert_eq "linux/${HOST_MACHINE}" "$TARGET" 'the published binary reports the host target'
+        STAGED="$WORK/staged/$NAME"
+        mkdir -p "$WORK/staged"
+        if install -m 0755 -- "$ART" "$STAGED" 2>/dev/null; then
+            assert_eq "$VERSION" "$("$STAGED" version 2>/dev/null | awk '{print $1}')" \
+                'the published binary reports the pinned version'
+            assert_eq "linux/${HOST_MACHINE}" "$("$STAGED" version 2>/dev/null | awk '{print $2}')" \
+                'the published binary reports the host target'
+        else
+            fail 'could not stage the downloaded artifact for execution'
+        fi
     else
         skip 'not executed: the download did not match the pin'
     fi
@@ -135,12 +145,20 @@ cat > "$DRIVER" <<'DRIVER_EOF'
 set -uo pipefail
 INSTALL="$1"; PINLIB="$2"; DEST="$3"
 export SBXCM_TEST_SANDBOX=1
-# Extract the two functions and the constant the step needs, then call it exactly once.
+# resolve_um_config_txn_pin locates the pin via ${BASH_SOURCE[0]}, which inside this driver
+# is the DRIVER's own path, not install.sh's. The installer documents an injection point for
+# exactly this case (SB_UM_CONFIG_TXN_PIN_LIB), so it is used rather than faked by copying
+# functions into a directory where the lookup happens to succeed.
+export SB_UM_CONFIG_TXN_PIN_LIB="$PINLIB"
+# UM_CONFIG_TXN_PIN_LIB is declared at install.sh's top level, outside the function bodies
+# this driver extracts. Under `set -u` an assignment inside resolve reads it before it can be
+# set, so it is initialised here exactly as install.sh initialises it.
+UM_CONFIG_TXN_PIN_LIB=""
+# Extract the constant and the functions the step needs, then call it exactly once.
 eval "$(sed -n '/^UM_CONFIG_TXN_BIN=/p' "$INSTALL")"
 eval "$(sed -n '/^pin_value() {/,/^}/p' "$INSTALL")"
 eval "$(sed -n '/^resolve_um_config_txn_pin() {/,/^}/p' "$INSTALL")"
 eval "$(sed -n '/^install_config_engine() {/,/^}/p' "$INSTALL")"
-UM_CONFIG_TXN_PIN_LIB="$PINLIB"
 UM_CONFIG_TXN_BIN="$DEST/lib/sbox-cm/um-config-txn"
 info(){ :; }
 error(){ printf 'ERROR: %s\n' "$*" >&2; exit 1; }
