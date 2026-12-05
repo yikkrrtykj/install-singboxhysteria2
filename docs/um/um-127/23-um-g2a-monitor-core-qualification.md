@@ -242,6 +242,14 @@
 
 **关于本文件自身的 head**：本次提交只改文档，它的 CI 结果无法写进自己——该运行号记录在 PR #145 正文与 Issue #127 的集中报告里，不在此处冒充。
 
+### 既有工作流被本分支跑红（已修）
+
+`Unified Monitor Go` 在 `main` 上连续 8 次全绿，在本分支上从 G2-A 引入语料起就一直是红的。原因不是新的：这条工作流跑 `go test -count=1 ./...`，用 **PATH 上的默认解释器**（ubuntu-24.04 上是 3.12），而四个 `TestLive*OracleMatchesGolden` 拿它去和 3.13 生成的语料比字节。
+
+症状很有欺骗性：`incident` / `journal` / `resource` 报**长度相同、内容不同**（1,255,478 vs 1,255,478、462,568 vs 462,568、523,055 vs 523,055），因为唯一的差异是 provenance 里那三个字符 `3.12` vs `3.13`；`probe` 报 231,977 vs 309,563，因为 `ipaddress` 的表随 minor 变了。四种报错其实是同一个原因。
+
+修法是让测试**声明自己的前提**：`corpusdigest.InterpreterMinor` 问解释器要 `major.minor`，与语料记录不一致时 `t.Skipf` 并写明两侧版本。这不降低验收强度——`core` job 装的是钉住的 3.13，而且它把任何 `--- SKIP` 直接判失败（`um-go-monitor-core.yml:122`），所以验收运行里这四个测试**必须真的跑**；被跳过的只可能是"拿错误解释器去比字节"这种本来就没有意义的情形。
+
 artifact：`um-g2a-real-protocol-artifacts`（阶段报告 + 进程日志）、`core-tests-<os>`（测试日志 + CPU/RSS 基线）。
 
 ---
@@ -286,6 +294,7 @@ artifact：`um-g2a-real-protocol-artifacts`（阶段报告 + 进程日志）、`
 ## 11. FAIL / SKIP / NOT RUN 汇总
 
 - **FAIL**：**一次**，`47576984080` 的 `race` job，原因是我自己测试的竞态（§9 已定性并修复）；修复后的 exact-head 运行结论记录在 PR #145 与 Issue #127。除这一次外，`55583028` 上的七个 job 全绿。
+- **既有工作流的回归**：`Unified Monitor Go`（`go test ./...`，默认解释器）在本分支上被四个 live-oracle 测试跑红，`main` 上是绿的。已修（§9「既有工作流被本分支跑红」），修法是让测试声明解释器前提，验收门禁不变。
 - **SKIP**：无。CI 对任何 `--- SKIP` 直接失败。
 - **NOT RUN**：
   - soak / 长时间资源增长；
