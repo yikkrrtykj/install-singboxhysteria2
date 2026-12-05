@@ -57,6 +57,19 @@ export SB_SING_BOX_BIN="$SB/mock-sing-box"
 export SB_CM_STATE_DIR="$SB/state"
 export SBOX_CM_TEST_SANDBOX=1
 
+# UM-G1 §7: the credential reads this suite asserts on now go through the Go config
+# engine, which is the product's default backend. Providing it keeps the assertions
+# measuring the shipped path; pinning SB_CONFIG_ENGINE=shell instead would quietly turn
+# the byte-exact digest contract below into coverage of an implementation the product no
+# longer defaults to -- and the digest is exactly the kind of thing that must be proven
+# equal on BOTH backends, not assumed equal.
+# shellcheck source=../lib/config-engine-fixture.sh
+. "$ROOT/tests/lib/config-engine-fixture.sh"
+require_config_engine "$ROOT" "$TMP/engine" || {
+    printf '  FAIL the config engine the default backend needs could not be built\n'
+    printf '\nM1_SHARED_LIB=FAIL\n'; exit 1
+}
+
 cat > "$SB/mock-sing-box" <<'MOCK'
 #!/usr/bin/env bash
 case "${1:-}" in
