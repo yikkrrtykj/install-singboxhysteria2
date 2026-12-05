@@ -67,3 +67,23 @@ require_config_engine() {
 # artifact arrives from a network the pin file is independent of.
 config_engine_fixture_sha() { sha256sum -- "${SB_UM_CONFIG_TXN:?}" 2>/dev/null | awk '{print $1}'; }
 config_engine_fixture_version() { "${SB_UM_CONFIG_TXN:?}" version 2>/dev/null | awk '{print $1}'; }
+
+# Build the engine and export the three values a REAL installer needs, then leave them in
+# the environment. Callers that run `install-sbox-cm.sh install` for real call this once
+# and then install; without it the production-strict installer refuses, because UM-G1 §7
+# made the engine part of what installing means and removed the Shell fallback.
+#
+# Returns non-zero when a toolchain or a successful build is missing, so the caller can
+# fail with a message that names the cause instead of reporting a broken installer.
+require_config_engine_for_install() { # <repo-root> <destination-dir>
+    local root="$1" dest="$2" staged=""
+    require_config_engine "$root" "$dest" || return 1
+    staged="$dest/um-config-txn"
+    mkdir -p "$dest" 2>/dev/null || return 1
+    SBXCM_UM_CONFIG_TXN="$staged"
+    SBXCM_UM_CONFIG_TXN_SHA256="$(config_engine_fixture_sha)" || return 1
+    SBXCM_UM_CONFIG_TXN_VERSION="$(config_engine_fixture_version)" || return 1
+    [ -n "$SBXCM_UM_CONFIG_TXN_SHA256" ] && [ -n "$SBXCM_UM_CONFIG_TXN_VERSION" ] || return 1
+    export SBXCM_UM_CONFIG_TXN SBXCM_UM_CONFIG_TXN_SHA256 SBXCM_UM_CONFIG_TXN_VERSION
+    return 0
+}

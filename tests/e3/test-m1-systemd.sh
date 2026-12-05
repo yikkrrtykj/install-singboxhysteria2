@@ -266,21 +266,12 @@ reload_count(){ cat "$FIX/reload.count" 2>/dev/null || printf 0; }
 # The digest is computed from the just-built binary: that is exactly the trust model of a
 # sandbox-free install ("the caller pinned these bytes"), and the version comes from the
 # binary's own release stamp. Neither value is trusted from a download.
-if ! command -v go >/dev/null 2>&1; then
-    fail 'no Go toolchain: the engine the worker defaults to cannot be built'
+# shellcheck source=../lib/config-engine-fixture.sh
+. "$ROOT/tests/lib/config-engine-fixture.sh"
+require_config_engine_for_install "$ROOT" "$FIX/engine" || {
+    fail 'the config engine the installer now requires could not be built'
     printf '\nE3_M1_SYSTEMD=FAIL\n'; exit 1
-fi
-ENGINE_STAGE="$FIX/um-config-txn"
-( cd "$ROOT/um" && go build -trimpath -ldflags "-s -w -X main.version=0.0.0-ci" \
-    -o "$ENGINE_STAGE" ./cmd/um-config-txn ) >/dev/null 2>&1 \
-    || { fail 'could not build the config engine'; printf '\nE3_M1_SYSTEMD=FAIL\n'; exit 1; }
-ENGINE_SHA="$(sha256sum "$ENGINE_STAGE" | awk '{print $1}')"
-ENGINE_VERSION="$("$ENGINE_STAGE" version 2>/dev/null | awk '{print $1}')"
-[ -n "$ENGINE_SHA" ] && [ -n "$ENGINE_VERSION" ] \
-    || { fail 'the built engine has no digest or version'; printf '\nE3_M1_SYSTEMD=FAIL\n'; exit 1; }
-export SBXCM_UM_CONFIG_TXN="$ENGINE_STAGE"
-export SBXCM_UM_CONFIG_TXN_SHA256="$ENGINE_SHA"
-export SBXCM_UM_CONFIG_TXN_VERSION="$ENGINE_VERSION"
+}
 
 "$INSTALLER" install >/dev/null 2>&1 || { fail 'installer failed'; printf '\nE3_M1_SYSTEMD=FAIL\n'; exit 1; }
 # The default backend is only real if the binary is where the resolver looks. Asserting it
