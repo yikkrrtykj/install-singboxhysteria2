@@ -279,7 +279,11 @@ require_config_engine_for_install "$ROOT" "$FIX/engine" || {
 [ -x /usr/local/lib/sbox-cm/um-config-txn ] \
     || { fail 'the installed tree has no config engine'; printf '\nE3_M1_SYSTEMD=FAIL\n'; exit 1; }
 pass 'installer installed the config engine next to the worker'
-[ "$(sha256sum /usr/local/lib/sbox-cm/um-config-txn | awk '{print $1}')" = "$ENGINE_SHA" ] \
+# SBXCM_UM_CONFIG_TXN_SHA256 is assigned inside require_config_engine_for_install and
+# exported, so the shell can see it even though shellcheck cannot follow it through the
+# sourced helper.
+# shellcheck disable=SC2154
+[ "$(sha256sum /usr/local/lib/sbox-cm/um-config-txn | awk '{print $1}')" = "$SBXCM_UM_CONFIG_TXN_SHA256" ] \
     && pass 'the installed engine is the artifact that was pinned' \
     || fail 'the installed engine is not the pinned artifact'
 pass 'installer installed the real units'

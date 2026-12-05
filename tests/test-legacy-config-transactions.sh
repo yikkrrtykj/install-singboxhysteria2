@@ -446,8 +446,15 @@ jq() {
     fi
     command jq "$@"
 }
-MOCK_JQ_FAIL_IDENTITY=1 with_client_lock _process_doko_add_locked 12345 10.0.0.1 8443 >"$TMP/t6.out" 2>&1
-assert_rc 1 $? "legacy add fail-closed when the candidate audit errors"
+# Pinned to the Shell backend ON PURPOSE, for the same reason as phase-c's C21 and
+# security-baseline's S10: the wrapper breaks jq, and jq is how the SHELL implementation
+# runs the identity audit. The Go engine audits in-process and never invokes jq, so under
+# the default backend this candidate would be committed and the case would report
+# "fail-closed" for a transaction that had succeeded. Naming the backend keeps the
+# assertion honest and keeps the Shell rollback/oracle path covered.
+MOCK_JQ_FAIL_IDENTITY=1 SB_CONFIG_ENGINE=shell \
+    with_client_lock _process_doko_add_locked 12345 10.0.0.1 8443 >"$TMP/t6.out" 2>&1
+assert_rc 1 $? "legacy add fail-closed when the candidate audit errors (shell)"
 assert_grep '结构审计执行失败' "$TMP/t6.out" "candidate audit error reported"
 assert_rc "$before" "$(sha "$SB_SERVER_CONFIG")" "live config untouched by rejected candidate"
 unset -f jq
