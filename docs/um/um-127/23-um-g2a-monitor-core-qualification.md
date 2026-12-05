@@ -15,10 +15,10 @@
 |---|---|
 | `main` | `4a84b797cfe869877fad02ad69d5ef608e37844c` |
 | 分支 | `codex/um-g2a-monitor-core` |
-| 提交数 | 15（Ahead 15 / Behind 0） |
-| 变更规模 | 90 个文件，+130,415 行（含 2.66 MB 差分语料） |
-| Go 实现 | 15,431 行（`internal/monitorcore/*`、`cmd/um-monitor-core-lab`、`cmd/um-monitor-bench`） |
-| Go 测试 | 7,498 行 |
+| 提交数 | 18（Ahead 18 / Behind 0） |
+| 变更规模 | 91 个文件，+130,828 行（含 2.66 MB 差分语料） |
+| Go 实现 | 15,461 行（`internal/monitorcore/*`、`cmd/um-monitor-core-lab`、`cmd/um-monitor-bench`） |
+| Go 测试 | 7,563 行 |
 | 提交身份 | `yikkrrtykj <152189277+yikkrrtykj@users.noreply.github.com>` |
 
 > 本轮的 HEAD 会随后续修复前进；**exact-head CI 的结论只对 §9 记录的 SHA 成立**。
@@ -213,7 +213,7 @@
 
 ## 9. 门禁与执行记录
 
-工作流：`.github/workflows/um-go-monitor-core.yml`（5 个 job）。
+工作流：`.github/workflows/um-go-monitor-core.yml`（5 个 job 定义，其中 `core` 是三基线矩阵，因此每次运行为 7 个 job）。
 
 | job | 内容 | 结果 |
 |---|---|---|
@@ -235,6 +235,8 @@
 | `47574938497` | FAIL | 我引入的 `NameError` 让 lab 崩溃（阶段循环未兜住）；bench 两侧跑的是**不同负载**（Go 400×50 / Python 200×25） |
 | `47576267204` | **PASS（exact head `55583028`）** | 七 job 全绿；六阶段全 PASS；bench 已对齐为 200×25 |
 | `47576984080` | FAIL（exact head `388b9582`，文档 commit） | 仅 `race` 失败，其余六 job 全绿：`TestWriterFailureDoesNotStopTheWriter` 报 "no rate-limited failure line was emitted" |
+| `47577519984` | **PASS（`7ae77c2f`）** | 七 job 全绿，测试竞态已修 |
+| `47578330430` / `47578326350` | **PASS（exact head `7f2ad8f4`）** | 七 job 全绿；六阶段全 PASS（`sing-box 1.14.5`）；PR 全部 59 项检查绿，含被本分支跑红的 `Unified Monitor Go` 恢复 |
 
 **第 8 次运行的定性**：这不是生产缺陷，而是**我自己写的测试有竞态**。`recordError` 先给 `Stats().Errors` 加一、再调用 sink；`stderrRecorder.write` 又刻意在追加行之前 sleep 1 ms（为了给并发用例加宽重叠窗口）。测试把"计数器动了"当成"行已经写了"，直接读快照——`-race` 的二进制更慢，测试线程正好落进这 1 ms 窗口。同一份代码在 `55583028` 上是绿的，正说明它依赖调度。
 
