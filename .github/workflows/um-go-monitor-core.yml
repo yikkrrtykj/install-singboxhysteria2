@@ -1,0 +1,319 @@
+name: UM-G2-A Go Monitor Core
+
+# Dedicated CI for the Go Monitor Core (`um/internal/monitorcore/*` and the lab
+# command that wires it).
+#
+# What this workflow is for: the core is a port of `monitor-v2`, so "the tests pass"
+# only means something if the Python implementation was actually executed as the
+# oracle in the same job, and if the data path was exercised against a real sing-box
+# and a real agent rather than against fixtures. Every gate below names the property
+# it proves.
+#
+# What this workflow is NOT: a replacement for the existing Python Monitor CI. That
+# workflow (`tests.yml`, `monitor-packaging.yml`) keeps running unchanged, because a
+# Go suite cannot prove anything about the runtime that is still in production.
+#
+# Isolation: synthetic credentials, self-signed certificates, loopback listeners. The
+# only external network operation is downloading the pinned, SHA-256-verified official
+# sing-box release. No production host, Cloudflare route, DNS name, paid resource or
+# repository secret is referenced.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'um/internal/monitorcore/**'
+      - 'um/cmd/um-monitor-core-lab/**'
+      - 'um/deploy/lab/go_monitor_core_lab.py'
+      - 'um/deploy/lab/um_lt_lab_lib.py'
+      - 'um/go.mod'
+      - 'um/go.sum'
+      - 'monitor-v2/**'
+      - 'docs/um/contracts/v1/**'
+      - '.github/workflows/um-go-monitor-core.yml'
+  pull_request:
+    paths:
+      - 'um/internal/monitorcore/**'
+      - 'um/cmd/um-monitor-core-lab/**'
+      - 'um/deploy/lab/go_monitor_core_lab.py'
+      - 'um/deploy/lab/um_lt_lab_lib.py'
+      - 'um/go.mod'
+      - 'um/go.sum'
+      - 'monitor-v2/**'
+      - 'docs/um/contracts/v1/**'
+      - '.github/workflows/um-go-monitor-core.yml'
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+  GOPROXY: 'https://proxy.golang.org,direct'
+  GOSUMDB: 'sum.golang.org'
+
+jobs:
+  # The differential corpus is the centre of this round's method: Python is the
+  # oracle, Go must reproduce its bytes. Running the suite WITHOUT a Python
+  # interpreter would silently skip every oracle test, so this job fails when a
+  # required interpreter is missing rather than reporting green on skips.
+  core:
+    name: core (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: um
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: true
+          cache-dependency-path: um/go.sum
+      - name: Verify toolchain
+        shell: bash
+        run: |
+          set -euxo pipefail
+          go version
+          python3 --version
+          python3 -c 'import sqlite3; print("sqlite", sqlite3.sqlite_version)'
+      - name: gofmt
+        shell: bash
+        run: |
+          set -euxo pipefail
+          unformatted="$(gofmt -l ./internal/monitorcore ./cmd/um-monitor-core-lab)"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt needed:"; echo "$unformatted"; exit 1
+          fi
+      - run: go vet ./internal/monitorcore/... ./cmd/um-monitor-core-lab
+      # No -run filter and no -short: every package's corpus test must execute. A
+      # skipped oracle is a failed gate, so `-count=1` also defeats the test cache.
+      - name: Differential corpus and behaviour suites
+        shell: bash
+        run: |
+          set -euxo pipefail
+          go test -count=1 -v ./internal/monitorcore/... 2>&1 | tee "$RUNNER_TEMP/core-tests.log" | tail -n 200
+          if grep -qE '^\s*--- SKIP' "$RUNNER_TEMP/core-tests.log"; then
+            echo "a test skipped; the oracle or a platform gate did not run:"
+            grep -E '^\s*--- SKIP' "$RUNNER_TEMP/core-tests.log"
+            exit 1
+          fi
+      - run: go build -trimpath ./internal/monitorcore/... ./cmd/um-monitor-core-lab
+      - name: Upload test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-tests-${{ matrix.os }}
+          path: ${{ runner.temp }}/core-tests.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  # The core runs one goroutine per plane plus a publisher and a writer. A data race
+  # there is a correctness bug in the snapshot, not a performance note, so it gets
+  # its own job on a real Linux toolchain.
+  race:
+    name: race (linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: um
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: true
+          cache-dependency-path: um/go.sum
+      - name: Race detector over the core
+        shell: bash
+        run: |
+          set -euxo pipefail
+          go test -race -count=1 ./internal/monitorcore/...
+
+  # §18: the Go side must not be able to "pass" by never running the oracle. This job
+  # re-runs every corpus generator and requires byte equality with the checked-in
+  # golden, so a hand-edited corpus cannot survive, and it re-checks that the corpus
+  # provenance digests still match the Python sources they were generated from.
+  oracle:
+    name: python oracle + corpus provenance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: um
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: true
+          cache-dependency-path: um/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # Each generator is run in its own directory and compared with the checked-in
+      # golden. The Go side has the same check as a test, but running it here as well
+      # means a corpus regenerated on a different Python minor version shows up as a
+      # diff instead of as a puzzling test failure.
+      - name: Regenerate every corpus and require byte equality
+        shell: bash
+        run: |
+          set -euxo pipefail
+          check() {
+            local dir="$1" gen="$2" golden="$3"
+            echo "== $dir"
+            ( cd "$dir" && TMPDIR=/tmp PYTHONHASHSEED=0 python3 "$gen" > "$RUNNER_TEMP/regenerated.json" )
+            diff -u "$dir/$golden" "$RUNNER_TEMP/regenerated.json" \
+              || { echo "the checked-in corpus in $dir is not what the oracle produces"; exit 1; }
+          }
+          check internal/monitorcore/probe/testdata     gen_probecases.py     probecases.json
+          check internal/monitorcore/incident/testdata  gen_incidentcases.py  incidentcases.json
+          check internal/monitorcore/resource/testdata  gen_resourcecases.py  resourcecases.json
+          check internal/monitorcore/export/testdata    gen_exportcases.py    exportcases.json
+          check internal/monitorcore/journal/testdata   gen_journalcases.py   journalcases.json
+          check internal/monitorcore/wire/testdata      gen_wirecases.py      wirecases.json
+      - name: Provenance and live-oracle tests
+        shell: bash
+        run: |
+          set -euxo pipefail
+          go test -count=1 -v -run 'Provenance|Live' ./internal/monitorcore/...
+      - name: Export contract self-check (no sing-box, no network)
+        shell: bash
+        working-directory: .
+        run: |
+          set -euxo pipefail
+          python3 um/deploy/lab/go_monitor_core_lab.py --self-check
+
+  # §18 dependency audit: the core is allowed no new heavyweight dependency, and no
+  # database/broker client beyond the SQLite driver the Python runtime already uses.
+  deps:
+    name: dependency audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: um
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: true
+          cache-dependency-path: um/go.sum
+      - run: go mod verify
+      - name: No dependency outside the reviewed allow-list
+        shell: bash
+        run: |
+          set -euxo pipefail
+          # Any module a monitor-core package imports must appear here, with a
+          # reason. Adding one is a review decision, not a build detail.
+          allowed='^(github.com/yikkrrtykj/install-singboxhysteria2/um|modernc\.org/sqlite|modernc\.org/libc|golang\.org/x/|github\.com/google/|github\.com/mattn/|github\.com/remyoudompheng/|github\.com/dustin/|github\.com/ncruces/|github\.com/google/uuid)'
+          go list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' ./internal/monitorcore/... \
+            | grep -v '^$' | sort -u > "$RUNNER_TEMP/deps.txt"
+          cat "$RUNNER_TEMP/deps.txt"
+          if grep -vE "$allowed" "$RUNNER_TEMP/deps.txt"; then
+            echo "a monitor-core dependency is outside the reviewed allow-list"
+            exit 1
+          fi
+      - name: go.mod is tidy
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cp go.mod "$RUNNER_TEMP/go.mod.before"
+          cp go.sum "$RUNNER_TEMP/go.sum.before"
+          go mod tidy
+          diff -u "$RUNNER_TEMP/go.mod.before" go.mod
+          diff -u "$RUNNER_TEMP/go.sum.before" go.sum
+
+  # §13: the only gate that can catch a contract that is self-consistent but wrong.
+  # Real sing-box, real Reality + Hysteria2 traffic, the Go core, and the SHIPPED
+  # agent consuming the file with no wire change.
+  real-protocol:
+    name: real protocol (Reality + Hysteria2 -> core -> agent)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: true
+          cache-dependency-path: um/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify toolchain
+        shell: bash
+        run: |
+          set -euxo pipefail
+          go version
+          python3 --version
+          curl --version | head -n 2
+          openssl version
+      - name: Download and SHA-256 verify the pinned sing-box release
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 - <<'PY' > "$RUNNER_TEMP/singbox-path.txt"
+          import os, sys
+          sys.path.insert(0, "um/deploy/lab")
+          import um_lt_lab_lib as lab
+          path = lab.download_pinned_singbox(
+              os.path.join(os.environ["RUNNER_TEMP"], "um-g2a-singbox"))
+          print(path)
+          PY
+          cat "$RUNNER_TEMP/singbox-path.txt"
+          "$(cat "$RUNNER_TEMP/singbox-path.txt")" version
+      - name: Build the shipped agent (the consumer under test)
+        shell: bash
+        working-directory: um
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/um-g2a-bin"
+          go build -trimpath -o "$RUNNER_TEMP/um-g2a-bin/um-agent" ./cmd/um-agent
+      - name: Run the Go-core real-protocol lab
+        shell: bash
+        env:
+          UM_G2A_ARTIFACTS: ${{ runner.temp }}/um-g2a-artifacts
+        run: |
+          set -euxo pipefail
+          python3 um/deploy/lab/go_monitor_core_lab.py \
+            --workdir "$RUNNER_TEMP/um-g2a-lab-work" \
+            --artifacts "$UM_G2A_ARTIFACTS" \
+            --singbox-bin "$(cat "$RUNNER_TEMP/singbox-path.txt")" \
+            --agent-bin "$RUNNER_TEMP/um-g2a-bin/um-agent"
+      - name: Print the stage report
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/um-g2a-artifacts/go-monitor-core-lab-report.json" ]; then
+            python3 -m json.tool \
+              "$RUNNER_TEMP/um-g2a-artifacts/go-monitor-core-lab-report.json" || true
+          else
+            echo "no stage report produced"
+          fi
+          for log in "$RUNNER_TEMP"/um-g2a-artifacts/*.log; do
+            echo "== $log"; tail -n 40 "$log" || true
+          done
+      - name: Upload lab artifacts (stage report, process logs)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: um-g2a-real-protocol-artifacts
+          path: ${{ runner.temp }}/um-g2a-artifacts
+          if-no-files-found: warn
+          retention-days: 14

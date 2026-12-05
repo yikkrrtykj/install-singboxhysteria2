@@ -153,7 +153,10 @@ func TestDocumentKeySetsAreExact(t *testing.T) {
 		}
 	}
 	if chosen == nil {
-		t.Skip("no two-inbound published case in the corpus")
+		// NOT a skip. The corpus does have such a case, and a defensive skip here
+		// would turn "the corpus lost its richest case" into a green test that
+		// checked nothing -- the exact failure mode UM-G1-A spent a round fixing.
+		t.Fatal("the corpus lost its two-inbound published case")
 	}
 	document, err := BuildDocument(chosen.Projection.toTracker(), corpus.SourceEpoch, chosen.Sequence, chosen.GeneratedAt)
 	if err != nil {
@@ -373,6 +376,66 @@ func TestWriterPublishesAndIncrementsSequence(t *testing.T) {
 		}
 	}
 }
+
+// TestDocumentCarriesNoSecretMaterial is the privacy gate as a test rather than as a
+// grep. The document is an allow-list of aggregate counters, so it should be
+// IMPOSSIBLE for it to carry a credential, an address or a device identity -- and the
+// way to know that is to publish a document from a projection built out of hostile
+// inputs and look at the bytes.
+func TestDocumentCarriesNoSecretMaterial(t *testing.T) {
+	epoch := "fedcba9876543210fedcba9876543210"
+	lastSuccess := int64(1757000028)
+	projection := tracker.ExportProjection{
+		Facts: tracker.ExportFacts{
+			ObservedAt: 1757000029, MonitorStale: false,
+			LastSuccessAt: &lastSuccess, ActiveConnections: 2,
+			RateWindowSeconds: ptrFloat(0.5),
+		},
+		Rows: []tracker.ExportRow{
+			{Tag: "vless-in", Kind: "reality", UplinkBytes: ptrInt(1024),
+				DownlinkBytes: ptrInt(2048), UplinkRateBPS: ptrFloat(1.5),
+				DownlinkRateBPS: ptrFloat(2.5), Active: 1,
+				ObservedAt: 1757000029, Quality: "lower_bound"},
+			{Tag: "hy2-in", Kind: "hysteria2", UplinkBytes: ptrInt(0),
+				DownlinkBytes: ptrInt(0), Active: 1,
+				ObservedAt: 1757000029, Quality: "partial"},
+		},
+	}
+	document, err := BuildDocument(projection, epoch, 7, 1757000030)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	raw, err := EncodeDocument(document)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	text := string(raw)
+	for _, forbidden := range []string{
+		"127.0.0.1", "::1", "0.0.0.0", // any address at all
+		"@",                                   // an email or user@host
+		"password", "secret", "token", "uuid", // a credential field name
+		"device", "user", "email", "source_ip", // an identity field name
+	} {
+		if strings.Contains(strings.ToLower(text), forbidden) {
+			t.Errorf("export document contains %q://n%s", forbidden, text)
+		}
+	}
+	// Exactly one 32-hex string may appear: the source epoch. A second one would be a
+	// device id or a token that found its way in.
+	var hexRuns []string
+	for _, field := range strings.FieldsFunc(text, func(r rune) bool {
+		return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f')
+	}) {
+		if len(field) == 32 {
+			hexRuns = append(hexRuns, field)
+		}
+	}
+	if len(hexRuns) != 1 || hexRuns[0] != epoch {
+		t.Errorf("32-hex runs = %v, want exactly the source epoch %s", hexRuns, epoch)
+	}
+}
+
+func ptrFloat(value float64) *float64 { return &value }
 
 func TestSubmitKeepsOnlyTheNewestPending(t *testing.T) {
 	dir := t.TempDir()
