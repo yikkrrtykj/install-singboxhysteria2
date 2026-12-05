@@ -73,6 +73,15 @@ UNITS="$PREFIX/etc/systemd/system"
 
 # ------------------------------------------------------------------ install ----
 printf '\n== install converges without activating ==\n'
+# UM-G1 §7: the install now ships the config engine, so the lane has to provide one for
+# the same reason the live lanes do -- otherwise this asserts a converge that cannot
+# happen. Built from this tree, so what is staged is the backend the product uses.
+# shellcheck source=../lib/config-engine-fixture.sh
+. "$ROOT/tests/lib/config-engine-fixture.sh"
+require_config_engine_for_install "$ROOT" "$TMP/engine" || {
+    fail 'the config engine the installer now requires could not be built'
+    printf '\nPASS=%d FAIL=%d SKIP=%d\nE3_M1_DEPLOY=FAIL\n' "$PASS" "$FAIL" "$SKIP"; exit 1
+}
 run_deploy "$TMP/install.out" install
 ok $? 'install exits 0'
 [ -f "$LIBEXEC/sbox-cm" ] && pass 'daemon staged' || fail 'daemon missing'
