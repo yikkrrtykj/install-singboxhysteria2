@@ -331,6 +331,18 @@ jobs:
       - name: "Packaging (verified artifact, upgrade, rollback, uninstall, reinstall)"
         run: bash tests/test-config-engine-packaging.sh
 
+      # UM-G1 §8: accept the artifact that is actually PUBLISHED, not one built here. The
+      # packaging suite above proves the install transaction on a local build -- which is the
+      # right fixture for mismatches and impostors a real release would never ship, but is not
+      # an acceptance test of a release. This one downloads the pinned artifact over the real
+      # network and installs it through the installer's own machinery.
+      #
+      # It FAILS (never skips) when the download is unavailable: a green lane for a release
+      # nobody fetched would claim an acceptance that did not happen. Linux-only by nature --
+      # the installer ships Linux artifacts only.
+      - name: "Release acceptance (the PUBLISHED candidate installs and verifies)"
+        run: bash tests/test-config-engine-release-acceptance.sh
+
       # A digest only means something if the manifest next to it is true. This suite
       # attacks the manifest's CLAIMS -- wrong commit, dirty tree, stale tag,
       # unauthorised architecture, notes that overclaim -- on a throwaway clone seeded

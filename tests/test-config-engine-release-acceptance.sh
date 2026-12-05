@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# UM-G1 §8 -- acceptance against the PUBLISHED candidate artifact.
+#
+# WHAT MAKES THIS DIFFERENT FROM THE PACKAGING SUITE. tests/test-config-engine-packaging.sh
+# proves the install TRANSACTION on artifacts built locally from this tree. That is the right
+# fixture for the transaction (it needs a mismatched version, a dev build and an impostor, none
+# of which a real release would ever ship), but it is not an acceptance test of a release: a
+# local build of the current tree is exactly what a release must not be verified with.
+#
+# This suite installs the artifact that is actually published, downloaded from the pinned
+# location over the real network, and refuses to run at all if the network is unavailable --
+# a SKIP here would report a green lane for a release nobody fetched.
+#
+# THE TRUST MODEL UNDER TEST. The expected digest comes from lib/um-config-txn-pin.sh, which
+# is reviewed source. It does NOT come from the download's own SHA256SUMS: a checksum file
+# fetched alongside the bytes proves only that the two agree, which is a property an attacker
+# who controls the download also has. That distinction is the reason this suite reads the pin
+# and never fetches SHA256SUMS.
+#
+# Linux only. The installer refuses to install a config engine anywhere else (it ships Linux
+# artifacts and nothing else), so running this on another OS would test a refusal, not an
+# install.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+PINLIB="$ROOT/lib/um-config-txn-pin.sh"
+INSTALL="$ROOT/install.sh"
+
+PASS=0; FAIL=0; SKIP=0
+pass(){ PASS=$((PASS+1)); printf '  PASS %s\n' "$*"; }
+fail(){ FAIL=$((FAIL+1)); printf '  FAIL %s\n' "$*"; }
+skip(){ SKIP=$((SKIP+1)); printf '  SKIP %s\n' "$*"; }
+assert_eq(){ [ "$1" = "$2" ] && pass "$3" || fail "$3 (want=[$1] got=[$2])"; }
+assert_ne(){ [ "$1" != "$2" ] && pass "$3" || fail "$3 (both=[$1])"; }
+
+printf '===== UM-G1 CONFIG ENGINE RELEASE ACCEPTANCE =====\n'
+
+if [ "$(uname -s)" != "Linux" ]; then
+    skip 'non-Linux: the installer ships Linux artifacts only'
+    printf '\nPASS=%d FAIL=%d SKIP=%d\nCONFIG_ENGINE_RELEASE_ACCEPTANCE=SKIP\n' "$PASS" "$FAIL" "$SKIP"
+    exit 0
+fi
+
+for f in "$PINLIB" "$INSTALL"; do
+    [ -f "$f" ] || { fail "missing $f"; printf '\nCONFIG_ENGINE_RELEASE_ACCEPTANCE=FAIL\n'; exit 1; }
+done
+
+# ---------------------------------------------------------------- the pin --
+# read_pin <VAR> -- the same extraction the installer performs (data-only, no sourcing).
+read_pin() {
+    sed -n "s/^$1=\"\\(.*\\)\"\$/\\1/p" "$PINLIB" 2>/dev/null | head -1
+}
+
+STATE="$(read_pin SBXCM_UM_CONFIG_TXN_PIN_STATE)"
+VERSION="$(read_pin SBXCM_UM_CONFIG_TXN_PIN_VERSION)"
+BASE="$(read_pin SBXCM_UM_CONFIG_TXN_PIN_BASE_URL)"
+
+printf '\n== the pin describes a published candidate ==\n'
+assert_eq 'published' "$STATE" 'the pin says the candidate is published'
+[ -n "$VERSION" ] && pass "the pin names a version ($VERSION)" || fail 'the pin names no version'
+[ -n "$BASE" ] && pass 'the pin names a download location' || fail 'the pin names no download location'
+
+case "$(uname -m)" in
+    x86_64|amd64) HOST_MACHINE=amd64 ;;
+    aarch64|arm64) HOST_MACHINE=arm64 ;;
+    *) fail "no published artifact for $(uname -m)"; printf '\nCONFIG_ENGINE_RELEASE_ACCEPTANCE=FAIL\n'; exit 1 ;;
+esac
+case "$HOST_MACHINE" in
+    amd64) WANT_SHA="$(read_pin SBXCM_UM_CONFIG_TXN_PIN_SHA256_AMD64)" ;;
+    arm64) WANT_SHA="$(read_pin SBXCM_UM_CONFIG_TXN_PIN_SHA256_ARM64)" ;;
+esac
+
+printf '\n== the pinned digest is a real digest, not a stand-in ==\n'
+case "$WANT_SHA" in
+    *[!0-9a-f]*|'') fail "the pinned $HOST_MACHINE digest is not SHA-256 hex ('$WANT_SHA')" ;;
+    *) [ "${#WANT_SHA}" -eq 64 ] && pass "the pinned $HOST_MACHINE digest is 64 hex characters" \
+           || fail "the pinned digest is ${#WANT_SHA} characters, not 64" ;;
+esac
+assert_ne '' "$(read_pin SBXCM_UM_CONFIG_TXN_PIN_SHA256_ARM64)" 'the other architecture is pinned too'
+
+# ------------------------------------------------------- the real download --
+# Downloaded INDEPENDENTLY of the installer, so the installer's own machinery is not the
+# only thing that has seen these bytes.
+WORK="$(mktemp -d)"
+trap 'rm -rf -- "$WORK"' EXIT
+NAME="um-config-txn-${VERSION}-linux-${HOST_MACHINE}"
+URL="${BASE%/}/${NAME}"
+ART="$WORK/$NAME"
+
+printf '\n== the artifact is actually downloadable ==\n'
+if command -v curl >/dev/null 2>&1; then
+    if curl -4 -fL --connect-timeout 20 --max-time 300 -o "$ART" "$URL" 2>"$WORK/curl.err"; then
+        pass "downloaded $NAME from the pinned location"
+    else
+        # Not a SKIP: a release whose artifact cannot be fetched is not acceptable, and a
+        # green lane here would claim an acceptance that never happened.
+        fail "could not download $NAME from $URL"
+        sed 's/^/    /' "$WORK/curl.err" 2>/dev/null | head -n3
+    fi
+else
+    fail 'curl is unavailable; the pinned artifact cannot be fetched'
+fi
+
+if [ -s "$ART" ]; then
+    GOT_SHA="$(sha256sum -- "$ART" | awk '{print $1}')"
+    printf '\n== the downloaded bytes are the pinned bytes ==\n'
+    assert_eq "$WANT_SHA" "$GOT_SHA" 'the download matches the reviewed pin (not the download SHA256SUMS)'
+
+    printf '\n== the artifact reports the release it was pinned as ==\n'
+    # The bytes are now known-good, so executing them here is authorised: this is the same
+    # order the installer uses (hash, compare, and only then run).
+    if [ "$GOT_SHA" = "$WANT_SHA" ]; then
+        REPORTED="$("$ART" version 2>/dev/null | awk '{print $1}')"
+        TARGET="$("$ART" version 2>/dev/null | awk '{print $2}')"
+        assert_eq "$VERSION" "$REPORTED" 'the published binary reports the pinned version'
+        assert_eq "linux/${HOST_MACHINE}" "$TARGET" 'the published binary reports the host target'
+    else
+        skip 'not executed: the download did not match the pin'
+    fi
+fi
+
+# ------------------------------------------- the installer path, for real --
+# The installer is driven through its own install_config_engine, with its own pin, into a
+# destination under the test's control. SBXCM_TEST_SANDBOX marks the prefix as a test root
+# so the production-only guards (root ownership, /usr/local) do not apply; it does NOT
+# exempt the digest check, which is asserted in the packaging suite.
+printf '\n== the installer accepts the published artifact through its own machinery ==\n'
+DEST="$WORK/prefix"
+mkdir -p "$DEST"
+DRIVER="$WORK/drive.sh"
+# The installer is a script with a CLI, so the engine step is reached through the same
+# functions the real install uses rather than a copy of the logic.
+cat > "$DRIVER" <<'DRIVER_EOF'
+#!/usr/bin/env bash
+set -uo pipefail
+INSTALL="$1"; PINLIB="$2"; DEST="$3"
+export SBXCM_TEST_SANDBOX=1
+# Extract the two functions and the constant the step needs, then call it exactly once.
+eval "$(sed -n '/^UM_CONFIG_TXN_BIN=/p' "$INSTALL")"
+eval "$(sed -n '/^pin_value() {/,/^}/p' "$INSTALL")"
+eval "$(sed -n '/^resolve_um_config_txn_pin() {/,/^}/p' "$INSTALL")"
+eval "$(sed -n '/^install_config_engine() {/,/^}/p' "$INSTALL")"
+UM_CONFIG_TXN_PIN_LIB="$PINLIB"
+UM_CONFIG_TXN_BIN="$DEST/lib/sbox-cm/um-config-txn"
+info(){ :; }
+error(){ printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+warning(){ printf 'WARN: %s\n' "$*" >&2; }
+install_config_engine
+DRIVER_EOF
+
+if bash "$DRIVER" "$INSTALL" "$PINLIB" "$DEST" >"$WORK/install.out" 2>&1; then
+    pass 'install_config_engine completed against the published candidate'
+else
+    fail 'install_config_engine refused the published candidate'
+    sed 's/^/    /' "$WORK/install.out" | tail -n5
+fi
+
+INSTALLED="$DEST/lib/sbox-cm/um-config-txn"
+if [ -f "$INSTALLED" ]; then
+    printf '\n== what landed is the pinned artifact ==\n'
+    assert_eq "$WANT_SHA" "$(sha256sum -- "$INSTALLED" | awk '{print $1}')" \
+        'the installed binary is the pinned artifact'
+    [ -x "$INSTALLED" ] && pass 'the installed binary is executable' || fail 'the installed binary is not executable'
+    assert_eq "$VERSION" "$("$INSTALLED" version 2>/dev/null | awk '{print $1}')" \
+        'the installed binary reports the release version'
+else
+    fail "nothing was installed at $INSTALLED"
+fi
+
+printf '\nPASS=%d FAIL=%d SKIP=%d\n' "$PASS" "$FAIL" "$SKIP"
+if [ "$FAIL" -eq 0 ] && [ "$SKIP" -eq 0 ]; then
+    printf 'CONFIG_ENGINE_RELEASE_ACCEPTANCE=PASS\n'
+    exit 0
+fi
+printf 'CONFIG_ENGINE_RELEASE_ACCEPTANCE=FAIL\n'
+exit 1
