@@ -65,6 +65,16 @@ export SB_SELF_CERT_CERT="$SANDBOX/self-cert/cert.pem"
 # flock(1) shim: no-op where util-linux flock exists (Linux/CI), enables the
 # fail-closed lock tests on platforms without it (e.g. MSYS2).
 . "$HERE/lib/mock-flock.sh"
+# UM-G1 §7: the default backend is the Go config engine and there is no Shell fallback, so a
+# suite that commits configuration now drives the engine. Providing a local build keeps these
+# suites on the SHIPPED path; pinning SB_CONFIG_ENGINE=shell here instead would quietly move
+# them back to measuring the implementation the product no longer defaults to.
+# shellcheck source=lib/config-engine-fixture.sh
+. "$HERE/lib/config-engine-fixture.sh"
+require_config_engine "$HERE/.." "$TMP/ci-engine" || {
+    printf '  FAIL the config engine the default backend needs could not be built\n'
+    printf 'SUMMARY=FAIL\n'; exit 1
+}
 
 info() { printf '  [info] %s\n' "$*"; }
 warning() { printf '  [warn] %s\n' "$*"; }

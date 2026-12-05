@@ -917,7 +917,7 @@ pin_value() { # <variable-name>
 }
 
 install_config_engine() {
-    local version="" base="" want_sha="" arch="" host_arch="" name="" url="" tmpdir=""
+    local version="" base="" want_sha="" name="" url="" tmpdir=""
     local src="" staged="" got_sha="" staged_sha="" reported="" target="" prev=""
     local host_os="" host_machine=""
 

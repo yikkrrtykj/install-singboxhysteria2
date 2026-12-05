@@ -1,0 +1,69 @@
+# shellcheck shell=bash
+# Shared fixture: give a suite the config engine the product now DEFAULTS to.
+#
+# WHY THIS EXISTS. UM-G1 §7 made `go` the default backend and removed the Shell fallback, so
+# every suite that drives a real install or a real worker now drives the Go engine whether it
+# meant to or not. Without a binary those suites fail at the first transaction, and the
+# tempting repair is to set SB_CONFIG_ENGINE=shell in each of them -- which would quietly turn
+# a growing part of the matrix back into coverage of an implementation the product no longer
+# uses by default. So the fixture provides an engine instead: what the suites exercise is then
+# the shipped path.
+#
+# WHAT IT IS NOT. It is not a published artifact and must never be described as one: it is a
+# local build of the current tree, which is exactly what a compatibility suite needs and
+# exactly what an acceptance test of a RELEASE must not substitute for. Release acceptance
+# uses the published candidate and its pinned digest (see the packaging suite).
+#
+# Usage:
+#   . "$HERE/lib/config-engine-fixture.sh"     # defines the functions
+#   require_config_engine                      # builds once, exports SB_UM_CONFIG_TXN
+#
+# The build is cached per (repository, go version) inside the caller's TMP so a suite that
+# sources this early is not paying for it twice, and it is never written into the repository.
+
+# Build (once) and export SB_UM_CONFIG_TXN. Returns non-zero with a message when the engine
+# cannot be produced: callers decide whether that is a SKIP or a FAIL. A suite whose SUBJECT
+# is the transaction must treat it as FAIL -- skipping there would report a green lane for
+# behaviour that never ran.
+require_config_engine() {
+    local root="$1" dest="$2" cached=""
+
+    if [ -n "${SB_UM_CONFIG_TXN:-}" ] && [ -x "${SB_UM_CONFIG_TXN}" ]; then
+        return 0
+    fi
+
+    if ! command -v go >/dev/null 2>&1; then
+        printf '  (no Go toolchain: the config engine the worker defaults to cannot be built)\n' >&2
+        return 1
+    fi
+
+    cached="$dest/um-config-txn"
+    mkdir -p "$dest" 2>/dev/null || return 1
+    # Rebuild only when the source tree is newer than the cached binary, so a suite that
+    # sources this in several places does not pay for the build repeatedly. `-trimpath` keeps
+    # the local path out of the binary; the version is a fixture value, never "dev", because
+    # an installed engine reporting "dev" is refused on purpose.
+    if [ -x "$cached" ] && [ -z "$(find "$root/um" -newer "$cached" -name '*.go' -print -quit 2>/dev/null)" ]; then
+        SB_UM_CONFIG_TXN="$cached"
+        export SB_UM_CONFIG_TXN
+        return 0
+    fi
+
+    if ! ( cd "$root/um" && go build -trimpath \
+            -ldflags "-s -w -X main.version=0.0.0-fixture" \
+            -o "$cached" ./cmd/um-config-txn ) >/dev/null 2>&1; then
+        printf '  (the config engine failed to build)\n' >&2
+        return 1
+    fi
+    [ -x "$cached" ] || return 1
+    SB_UM_CONFIG_TXN="$cached"
+    export SB_UM_CONFIG_TXN
+    return 0
+}
+
+# The digest and version an install step must pin for a LOCAL fixture build. Reading them
+# from the built bytes is the correct trust model here (the caller pinned these bytes), and
+# it is NOT how a release install works -- that one reads the reviewed pin file, because its
+# artifact arrives from a network the pin file is independent of.
+config_engine_fixture_sha() { sha256sum -- "${SB_UM_CONFIG_TXN:?}" 2>/dev/null | awk '{print $1}'; }
+config_engine_fixture_version() { "${SB_UM_CONFIG_TXN:?}" version 2>/dev/null | awk '{print $1}'; }
