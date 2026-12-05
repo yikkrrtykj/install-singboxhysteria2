@@ -860,6 +860,179 @@ load_client_management_library() {
 
 load_client_management_library || error "共享事务库加载失败，拒绝进入管理路径"
 
+# ============================================================================
+# UM-G1 §7: the config engine, installed by the REAL install path.
+#
+# The default backend is now the Go engine and there is deliberately no Shell
+# fallback, so an install that skips this step produces a host whose management
+# plane cannot commit anything. That is why this lives in the normal flow rather
+# than in an optional branch: "default Go without installing the engine" and
+# "the first business operation discovers the binary is missing" are the two
+# failure modes §7 names explicitly.
+#
+# WHERE THE EXPECTED DIGEST COMES FROM. Not from the download: a SHA256SUMS
+# fetched from the same place as the binary proves only that the two agree with
+# each other, because whoever can replace one can replace both. The expected
+# version and digest are read from lib/um-config-txn-pin.sh -- a reviewed file
+# in this repository that the release artifacts cannot reach.
+#
+# THE ORDER IS THE SAFETY ARGUMENT, the same one install-sbox-cm.sh documents:
+# digest of the source -> copy to a private staging path -> digest of the
+# staging copy -> ONLY THEN run `version` -> version and architecture -> atomic
+# rename -> re-hash the installed file -> restore the previous one if any of it
+# fails. An earlier version of this class of code ran `version` first, which
+# executed unverified bytes as root and then used those bytes' self-report to
+# decide whether to trust them.
+#
+# A FAILURE HERE IS FATAL. Falling back to the Shell backend would silently
+# turn "the release is broken" into "the host runs an implementation the
+# product no longer defaults to", and the operator would never learn.
+# ============================================================================
+UM_CONFIG_TXN_BIN="/usr/local/lib/sbox-cm/um-config-txn"
+UM_CONFIG_TXN_PIN_LIB=""
+
+resolve_um_config_txn_pin() {
+    local d=""
+    if [ -n "${SB_UM_CONFIG_TXN_PIN_LIB:-}" ]; then
+        UM_CONFIG_TXN_PIN_LIB="$SB_UM_CONFIG_TXN_PIN_LIB"
+        return 0
+    fi
+    if [ -n "${BASH_SOURCE[0]:-}" ]; then
+        d="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
+        if [ -n "$d" ] && [ -f "$d/lib/um-config-txn-pin.sh" ]; then
+            UM_CONFIG_TXN_PIN_LIB="$d/lib/um-config-txn-pin.sh"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+# Read one value from the pin file WITHOUT sourcing it: this file is data, and
+# a data file that gets executed is a data file that can execute.
+pin_value() { # <variable-name>
+    local key="$1" val=""
+    val="$(sed -n "s/^${key}=\"\\(.*\\)\"\$/\\1/p" "$UM_CONFIG_TXN_PIN_LIB" 2>/dev/null | head -1)"
+    [ -n "$val" ] || return 1
+    printf '%s' "$val"
+}
+
+install_config_engine() {
+    local version="" base="" want_sha="" arch="" host_arch="" name="" url="" tmpdir=""
+    local src="" staged="" got_sha="" staged_sha="" reported="" target="" prev=""
+    local host_os="" host_machine=""
+
+    resolve_um_config_txn_pin \
+        || error "缺少配置引擎 pin（lib/um-config-txn-pin.sh）：无法证明要安装的是已发布制品"
+
+    version="$(pin_value SBXCM_UM_CONFIG_TXN_PIN_VERSION)" \
+        || error "配置引擎 pin 缺少版本：拒绝安装"
+    base="$(pin_value SBXCM_UM_CONFIG_TXN_PIN_BASE_URL)" \
+        || error "配置引擎 pin 缺少下载位置：拒绝安装"
+
+    # Architecture of THIS host. Only the architectures we published are installable:
+    # anything else has no artifact and no digest, so there is nothing to verify.
+    case "$(uname -m)" in
+        x86_64|amd64) host_machine=amd64 ;;
+        aarch64|arm64) host_machine=arm64 ;;
+        *) error "配置引擎没有 $(uname -m) 的发布制品（仅 amd64/arm64）" ;;
+    esac
+    case "$(uname -s)" in
+        Linux) host_os=linux ;;
+        *) error "配置引擎只发布 Linux 制品（当前 $(uname -s)）" ;;
+    esac
+    case "$host_machine" in
+        amd64) want_sha="$(pin_value SBXCM_UM_CONFIG_TXN_PIN_SHA256_AMD64)" ;;
+        arm64) want_sha="$(pin_value SBXCM_UM_CONFIG_TXN_PIN_SHA256_ARM64)" ;;
+    esac
+    [ -n "$want_sha" ] || error "配置引擎 pin 缺少 $host_machine 的可信摘要：拒绝安装未校验的二进制"
+    # A placeholder must never behave like a digest. If the pin still carries the shape of
+    # the template (an unbroken run of one repeated byte pattern), every real artifact would
+    # fail against it -- but if a placeholder were later "fixed" by copying whatever the
+    # download hashed to, the pin would silently stop being an independent check. Refusing
+    # outright makes the difference between "not yet published" and "published" visible.
+    case "$want_sha" in
+        *0000000000000000*|*1111111111111111*|*ffffffffffffffff*)
+            error "配置引擎 pin 中的摘要仍是占位值：该组件版本尚未实际发布，拒绝安装" ;;
+    esac
+
+    name="um-config-txn-${version}-${host_os}-${host_machine}"
+    url="${base%/}/${name}"
+
+    tmpdir="$(mktemp -d /root/.um-config-txn.XXXXXX)" || error "无法创建配置引擎暂存目录"
+    # shellcheck disable=SC2064
+    trap "rm -rf -- '$tmpdir'" RETURN
+    src="$tmpdir/$name"
+
+    info "下载配置引擎 $version（$host_os/$host_machine）..."
+    curl -4 -fL --connect-timeout 15 --max-time 300 -o "$src" "$url" \
+        || error "下载配置引擎失败：$url（回退 Shell 不是选项，管理面需要这个引擎）"
+
+    # (1) Digest of the DOWNLOADED bytes, against the reviewed pin. Nothing has been
+    # executed at this point: the file has only been read.
+    got_sha="$(sha256sum -- "$src" 2>/dev/null | awk '{print $1}')"
+    [ -n "$got_sha" ] || error "无法计算配置引擎摘要（拒绝安装）"
+    [ "$got_sha" = "$want_sha" ] \
+        || error "配置引擎摘要与 pin 不符（期望 $want_sha，实际 $got_sha）：拒绝安装，二进制未执行"
+
+    # (2) Stage inside the destination tree, so the final step is a rename on one
+    # filesystem, at a mode the worker can execute.
+    mkdir -p -- "$(dirname -- "$UM_CONFIG_TXN_BIN")" || error "无法创建配置引擎目录"
+    staged="$(dirname -- "$UM_CONFIG_TXN_BIN")/.um-config-txn.stage.$$"
+    install -m 0755 -- "$src" "$staged" || error "暂存配置引擎失败"
+    prev="$(dirname -- "$UM_CONFIG_TXN_BIN")/um-config-txn.prev"
+
+    # (3) The staged copy is re-hashed BEFORE it is executed. "It should be identical by
+    # construction" is what a full disk or a mangling filesystem breaks.
+    staged_sha="$(sha256sum -- "$staged" 2>/dev/null | awk '{print $1}')"
+    if [ "$staged_sha" != "$got_sha" ]; then
+        rm -f -- "$staged"
+        error "暂存副本与下载摘要不一致（拒绝安装，二进制未执行）"
+    fi
+
+    # (4) ONLY NOW may these bytes run. They are the bytes the pin describes.
+    reported="$("$staged" version 2>/dev/null | awk '{print $1}')"
+    [ -n "$reported" ] || { rm -f -- "$staged"; error "配置引擎无法报告版本（拒绝安装）"; }
+    [ "$reported" = "$version" ] \
+        || { rm -f -- "$staged"; error "配置引擎版本不匹配（pin 为 $version，二进制自称 $reported）"; }
+
+    target="$("$staged" version 2>/dev/null | awk '{print $2}')"
+    [ -n "$target" ] || { rm -f -- "$staged"; error "配置引擎未报告目标平台（拒绝安装）"; }
+    case "$target" in
+        "${host_os}/${host_machine}") ;;
+        # The machine half is the half that makes a binary unrunnable, so a mismatch there
+        # is never acceptable. The OS half is compared on Linux only: this project ships
+        # Linux, and comparing it elsewhere would fail for a reason unrelated to the bytes.
+        */"$host_machine")
+            [ "$target" = "${host_os}/${host_machine}" ] \
+                || { rm -f -- "$staged"; error "配置引擎架构不符（制品 $target，主机 ${host_os}/${host_machine}）"; } ;;
+        *)
+            rm -f -- "$staged"
+            error "配置引擎架构不符（制品 $target，主机 ${host_os}/${host_machine}）" ;;
+    esac
+
+    # (5) Keep the previous binary so an upgrade can be undone without a rebuild.
+    if [ -f "$UM_CONFIG_TXN_BIN" ] && [ ! -L "$UM_CONFIG_TXN_BIN" ]; then
+        cp -p -- "$UM_CONFIG_TXN_BIN" "$prev" 2>/dev/null \
+            || { rm -f -- "$staged"; error "无法保留上一版配置引擎（拒绝升级）"; }
+    fi
+    mv -f -- "$staged" "$UM_CONFIG_TXN_BIN" || { rm -f -- "$staged"; error "原子替换配置引擎失败"; }
+
+    # (6) Re-hash what actually landed, while .prev is still available.
+    if [ "$(sha256sum -- "$UM_CONFIG_TXN_BIN" 2>/dev/null | awk '{print $1}')" != "$got_sha" ]; then
+        if [ -f "$prev" ]; then
+            if mv -f -- "$prev" "$UM_CONFIG_TXN_BIN"; then
+                error "配置引擎安装后摘要校验失败（已回滚到上一版）"
+            fi
+            error "配置引擎安装后摘要校验失败（回滚失败，需人工恢复 $prev）"
+        fi
+        rm -f -- "$UM_CONFIG_TXN_BIN"
+        error "配置引擎安装后摘要校验失败（已移除，无上一版可回滚）"
+    fi
+    rm -f -- "$tmpdir/$name" 2>/dev/null || true
+    info "配置引擎已安装: $UM_CONFIG_TXN_BIN ($reported, sha256 ${got_sha:0:12}…)"
+    return 0
+}
+
 # M1-A0: the client-management semantics that used to live here have moved to
 # lib/client-management.sh so that BOTH writers share exactly one copy:
 #   validate_client_name      get_reality_client_names   get_hy2_client_names
@@ -4511,6 +4684,10 @@ if has_any_installation_marker; then
 install_pkgs
 mkdir -p "/root/sbox/"
 
+# UM-G1 §7: the config engine goes in BEFORE the management plane can reach the default
+# backend, and a failure here stops the install. Ordering it this way means a host either
+# has both the engine and the default, or neither -- never the default without the engine.
+install_config_engine
 install_singbox
 echo ""
 echo ""

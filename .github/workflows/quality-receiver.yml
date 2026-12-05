@@ -46,14 +46,31 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+      # UM-G1 §7 made the Go config engine the DEFAULT backend for the privileged
+      # worker, and there is deliberately no fallback to the Shell path. The suites in
+      # this lane drive that worker for real (client.add through the transaction, then
+      # retirement), so they need the engine -- not because a test wants it, but because
+      # the production default is now what they exercise. Building it here also means
+      # these lanes measure the Go path instead of the legacy one.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: um/go.mod
+          cache-dependency-path: um/go.sum
+      - name: Build the config engine the worker defaults to
+        working-directory: um
+        run: go build -trimpath -o "$GITHUB_WORKSPACE/.ci-bin/um-config-txn" ./cmd/um-config-txn
       - name: Isolated service and renewal with real systemd credentials
         run: sudo python3 -B tests/quality-receiver-systemd-lab.py
       - name: Quality download publication and authenticated HTTP
+        env:
+          # Named explicitly so the worker's resolver does not have to find it: the suites
+          # pass SB_UM_CONFIG_TXN through to the child worker's environment.
+          SB_UM_CONFIG_TXN: ${{ github.workspace }}/.ci-bin/um-config-txn
         run: |
           sudo apt-get update -y
           sudo apt-get install -y jq openssl
           getent group sboxweb || sudo groupadd --system sboxweb
-          sudo python3 -B tests/remote-production/test_quality_distribution_linux.py
+          sudo --preserve-env=SB_UM_CONFIG_TXN python3 -B tests/remote-production/test_quality_distribution_linux.py
       - name: Installer syntax
         run: bash -n tools/quality-receiver/install.sh
 

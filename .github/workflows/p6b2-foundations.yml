@@ -34,6 +34,18 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      # UM-G1 §7: the Client worker's default backend is the Go config engine, with no
+      # Shell fallback. The Client fixture in this lane drives that worker through a real
+      # client.add (audit, backup, replace, verify), so the engine is a dependency of the
+      # lane -- and building it here means the lane measures the Go path the product
+      # actually runs, instead of the legacy path it no longer uses by default.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: um/go.mod
+          cache-dependency-path: um/go.sum
+      - name: Build the config engine the worker defaults to
+        working-directory: um
+        run: go build -trimpath -o "$GITHUB_WORKSPACE/.ci-bin/um-config-txn" ./cmd/um-config-txn
       - name: Linux authority and Client worker dependencies
         run: |
           sudo apt-get update -y
@@ -52,6 +64,11 @@ jobs:
             P6_FIXTURE_NOEXEC_DIR="$runtime" python3 tests/remote-production/test_client_fixture_exec_linux.py
           '
       - name: Actual live Monitor enrollment revocation crash concurrency and Client deletion
-        run: sudo -n python3 tests/remote-production/test_provisioning.py
+        # sudo drops the environment by default; the engine path has to survive it or the
+        # fixture fails closed at setup with a message about a missing engine rather than
+        # about the thing it was testing.
+        env:
+          SB_UM_CONFIG_TXN: ${{ github.workspace }}/.ci-bin/um-config-txn
+        run: sudo -n --preserve-env=SB_UM_CONFIG_TXN python3 tests/remote-production/test_provisioning.py
       - name: Actual identity nginx TLS systemd nft namespace and hostile burst load
         run: sudo -n python3 tests/remote-production/test_ingress.py

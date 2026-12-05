@@ -296,7 +296,12 @@ if grep -q 'SB_CONFIG_ENGINE:-go' "$ROOT/lib/client-management.sh"; then
     mkdir -p "$ORD_LIBEXEC/lib"
     sed 's/SB_CONFIG_ENGINE:-go/SB_CONFIG_ENGINE:-shell/' \
         "$ROOT/lib/client-management.sh" > "$ORD_LIBEXEC/lib/client-management.sh"
-    env "${DEPLOY_ENV[@]}" SBXCM_PREFIX="$PREFIX_ORD" \
+    # NOTE the prefix AND the state directory. A sandbox prefix redirects the file tree,
+    # but SB_CM_STATE_DIR is a separate variable with a /var/lib default; overriding only
+    # the prefix made this fixture try to create /var/lib/sbox-cm as a normal user, so the
+    # real deploy stopped long before the engine step. That was caught on Linux CI, not
+    # here -- this host never gets that far.
+    env "${DEPLOY_ENV[@]}" SBXCM_PREFIX="$PREFIX_ORD" SB_CM_STATE_DIR="$TMP/order-state" \
         SBXCM_UM_CONFIG_TXN="$ART1" \
         SBXCM_UM_CONFIG_TXN_SHA256="0000000000000000000000000000000000000000000000000000000000000000" \
         SBXCM_UM_CONFIG_TXN_VERSION="$V1" \

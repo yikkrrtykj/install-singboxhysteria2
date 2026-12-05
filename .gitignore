@@ -30,3 +30,8 @@ sc-bin/
 /um/coverage.out
 /um/cover
 /um/$cov
+
+# CI-only build outputs (never committed): the config engine built by lanes that need a
+# real worker. Keeping it out of the tree prevents a stray binary from being mistaken for
+# a reviewed artifact.
+.ci-bin/
