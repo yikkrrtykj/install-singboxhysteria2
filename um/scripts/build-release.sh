@@ -47,6 +47,15 @@ OUT="${OUT:-$ROOT/dist}"
 VERSION="${VERSION:-}"
 COMMIT="${COMMIT:-}"
 TAG="${TAG:-}"
+# Which kind of artifact this run is allowed to produce. The default is a RELEASE, because
+# the dangerous mistake is a dev build that looks like one: a Windows binary built for a
+# quick check would, under a release name, carry a weaker durability contract (see the
+# target note below) and an unauthorised architecture, and every reader would believe it
+# shipped. A dev build says so in its manifest instead, and the publish workflow refuses
+# anything that is not class `release`. Nothing else is relaxed in dev: the commit binding,
+# the tree, the worktree and the tag checks all still apply, so a dev artifact is still
+# reproducible.
+ARTIFACT_CLASS="${ARTIFACT_CLASS:-release}"
 
 usage(){
     printf 'usage: VERSION=<x.y.z[-pre]> [COMMIT=<sha>] [TAG=<component-tag>] [TARGETS="linux/amd64 linux/arm64"] %s\n' \
@@ -113,13 +122,25 @@ fi
 #    same name. Windows/amd64 is built for development, and the installer refuses it.
 #
 #    This is a whitelist, not a default: a target we did not authorise would be a binary we
-#    cannot run an acceptance test on, published under a name that implies we did.
+#    cannot run an acceptance test on, published under a name that implies we did. A dev
+#    build is the one exception, and it is an exception in NAME, not in permission: the
+#    manifest records class=dev so nothing downstream can mistake it for a release.
+case "$ARTIFACT_CLASS" in
+    release|dev) ;;
+    *) die "ARTIFACT_CLASS=$ARTIFACT_CLASS is not release or dev" ;;
+esac
 TARGETS="${TARGETS:-linux/amd64 linux/arm64}"
 [ -n "$TARGETS" ] || die "TARGETS is empty"
 for target in $TARGETS; do
     case "$target" in
         linux/amd64|linux/arm64) ;;
-        *) die "target $target is not authorised (only linux/amd64 and linux/arm64)" ;;
+        *)
+            if [ "$ARTIFACT_CLASS" = "release" ]; then
+                die "target $target is not authorised for a release (only linux/amd64 and linux/arm64)"
+            fi
+            printf '[release] dev artifact for unauthorised target %s (never publishable)\n' \
+                "$target" >&2
+            ;;
     esac
 done
 
@@ -203,10 +224,15 @@ govers="$(go version | awk '{print $3}')"
 jq -n --arg version "$VERSION" --arg commit "$COMMIT" --arg go "$govers" \
       --arg targets "$TARGETS" --arg built_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
       --arg sums "$(cat "$SUM_FILE")" --arg tree "$COMMIT_TREE" --arg tag "$TAG" \
-      --arg runtime "$SMOKE_RUNTIME" --arg static "$SMOKE_STATIC" '
+      --arg runtime "$SMOKE_RUNTIME" --arg static "$SMOKE_STATIC" \
+      --arg class "$ARTIFACT_CLASS" '
     def words($s): ($s | split(" ") | map(select(length > 0)));
     {
       schema: "um-config-txn-artifact/1",
+      # class=release is the only class a publish workflow may accept. A dev artifact is
+      # real bytes and a real digest, but it was built for a check, possibly for a target
+      # we do not ship, so it must never be installable by default.
+      class: $class,
       version: $version,
       # Source binding, all of it PROVEN by this script before compiling (see the header).
       # The installer and the trust anchor both lean on commit/tree, so they are recorded
