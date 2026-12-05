@@ -34,9 +34,15 @@ printf '===== UM-G1 RELEASE BINDING =====\n'
 command -v go >/dev/null 2>&1 || { skip 'no Go toolchain'; printf 'RELEASE_BINDING=SKIP\n'; exit 0; }
 command -v jq >/dev/null 2>&1 || { skip 'no jq'; printf 'RELEASE_BINDING=SKIP\n'; exit 0; }
 
-# The scripts bind to a git checkout. Working in a throwaway clone keeps the refusals
-# honest: a test that ran against the developer's own dirty tree would pass for the wrong
-# reason, and one that ran against the repository could be confused by unrelated commits.
+# The scripts bind to a git checkout, so the fixture is a throwaway clone: a test that ran
+# against the developer's own tree could pass for the wrong reason, and one that ran against
+# the repository itself could be confused by unrelated commits.
+#
+# The clone is then SEEDED FROM THE WORKING TREE, not from the last commit. Cloning alone
+# tests whatever was committed, so an uncommitted edit to the script under test would be
+# invisible -- the suite would report a green on code nobody was running. The seed is a
+# commit so the fixture starts clean (which the build requires), and it is deliberately
+# local and unnamed: it is not a claim about the repository, only the state being graded.
 if ! git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
     skip 'not a git checkout; the source binding cannot be exercised'
     printf 'RELEASE_BINDING=SKIP\n'; exit 0
@@ -46,6 +52,20 @@ git clone -q --no-hardlinks --shared "$ROOT" "$CLONE" 2>/dev/null \
     || { skip 'could not clone for the fixture'; printf 'RELEASE_BINDING=SKIP\n'; exit 0; }
 git -C "$CLONE" config user.name yikkrrtykj
 git -C "$CLONE" config user.email 152189277+yikkrrtykj@users.noreply.github.com
+# Copy the working-tree versions of the scripts, so what is graded is what is on disk.
+for f in um/scripts/build-release.sh um/scripts/release-notes.sh; do
+    [ -f "$ROOT/$f" ] || continue
+    mkdir -p "$CLONE/$(dirname "$f")"
+    cp -p "$ROOT/$f" "$CLONE/$f"
+done
+git -C "$CLONE" add -A
+# Not `|| true`: if the seed commit fails (an unset identity, a hook), the fixture would stay
+# dirty and every build below would be refused for a reason unrelated to the test -- and the
+# refusals would then be graded as passes. Failing here is the honest outcome.
+git -C "$CLONE" -c core.hooksPath=/dev/null commit -q --allow-empty \
+    -m "fixture: the working tree under test" >/dev/null 2>&1 \
+    || { printf '  FAIL the fixture could not be seeded from the working tree\n'
+         printf 'RELEASE_BINDING=FAIL\n'; exit 1; }
 CBUILD="$CLONE/um/scripts/build-release.sh"
 CNOTES="$CLONE/um/scripts/release-notes.sh"
 BASE_COMMIT="$(git -C "$CLONE" rev-parse HEAD)"

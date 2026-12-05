@@ -55,6 +55,7 @@ jobs:
           bash -n tests/test-config-engine-locking.sh
           bash -n tests/test-config-engine-interrupt.sh
           bash -n tests/test-config-engine-packaging.sh
+          bash -n tests/test-release-binding.sh
           bash -n um/scripts/build-release.sh
           bash -n um/scripts/release-notes.sh
           bash -n tests/test-existing-api-auth-migration.sh
@@ -318,6 +319,13 @@ jobs:
 
       - name: "Packaging (verified artifact, upgrade, rollback, uninstall, reinstall)"
         run: bash tests/test-config-engine-packaging.sh
+
+      # A digest only means something if the manifest next to it is true. This suite
+      # attacks the manifest's CLAIMS -- wrong commit, dirty tree, stale tag,
+      # unauthorised architecture, notes that overclaim -- on a throwaway clone seeded
+      # from the working tree, so what it grades is what is on disk.
+      - name: "Release binding (the manifest may not claim what the build did not prove)"
+        run: bash tests/test-release-binding.sh
 
       # The crash contract must hold on the backend that is about to become the
       # default, not only on the legacy one. This is the same suite as
