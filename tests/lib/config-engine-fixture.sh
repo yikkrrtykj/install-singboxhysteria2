@@ -25,6 +25,22 @@
 # cannot be produced: callers decide whether that is a SKIP or a FAIL. A suite whose SUBJECT
 # is the transaction must treat it as FAIL -- skipping there would report a green lane for
 # behaviour that never ran.
+# Can this directory actually EXECUTE a file? A directory can be mounted noexec, in which
+# case a build into it succeeds and every later execution fails with EACCES -- which reads
+# as "the binary is broken" rather than "the directory forbids running anything".
+probe_exec_dir() { # <dir>
+    local dir="$1" probe
+    probe="$dir/.exec-probe.$$"
+    printf '#!/bin/sh\nexit 0\n' > "$probe" 2>/dev/null || return 1
+    chmod 0755 "$probe" 2>/dev/null || { rm -f "$probe" 2>/dev/null; return 1; }
+    if "$probe" >/dev/null 2>&1; then
+        rm -f "$probe" 2>/dev/null
+        return 0
+    fi
+    rm -f "$probe" 2>/dev/null
+    return 1
+}
+
 require_config_engine() {
     local root="$1" dest="$2" cached=""
 
@@ -38,7 +54,20 @@ require_config_engine() {
     fi
 
     cached="$dest/um-config-txn"
-    mkdir -p "$dest" 2>/dev/null || return 1
+    # mkdir can fail silently as non-root when the caller's destination is under /run, and a
+    # silent failure here reads downstream as "the engine could not be built" -- naming the
+    # compiler when the real cause is a directory this process may not create. Say which.
+    if ! mkdir -p "$dest" 2>/dev/null; then
+        printf '  (cannot create the engine directory %s -- check ownership/permissions)\n' "$dest" >&2
+        return 1
+    fi
+    # The binary is executed below (version) and by every caller, so the directory must be
+    # exec-capable. /run is noexec-prone on these runners, and a build that succeeds into a
+    # noexec directory fails later as a mysterious "not executable". Probe it instead.
+    if ! probe_exec_dir "$dest"; then
+        printf '  (engine directory %s cannot execute files -- noexec mount?)\n' "$dest" >&2
+        return 1
+    fi
     # Rebuild only when the source tree is newer than the cached binary, so a suite that
     # sources this in several places does not pay for the build repeatedly. `-trimpath` keeps
     # the local path out of the binary; the version is a fixture value, never "dev", because
@@ -49,13 +78,27 @@ require_config_engine() {
         return 0
     fi
 
+    # Keep the build's own stderr: a discarded compile error turns "the fixture could not
+    # build the engine" into a message that names no cause, and the next person has to
+    # reproduce the whole lane to learn what the compiler said. The log goes to the temp
+    # dir, not to $dest, so a read-only destination does not hide the reason it failed.
+    local blog="${TMPDIR:-/tmp}/um-config-txn-build.$$.log"
     if ! ( cd "$root/um" && go build -trimpath \
             -ldflags "-s -w -X main.version=0.0.0-fixture" \
-            -o "$cached" ./cmd/um-config-txn ) >/dev/null 2>&1; then
-        printf '  (the config engine failed to build)\n' >&2
+            -o "$cached" ./cmd/um-config-txn ) 2> "$blog"; then
+        printf '  (the config engine failed to build; compiler said:\n' >&2
+        sed 's/^/     /' "$blog" >&2 2>/dev/null
+        printf '  )\n' >&2
+        rm -f "$blog" 2>/dev/null
         return 1
     fi
-    [ -x "$cached" ] || return 1
+    rm -f "$blog" 2>/dev/null
+    # A build that reported success but produced nothing runnable is its own failure mode,
+    # and it is not the same one as "the compiler failed": say which happened.
+    if [ ! -x "$cached" ]; then
+        printf '  (the engine build reported success but %s is not executable)\n' "$cached" >&2
+        return 1
+    fi
     SB_UM_CONFIG_TXN="$cached"
     export SB_UM_CONFIG_TXN
     return 0
