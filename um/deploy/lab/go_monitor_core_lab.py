@@ -397,6 +397,28 @@ class CoreLab:
         require(result.ok, "%s upload failed: %s" % (protocol, result.stderr))
         return result.size_upload
 
+    def hold_connection(self, seconds: float = 10.0):
+        """Open a real connection through the Reality inbound and keep it open.
+
+        A completed fetch cannot demonstrate `active_connections`: by the time curl
+        returns, the connection is closed and the monitor is right to report zero.
+        The payload server's /hold endpoint sends headers and then idles, so the
+        connection is genuinely in flight while the export is polled.
+
+        The caller must terminate the returned process; it is also tracked in
+        self.procs, so teardown cannot leak it.
+        """
+        curl = shutil.which("curl")
+        if not curl:
+            raise LabFailure("curl is required to hold a connection open")
+        url = "http://127.0.0.1:%d/hold?seconds=%.0f" % (
+            self.ports.http_fixture, seconds)
+        return self._spawn("hold", [
+            curl, "-sS", "--max-time", "%.0f" % (seconds + 10.0),
+            "--socks5-hostname", "127.0.0.1:%d" % self.ports.socks_reality,
+            "-o", os.devnull if os.name != "nt" else "NUL", url,
+        ])
+
     def observed(self, normalized: dict, tag: str, direction: str):
         return lab.export_observed(normalized, tag, direction)
 
@@ -566,11 +588,22 @@ def stage_lifecycle(run: CoreLab) -> dict:
     run.export(predicate=lambda doc: not doc["raw"]["monitor_stale"])
 
     # One connection, held open across two publications, then closed.
+    #
+    # The bytes come from a completed fetch (that is what "banked" means), but
+    # `active_connections` can only be observed while a connection is actually
+    # in flight -- a finished curl proves the opposite. The hold is therefore a
+    # second, concurrent connection.
     first = run.fetch("reality", 65536)
-    open_doc = run.export(timeout=30)
-    active = open_doc["raw"]["active_connections"]
-    require(active is not None and active >= 1,
-            "an in-flight connection did not appear as active (got %r)" % (active,))
+    holder = run.hold_connection(10.0)
+    try:
+        open_doc = run.export(
+            predicate=lambda doc: (doc["raw"]["active_connections"] or 0) >= 1,
+            timeout=30)
+        active = open_doc["raw"]["active_connections"]
+        require(active is not None and active >= 1,
+                "a held connection did not appear as active (got %r)" % (active,))
+    finally:
+        holder.terminate(10)
 
     closed_doc = run.export(
         predicate=lambda doc: doc["raw"]["active_connections"] == 0, timeout=45)
@@ -599,7 +632,7 @@ def stage_restart_epoch(run: CoreLab) -> dict:
     before = run.export(predicate=lambda doc: not doc["raw"]["monitor_stale"])
     first_bytes = run.fetch("reality", 131072)
     run.export(predicate=lambda doc: (lab.export_observed(
-        doc["raw"], lab.REALITY_TAG, "downlink") or 0) >= first_bytes, timeout=45)
+        doc, lab.REALITY_TAG, "downlink") or 0) >= first_bytes, timeout=45)
     epoch_before = before["raw"]["source_epoch"]
     sequence_before = before["raw"]["sequence"]
 
@@ -664,7 +697,7 @@ def stage_stale(run: CoreLab) -> dict:
     run.export(predicate=lambda doc: not doc["raw"]["monitor_stale"])
     down = run.fetch("reality", 131072)
     settled = run.export(predicate=lambda doc: (lab.export_observed(
-        doc["raw"], lab.REALITY_TAG, "downlink") or 0) >= down, timeout=45)
+        doc, lab.REALITY_TAG, "downlink") or 0) >= down, timeout=45)
     before_bytes = lab.export_observed(settled, lab.REALITY_TAG, "downlink")
 
     run.server.terminate(10)
@@ -714,7 +747,7 @@ def stage_agent_smoke(run: CoreLab) -> dict:
     run.export(predicate=lambda doc: not doc["raw"]["monitor_stale"])
     down = run.fetch("reality", 131072)
     run.export(predicate=lambda doc: (lab.export_observed(
-        doc["raw"], lab.REALITY_TAG, "downlink") or 0) >= down, timeout=45)
+        doc, lab.REALITY_TAG, "downlink") or 0) >= down, timeout=45)
 
     status = lab.run_capture(
         [run.args.agent_bin, "status", "--json"], timeout=120)
