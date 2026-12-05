@@ -348,6 +348,30 @@ class CoreLab:
             self.core.terminate(timeout)
             self.core = None
 
+    def stop_runtime(self) -> None:
+        """Tear down everything a stage started, so the next stage starts clean.
+
+        Every stage begins with start_fixtures()/start_singbox(), and both bind the
+        fixed ports in the plan. Leaving the previous stage's servers up made the
+        SECOND stage die with "Address already in use" instead of reporting its own
+        result -- one stage's failure was being reported as the next stage's failure.
+        """
+        self.stop_core()
+        for name in ("client_reality", "client_hysteria2", "server", "tls_target"):
+            process = getattr(self, name, None)
+            if process is not None:
+                try:
+                    process.terminate(10.0)
+                except Exception:  # noqa: BLE001 - teardown never masks a result
+                    pass
+                setattr(self, name, None)
+        if self.payload is not None:
+            try:
+                self.payload.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            self.payload = None
+
     # -- helpers ----------------------------------------------------------
 
     def export(self, predicate=None, timeout: float = 45.0) -> dict:
@@ -378,7 +402,7 @@ class CoreLab:
 
     def assert_privacy(self, normalized: dict) -> list:
         findings = lab.privacy_scan_export(
-            normalized["document"], normalized["raw_bytes"], SECRET_SENTINELS)
+            normalized["raw"], normalized["raw_bytes"], SECRET_SENTINELS)
         require(not findings, "export leaked: %s" % json.dumps(findings)[:800])
         return findings
 
@@ -410,8 +434,8 @@ def stage_export_fresh(run: CoreLab) -> dict:
     run.start_singbox()
     run.start_core()
 
-    document = run.export(predicate=lambda doc: not doc["document"]["monitor_stale"])
-    normalized = document["document"]
+    document = run.export(predicate=lambda doc: not doc["raw"]["monitor_stale"])
+    normalized = document["raw"]
 
     require(len(normalized["inbounds"]) == 2,
             "expected 2 inbound rows, got %d" % len(normalized["inbounds"]))
@@ -459,7 +483,7 @@ def stage_traffic_attribution(run: CoreLab) -> dict:
     run.start_singbox()
     run.start_clients()
     run.start_core()
-    run.export(predicate=lambda doc: not doc["document"]["monitor_stale"])
+    run.export(predicate=lambda doc: not doc["raw"]["monitor_stale"])
 
     # Concurrent, not sequential: both protocols carry traffic at the same time so a
     # cross-attribution bug cannot hide behind ordering.
@@ -490,25 +514,25 @@ def stage_traffic_attribution(run: CoreLab) -> dict:
         run.ledger.record(tag_of[protocol], "uplink", up, phase="main")
 
     def settled(doc) -> bool:
-        rows = doc["document"]["inbounds"]
+        rows = doc["raw"]["inbounds"]
         for protocol in results:
             tag = tag_of[protocol]
             expected_down = run.ledger.expected(tag, "downlink")
-            observed = lab.export_observed(doc["document"], tag, "downlink")
+            observed = lab.export_observed(doc, tag, "downlink")
             if observed is None or observed < expected_down:
                 return False
         return True
 
     document = run.export(predicate=settled, timeout=60)
-    rows = document["document"]["inbounds"]
+    rows = document["raw"]["inbounds"]
 
     evidence = {}
     for protocol, (down, up) in results.items():
         tag = tag_of[protocol]
         expected_down = run.ledger.expected(tag, "downlink")
         expected_up = run.ledger.expected(tag, "uplink")
-        got_down = lab.export_observed(document["document"], tag, "downlink")
-        got_up = lab.export_observed(document["document"], tag, "uplink")
+        got_down = lab.export_observed(document, tag, "downlink")
+        got_up = lab.export_observed(document, tag, "uplink")
         require(got_down is not None and got_up is not None,
                 "%s reported unavailable counters after real traffic" % tag)
         # Lower bound: at least the measured payload, never wildly more. The upper
@@ -526,9 +550,9 @@ def stage_traffic_attribution(run: CoreLab) -> dict:
         evidence[tag] = {"measured_down": expected_down, "observed_down": got_down,
                          "measured_up": expected_up, "observed_up": got_up}
 
-    require(document["document"]["counter_scope"] == "observation_epoch",
+    require(document["raw"]["counter_scope"] == "observation_epoch",
             "counter_scope moved")
-    require(document["document"]["exactness"] == "lower_bound",
+    require(document["raw"]["exactness"] == "lower_bound",
             "exactness moved")
     run.assert_privacy(document)
     return {"rows": evidence, "export_bytes": os.path.getsize(run.export_path)}
@@ -539,28 +563,28 @@ def stage_lifecycle(run: CoreLab) -> dict:
     run.start_singbox()
     run.start_clients()
     run.start_core()
-    run.export(predicate=lambda doc: not doc["document"]["monitor_stale"])
+    run.export(predicate=lambda doc: not doc["raw"]["monitor_stale"])
 
     # One connection, held open across two publications, then closed.
     first = run.fetch("reality", 65536)
     open_doc = run.export(timeout=30)
-    active = open_doc["document"]["active_connections"]
+    active = open_doc["raw"]["active_connections"]
     require(active is not None and active >= 1,
             "an in-flight connection did not appear as active (got %r)" % (active,))
 
     closed_doc = run.export(
-        predicate=lambda doc: doc["document"]["active_connections"] == 0, timeout=45)
-    banked = lab.export_observed(closed_doc["document"], lab.REALITY_TAG, "downlink")
+        predicate=lambda doc: doc["raw"]["active_connections"] == 0, timeout=45)
+    banked = lab.export_observed(closed_doc, lab.REALITY_TAG, "downlink")
     require(banked is not None and banked >= first,
             "closing a connection lost its bytes: %r < %d" % (banked, first))
 
     # A second connection must ADD to the banked total, not replace it.
     second = run.fetch("reality", 65536)
     after = run.export(
-        predicate=lambda doc: (lab.export_observed(doc["document"], lab.REALITY_TAG,
+        predicate=lambda doc: (lab.export_observed(doc, lab.REALITY_TAG,
                                                    "downlink") or 0) >= first + second,
         timeout=45)
-    total = lab.export_observed(after["document"], lab.REALITY_TAG, "downlink")
+    total = lab.export_observed(after, lab.REALITY_TAG, "downlink")
     require(total >= first + second,
             "a second connection did not add: %d < %d + %d" % (total, first, second))
     run.assert_privacy(after)
@@ -572,12 +596,12 @@ def stage_restart_epoch(run: CoreLab) -> dict:
     run.start_singbox()
     run.start_clients()
     run.start_core()
-    before = run.export(predicate=lambda doc: not doc["document"]["monitor_stale"])
+    before = run.export(predicate=lambda doc: not doc["raw"]["monitor_stale"])
     first_bytes = run.fetch("reality", 131072)
     run.export(predicate=lambda doc: (lab.export_observed(
-        doc["document"], lab.REALITY_TAG, "downlink") or 0) >= first_bytes, timeout=45)
-    epoch_before = before["document"]["source_epoch"]
-    sequence_before = before["document"]["sequence"]
+        doc["raw"], lab.REALITY_TAG, "downlink") or 0) >= first_bytes, timeout=45)
+    epoch_before = before["raw"]["source_epoch"]
+    sequence_before = before["raw"]["sequence"]
 
     run.stop_core()
     # Stop does NOT remove the file -- that is the contract (the same one the Python
@@ -609,21 +633,21 @@ def stage_restart_epoch(run: CoreLab) -> dict:
             "the previous epoch's export survived the restart's Prepare")
 
     after = run.export(timeout=45)
-    epoch_after = after["document"]["source_epoch"]
+    epoch_after = after["raw"]["source_epoch"]
     require(epoch_after != epoch_before,
             "restart reused source_epoch %r" % (epoch_before,))
     require(lab.SOURCE_EPOCH_RE.match(epoch_after),
             "source_epoch %r is not 32 lowercase hex" % (epoch_after,))
-    require(after["document"]["sequence"] < sequence_before or
-            after["document"]["sequence"] == 0,
+    require(after["raw"]["sequence"] < sequence_before or
+            after["raw"]["sequence"] == 0,
             "sequence %r did not restart for the new epoch"
-            % (after["document"]["sequence"],))
+            % (after["raw"]["sequence"],))
 
     # No cross-epoch splice: the new epoch may legitimately be stale (no batch yet)
     # but it must never report the old epoch's bytes as its own.
-    fresh = run.export(predicate=lambda doc: not doc["document"]["monitor_stale"],
+    fresh = run.export(predicate=lambda doc: not doc["raw"]["monitor_stale"],
                        timeout=60)
-    carried = lab.export_observed(fresh["document"], lab.REALITY_TAG, "downlink")
+    carried = lab.export_observed(fresh, lab.REALITY_TAG, "downlink")
     require(carried is None or carried < first_bytes + 1024,
             "the new epoch carried the old epoch's %d bytes across the restart "
             "(reported %r)" % (first_bytes, carried))
@@ -637,24 +661,24 @@ def stage_stale(run: CoreLab) -> dict:
     run.start_singbox()
     run.start_clients()
     run.start_core()
-    run.export(predicate=lambda doc: not doc["document"]["monitor_stale"])
+    run.export(predicate=lambda doc: not doc["raw"]["monitor_stale"])
     down = run.fetch("reality", 131072)
     settled = run.export(predicate=lambda doc: (lab.export_observed(
-        doc["document"], lab.REALITY_TAG, "downlink") or 0) >= down, timeout=45)
-    before_bytes = lab.export_observed(settled["document"], lab.REALITY_TAG, "downlink")
+        doc["raw"], lab.REALITY_TAG, "downlink") or 0) >= down, timeout=45)
+    before_bytes = lab.export_observed(settled, lab.REALITY_TAG, "downlink")
 
     run.server.terminate(10)
     stale = run.export(
-        predicate=lambda doc: doc["document"]["monitor_stale"], timeout=60)
-    require(stale["document"]["monitor_stale"] is True,
+        predicate=lambda doc: doc["raw"]["monitor_stale"], timeout=60)
+    require(stale["raw"]["monitor_stale"] is True,
             "stopping sing-box did not mark the export stale")
-    quality = [row["quality"] for row in stale["document"]["inbounds"]]
+    quality = [row["quality"] for row in stale["raw"]["inbounds"]]
     require(any(value != "fresh" for value in quality),
             "a stale export still claims every inbound is fresh: %r" % (quality,))
 
     # The known bytes must NOT be reset to zero: "we cannot see it any more" is not
     # "nothing happened".
-    stale_bytes = lab.export_observed(stale["document"], lab.REALITY_TAG, "downlink")
+    stale_bytes = lab.export_observed(stale, lab.REALITY_TAG, "downlink")
     if stale_bytes is not None:
         require(stale_bytes >= before_bytes,
                 "stale downgrade reduced the observed total %d -> %d"
@@ -662,8 +686,8 @@ def stage_stale(run: CoreLab) -> dict:
 
     run.start_singbox()
     recovered = run.export(
-        predicate=lambda doc: not doc["document"]["monitor_stale"], timeout=90)
-    recovered_bytes = lab.export_observed(recovered["document"], lab.REALITY_TAG,
+        predicate=lambda doc: not doc["raw"]["monitor_stale"], timeout=90)
+    recovered_bytes = lab.export_observed(recovered, lab.REALITY_TAG,
                                           "downlink")
     require(recovered_bytes is not None,
             "recovery left the counters unavailable")
@@ -687,10 +711,10 @@ def stage_agent_smoke(run: CoreLab) -> dict:
     run.start_singbox()
     run.start_clients()
     run.start_core()
-    run.export(predicate=lambda doc: not doc["document"]["monitor_stale"])
+    run.export(predicate=lambda doc: not doc["raw"]["monitor_stale"])
     down = run.fetch("reality", 131072)
     run.export(predicate=lambda doc: (lab.export_observed(
-        doc["document"], lab.REALITY_TAG, "downlink") or 0) >= down, timeout=45)
+        doc["raw"], lab.REALITY_TAG, "downlink") or 0) >= down, timeout=45)
 
     status = lab.run_capture(
         [run.args.agent_bin, "status", "--json"], timeout=120)
@@ -749,11 +773,9 @@ def main(argv: list[str] | None = None) -> int:
             results.append({"stage": name, "outcome": outcome,
                             "seconds": elapsed, "detail": detail})
             # A stage that leaves a wedged process would poison every later stage.
-            run.stop_core()
-            for process in (run.client_reality, run.client_hysteria2):
-                if process is not None:
-                    process.terminate(5.0)
-            run.client_reality = run.client_hysteria2 = None
+            # The fixtures and sing-box are torn down too: they hold fixed ports, and
+            # leaving them up turned stage 1's failure into stage 2's "address in use".
+            run.stop_runtime()
     finally:
         report = {
             "lab": "um-g2a-monitor-core",
