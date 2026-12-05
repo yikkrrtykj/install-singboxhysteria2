@@ -15,8 +15,8 @@
 |---|---|
 | `main` | `4a84b797cfe869877fad02ad69d5ef608e37844c` |
 | 分支 | `codex/um-g2a-monitor-core` |
-| 提交数 | 18（Ahead 18 / Behind 0） |
-| 变更规模 | 91 个文件，+130,828 行（含 2.66 MB 差分语料） |
+| 提交数 | 18（Ahead 18 / Behind 0），截至 `7f2ad8f4`；其后只有本文档自身的修订 |
+| 变更规模 | 91 个文件，+130,828 行（含 2.66 MB 差分语料），口径同上 |
 | Go 实现 | 15,461 行（`internal/monitorcore/*`、`cmd/um-monitor-core-lab`、`cmd/um-monitor-bench`） |
 | Go 测试 | 7,563 行 |
 | 提交身份 | `yikkrrtykj <152189277+yikkrrtykj@users.noreply.github.com>` |
@@ -237,6 +237,7 @@
 | `47576984080` | FAIL（exact head `388b9582`，文档 commit） | 仅 `race` 失败，其余六 job 全绿：`TestWriterFailureDoesNotStopTheWriter` 报 "no rate-limited failure line was emitted" |
 | `47577519984` | **PASS（`7ae77c2f`）** | 七 job 全绿，测试竞态已修 |
 | `47578330430` / `47578326350` | **PASS（exact head `7f2ad8f4`）** | 七 job 全绿；六阶段全 PASS（`sing-box 1.14.5`）；PR 全部 59 项检查绿，含被本分支跑红的 `Unified Monitor Go` 恢复 |
+| `47580238914` | **PASS（exact head `08e8bce3`，文档 commit，`workflow_dispatch`）** | 七 job 全绿；PR 该 head 上 40 项检查绿 |
 
 **第 8 次运行的定性**：这不是生产缺陷，而是**我自己写的测试有竞态**。`recordError` 先给 `Stats().Errors` 加一、再调用 sink；`stderrRecorder.write` 又刻意在追加行之前 sleep 1 ms（为了给并发用例加宽重叠窗口）。测试把"计数器动了"当成"行已经写了"，直接读快照——`-race` 的二进制更慢，测试线程正好落进这 1 ms 窗口。同一份代码在 `55583028` 上是绿的，正说明它依赖调度。
 
@@ -297,6 +298,7 @@ artifact：`um-g2a-real-protocol-artifacts`（阶段报告 + 进程日志）、`
 
 - **FAIL**：**一次**，`47576984080` 的 `race` job，原因是我自己测试的竞态（§9 已定性并修复）；修复后的 exact-head 运行结论记录在 PR #145 与 Issue #127。除这一次外，`55583028` 上的七个 job 全绿。
 - **既有工作流的回归**：`Unified Monitor Go`（`go test ./...`，默认解释器）在本分支上被四个 live-oracle 测试跑红，`main` 上是绿的。已修（§9「既有工作流被本分支跑红」），修法是让测试声明解释器前提，验收门禁不变。
+- **与本轮无关的一次抖动**：`contracts (windows-2022)` 在 `08e8bce3`（只改本文档）上失败一次，`tests/test_quality_failover.py::test_runner_switch_recovery_and_exit_touch_only_owned_group` 断言 `'' != 'Hysteria2'`。该文件不在本分支的改动范围内，同一份代码在 `7f2ad8f4` 上通过，重跑该 job 亦通过。记录在此，不据它判断任何 parity 结论。
 - **SKIP**：无。CI 对任何 `--- SKIP` 直接失败。
 - **NOT RUN**：
   - soak / 长时间资源增长；
