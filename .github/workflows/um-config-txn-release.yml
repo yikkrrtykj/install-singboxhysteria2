@@ -150,9 +150,18 @@ jobs:
             want="$(jq -r --arg n "$name" '.artifacts[] | select(.name == $n) | .sha256' um/dist/artifact.json)"
             got="$(sha256sum "um/dist/$name" | awk '{print $1}')"
             [ "$want" = "$got" ] || { echo "::error::$name digest mismatch"; exit 1; }
-            sha256sum -c <(printf '%s  %s\n' "$want" "$name") --status \
+            # Run sha256sum FROM um/dist. `-c` resolves the file names it reads relative to
+            # the working directory, not relative to the checksum file, so verifying from
+            # the repo root reports the artifact as missing even when the digest above just
+            # matched. (This step previously failed exactly that way: the manifest check
+            # passed and the checksum check then could not find the file it had hashed.)
+            ( cd um/dist && sha256sum -c <(printf '%s  %s\n' "$want" "$name") --status ) \
               || { echo "::error::$name fails sha256sum -c"; exit 1; }
           done
+          # The published SHA256SUMS is what a human or a script downloads to verify against,
+          # so it must itself verify -- in the directory that holds the bytes it names.
+          ( cd um/dist && sha256sum -c SHA256SUMS --status ) \
+            || { echo "::error::published SHA256SUMS does not verify against the artifacts"; exit 1; }
           # Both authorised architectures must be present; one artifact is not a release.
           for arch in amd64 arm64; do
             ls um/dist/um-config-txn-*-linux-$arch >/dev/null 2>&1 \
