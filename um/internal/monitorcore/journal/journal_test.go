@@ -82,15 +82,15 @@ type corpus struct {
 		} `json:"recovery"`
 	} `json:"state"`
 	Batch []struct {
-		Name     string     `json:"name"`
-		Steps    [][]any    `json:"steps"`
-		BaseTS   float64    `json:"base_ts"`
-		Seq      int64      `json:"seq"`
-		Run      string     `json:"run"`
-		Epoch    int64      `json:"epoch"`
-		Boundary string     `json:"boundary"`
-		Lines    []string   `json:"lines"`
-		Body     string     `json:"body"`
+		Name     string   `json:"name"`
+		Steps    [][]any  `json:"steps"`
+		BaseTS   float64  `json:"base_ts"`
+		Seq      int64    `json:"seq"`
+		Run      string   `json:"run"`
+		Epoch    int64    `json:"epoch"`
+		Boundary string   `json:"boundary"`
+		Lines    []string `json:"lines"`
+		Body     string   `json:"body"`
 	} `json:"-"`
 	Settle struct {
 		Cases []struct {

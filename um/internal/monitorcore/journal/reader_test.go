@@ -81,9 +81,9 @@ func seedCommitted(t *testing.T, stateDir string) Committed {
 // entry renders one journald json line.
 func entry(cursor, message string, priority any, micros int64) string {
 	obj := map[string]any{
-		"__CURSOR":            cursor,
+		"__CURSOR":             cursor,
 		"__REALTIME_TIMESTAMP": json.Number(formatInt(micros)),
-		"MESSAGE":             message,
+		"MESSAGE":              message,
 	}
 	if priority != nil {
 		obj["PRIORITY"] = priority
