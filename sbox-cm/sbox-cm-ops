@@ -355,7 +355,6 @@ _list_locked() {
     # The payload shape is unchanged -- it is what emit_ok already re-serialised, so the
     # bytes on the wire are the same either way.
     LIST_JSON="$(cm_client_inventory "$cfg" "$RESERVED_CLIENT_NAME")" || return 2
-    LIST_TRUNCATED="$(printf '%s' "$LIST_JSON" | jq -r '.truncated')"
     return 0
 }
 

@@ -25,7 +25,12 @@ if [ "$TAMPERED_SHA" != "$EXPECTED_LIB_SHA" ]; then pass 'one-byte/content drift
 
 bash -n "$LIB" && pass 'bash -n shared lib' || fail 'bash -n shared lib'
 if command -v shellcheck >/dev/null 2>&1; then
-  shellcheck -S warning "$LIB" >/dev/null 2>&1 && pass 'shellcheck shared lib' || fail 'shellcheck shared lib'
+  if sc_out="$(shellcheck -S warning "$LIB" 2>&1)"; then
+    pass 'shellcheck shared lib'
+  else
+    fail 'shellcheck shared lib'
+    printf '%s\n' "$sc_out" | sed 's/^/    /'
+  fi
 fi
 
 for fn in with_client_lock reload_running_singbox reload_health_ok restore_file_atomically new_candidate_path new_backup_path commit_server_config; do
@@ -180,7 +185,11 @@ unset SB_CONFIG_ENGINE
 
 # NO FALLBACK: a missing engine must fail, not quietly run the legacy path. A
 # silent fallback would turn a broken deployment into a successful-looking commit.
+# Both variables are read by the library function below, not by this file directly,
+# so shellcheck sees them as unused. They are set deliberately and unset after.
+# shellcheck disable=SC2034
 SB_CONFIG_ENGINE=go
+# shellcheck disable=SC2034
 SB_UM_CONFIG_TXN="$TMP/definitely-not-here"
 cand="$(make_candidate nope)"
 commit_server_config "$cand" 'test-missing-engine' >/dev/null 2>&1

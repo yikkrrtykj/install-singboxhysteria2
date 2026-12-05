@@ -108,7 +108,6 @@ shell_list() { # -> the worker's LIST_JSON on stdout
         # shellcheck source=/dev/null
         . "$LIST_FN"
         LIST_JSON=""
-        LIST_TRUNCATED=false
         _list_locked || exit $?
         printf '%s' "$LIST_JSON"
     )
