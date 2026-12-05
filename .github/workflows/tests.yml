@@ -152,6 +152,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # UM-G1 §7 made the Go config engine the worker's DEFAULT backend, so any suite
+      # that drives the worker's read/mutation paths needs the engine present. These
+      # lanes build it themselves where they need it (tests/lib/config-engine-fixture.sh
+      # requires a Go toolchain), which is why the toolchain is installed here even
+      # though nothing in this job runs `go` directly.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: um/go.mod
+          cache-dependency-path: um/go.sum
+
       - name: Install test dependencies
         run: |
           sudo apt-get update -y
