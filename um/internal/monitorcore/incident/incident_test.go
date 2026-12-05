@@ -2,9 +2,8 @@ package incident
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/internal/corpusdigest"
 	"math"
 	"os"
 	"os/exec"
@@ -128,12 +127,11 @@ func TestIncidentProvenance(t *testing.T) {
 	c := loadIncidentCorpus(t)
 	repo := filepath.Join("..", "..", "..", "..")
 	for rel, want := range c.Provenance.Sources {
-		raw, err := os.ReadFile(filepath.Join(repo, "monitor-v2", filepath.FromSlash(rel)))
+		got, err := corpusdigest.SourceDigest(filepath.Join(repo, "monitor-v2", filepath.FromSlash(rel)))
 		if err != nil {
 			t.Fatalf("read oracle source %s: %v", rel, err)
 		}
-		sum := sha256.Sum256(raw)
-		if got := hex.EncodeToString(sum[:]); got != want {
+		if got != want {
 			t.Fatalf("%s changed since the corpus was generated; regenerate "+
 				"testdata/incidentcases.json", rel)
 		}

@@ -2960,19 +2960,19 @@
   ]
  },
  "provenance": {
-  "python": "3.13.14",
+  "python": "3.13",
   "sources": {
-   "journal_reader/classifier.py": "63012fa4f5fff54d1fb3ecf5c0d5fa38b7d6dc7edddd56bf304f10bed0a0af45",
-   "journal_reader/codes.py": "8b26cda1831e0bb09b98c8b7c2dabaa2ad5a6d65e2ba6ec0de282f5c6339822b",
-   "journal_reader/cursor.py": "e19368e7dd516c897a55b2f046e911bdea273a54ce75977c908d89a0797e7d7e",
-   "journal_reader/eligibility.py": "bf06c33266e22be3bfc1707f8de1b1049fb99413bb027cf6af758ec342ad15c0",
-   "journal_reader/fingerprint.py": "62d5374517ce727c576bee76401a15903de885ae916d255e30a812ae23d56338",
-   "journal_reader/ingest_contract.py": "ee8bad2eeaf5c8732732f32cd07ebbdd4cdf4cc02ce8c3475270269d7c57701f",
-   "journal_reader/journal_time.py": "084784e66a949fb66c5af35d394e6d4e0810b005b43c36aafb66dc30068dc0a6",
-   "journal_reader/normalize.py": "4336c5ba160c547eb41dddd2a824895874fa60e4dc932f8a9614fdf58953fee8",
-   "journal_reader/reader.py": "80573b89a86a0f2f99200a5340cfc1a4bc22d677681b90801146ad28386c3f8f",
-   "journal_reader/schema.py": "2f2fbb1f6af5d029fc0e863842e84b18df14e6a2b132b883aa12e399cc28a5ca",
-   "journal_reader/state.py": "8642e32a45b73f851a4fb575d06827312fb68e34ec710be4d2c4ec73582d8c9e"
+   "journal_reader/classifier.py": "dffb253a89fa7c32bb4ee58d86e90218df47c113791d22918f4da52aab180bc7",
+   "journal_reader/codes.py": "562d4003c691dcfaaac24d4ffe42508fe6666de6c89c1d0bb8a4e35813041b2b",
+   "journal_reader/cursor.py": "d8d8cd47c417c247c684422f2a146f758b838ecfe3117bfa03b22de16e22b2d2",
+   "journal_reader/eligibility.py": "040104ef78280c48a27b717245ffe5f5b1b4dd79bfb2b65f0e7f3f16ab140d24",
+   "journal_reader/fingerprint.py": "c70b590c5ddc2a63ab4ff609bb1d5eadaea5af811a0da33f47cd1a0767e35187",
+   "journal_reader/ingest_contract.py": "d437579e1bf8d07842f49b45da77877217abeb893ba2101476c29b541a73fbb7",
+   "journal_reader/journal_time.py": "5fecf4583b372bb2da445121dd46798479ca2a2300a16fa7175fc858e4cfc26f",
+   "journal_reader/normalize.py": "a2268e3055aa8db4f7d3f9fd044609f225cc36730929afbc14210d8c37e144c1",
+   "journal_reader/reader.py": "e09222e596c2477ce4f9cf38f9dc52579d8127335ba7930339964dae791cf22f",
+   "journal_reader/schema.py": "8c27d8c7af5b16a9c9fffbf9728748f62586ebcddafedc238dbefbb7a1ca9d82",
+   "journal_reader/state.py": "25659a07167d7137f7ead24dfd8b5b860a36ace58e68a64c9e05b8829895c0ab"
   }
  },
  "schema": {

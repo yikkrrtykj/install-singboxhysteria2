@@ -229,12 +229,34 @@ case("truncated-fixed32", b"\x0d\x00", "fixed32 with one byte present")
 case("unsupported-wire-type", b"\x0b", "wire type 3 (group start) is not supported")
 
 
+def source_digest(path):
+    """SHA-256 of the oracle source's LOGICAL bytes.
+
+    A checkout can rewrite line endings -- core.autocrlf turns the committed LF
+    blob into a CRLF working tree -- so hashing raw bytes would make the recorded
+    digest a property of the developer's git configuration rather than a property
+    of the oracle. CRLF is folded to LF first. The Go verifier applies the same
+    rule (internal/monitorcore/internal/corpusdigest), so the two cannot drift.
+    """
+    with open(path, "rb") as handle:
+        return hashlib.sha256(handle.read().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def emit(text):
+    """Write the corpus as LF bytes on every platform.
+
+    sys.stdout is in text mode, so Windows would translate "\n" to "\r\n" and
+    the golden would stop being byte-identical to the one CI produces.
+    """
+    sys.stdout.buffer.write(text.encode("ascii") + b"\n")
+
+
 def main():
     document = {
         "generator": "monitor-v2/api_bridge/proto_wire.py",
         "cases": CASES,
     }
-    sys.stdout.write(json.dumps(document, indent=2, sort_keys=True, ensure_ascii=True) + "\n")
+    emit(json.dumps(document, indent=2, sort_keys=True, ensure_ascii=True))
     return 0
 
 

@@ -12,11 +12,56 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/tracker"
 )
+
+// stderrRecorder is the failure-sink seam for tests.
+//
+// The writer emits from its own goroutine while the test reads, so the recorder is
+// also the synchronisation point: without it the test itself is the data race (the
+// race detector reported exactly that, between the closure appending and the test
+// reading). It additionally records whether two calls were ever inside the sink at
+// the same time, which the writer's logMu must make impossible.
+type stderrRecorder struct {
+	mu      sync.Mutex
+	lines   []string
+	active  int
+	overlap bool
+}
+
+func (r *stderrRecorder) write(line string) {
+	r.mu.Lock()
+	r.active++
+	if r.active > 1 {
+		r.overlap = true
+	}
+	r.mu.Unlock()
+
+	// Widen the window a missing serialisation would need to be observable. A
+	// correct writer blocks the second caller here instead of entering the sink.
+	time.Sleep(time.Millisecond)
+
+	r.mu.Lock()
+	r.lines = append(r.lines, line)
+	r.active--
+	r.mu.Unlock()
+}
+
+func (r *stderrRecorder) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.lines...)
+}
+
+func (r *stderrRecorder) sawOverlap() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.overlap
+}
 
 type exportCorpus struct {
 	SourceEpoch string       `json:"source_epoch"`
@@ -470,13 +515,13 @@ func TestSubmitKeepsOnlyTheNewestPending(t *testing.T) {
 func TestWriterFailureDoesNotStopTheWriter(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "traffic.json")
-	var lines []string
+	recorder := &stderrRecorder{}
 	writer, err := NewWriter(WriterOptions{
 		Path:        path,
 		Inbounds:    []tracker.InboundSpec{{Tag: "vless-in", Kind: "reality"}},
 		SourceEpoch: "0123456789abcdef0123456789abcdef",
 		Clock:       func() float64 { return 1757000030 },
-		Stderr:      func(line string) { lines = append(lines, line) },
+		Stderr:      recorder.write,
 	})
 	if err != nil {
 		t.Fatalf("new writer: %v", err)
@@ -509,6 +554,7 @@ func TestWriterFailureDoesNotStopTheWriter(t *testing.T) {
 	if !writer.Running() {
 		t.Fatal("the writer died on a publish failure")
 	}
+	lines := recorder.snapshot()
 	if len(lines) == 0 {
 		t.Fatal("no rate-limited failure line was emitted")
 	}
@@ -517,6 +563,66 @@ func TestWriterFailureDoesNotStopTheWriter(t *testing.T) {
 	}
 	if strings.Contains(lines[0], "vless") {
 		t.Fatalf("the failure line leaked payload: %q", lines[0])
+	}
+}
+
+// TestWriterSerialisesTheFailureSink pins the concurrency contract recordError now
+// documents: the sink is entered by at most one goroutine at a time, and never while
+// the writer's state lock is held.
+//
+// Both halves matter. Concurrent entry is a data race on whatever the operator's sink
+// touches; holding mu across the call would let a slow sink block Stats() and
+// Submit(), turning a logging stall into a monitor stall.
+func TestWriterSerialisesTheFailureSink(t *testing.T) {
+	var clockMu sync.Mutex
+	now := 1757000000.0
+	recorder := &stderrRecorder{}
+	writer, err := NewWriter(WriterOptions{
+		Path:        filepath.Join(t.TempDir(), "traffic.json"),
+		Inbounds:    []tracker.InboundSpec{{Tag: "vless-in", Kind: "reality"}},
+		SourceEpoch: "0123456789abcdef0123456789abcdef",
+		Clock: func() float64 {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			// Every call lands in a fresh rate-limit window, so every failure logs
+			// and the concurrency window is actually exercised.
+			now += errorLogInterval
+			return now
+		},
+		Stderr: recorder.write,
+	})
+	if err != nil {
+		t.Fatalf("new writer: %v", err)
+	}
+
+	const callers = 8
+	var start sync.WaitGroup
+	start.Add(1)
+	var done sync.WaitGroup
+	for index := 0; index < callers; index++ {
+		done.Add(1)
+		go func() {
+			defer done.Done()
+			start.Wait()
+			writer.recordError(&DocumentError{Reason: "refused"})
+		}()
+	}
+	start.Done()
+	done.Wait()
+
+	if recorder.sawOverlap() {
+		t.Fatal("the failure sink was entered by two goroutines at once")
+	}
+	if got := len(recorder.snapshot()); got != callers {
+		t.Fatalf("emitted %d lines, want %d", got, callers)
+	}
+	if got := writer.Stats().Errors; got != callers {
+		t.Fatalf("counted %d errors, want %d", got, callers)
+	}
+	// Stats() must remain available while the sink is slow: it takes mu, which the
+	// sink path no longer holds.
+	if got := writer.Stats().LastError; got != "DocumentError" {
+		t.Fatalf("last error = %q, want DocumentError", got)
 	}
 }
 

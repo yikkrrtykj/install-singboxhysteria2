@@ -590,11 +590,31 @@ def encode_nonfinite(value):
     return value
 
 
+def source_digest(path):
+    """SHA-256 of the oracle source's LOGICAL bytes.
+
+    A checkout can rewrite line endings -- core.autocrlf turns the committed LF
+    blob into a CRLF working tree -- so hashing raw bytes would make the recorded
+    digest a property of the developer's git configuration rather than a property
+    of the oracle. CRLF is folded to LF first. The Go verifier applies the same
+    rule (internal/monitorcore/internal/corpusdigest), so the two cannot drift.
+    """
+    with open(path, "rb") as handle:
+        return hashlib.sha256(handle.read().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def emit(text):
+    """Write the corpus as LF bytes on every platform.
+
+    sys.stdout is in text mode, so Windows would translate "\n" to "\r\n" and
+    the golden would stop being byte-identical to the one CI produces.
+    """
+    sys.stdout.buffer.write(text.encode("ascii") + b"\n")
+
+
 def main():
-    hashes = {}
-    for rel in SOURCES:
-        with open(os.path.join(REPO, "monitor-v2", rel), "rb") as handle:
-            hashes[rel] = hashlib.sha256(handle.read()).hexdigest()
+    hashes = {rel: source_digest(os.path.join(REPO, "monitor-v2", rel))
+              for rel in SOURCES}
     cases = []
     for item in scenarios() + refusals():
         bundle = item["bundle"]
@@ -610,12 +630,11 @@ def main():
             },
         })
     corpus = {
-        "provenance": {"python": sys.version.split()[0], "sources": hashes},
+        "provenance": {"python": "%d.%d" % sys.version_info[:2], "sources": hashes},
         "vocab": vocab(),
         "cases": cases,
     }
-    json.dump(corpus, sys.stdout, indent=1, sort_keys=True, ensure_ascii=True)
-    sys.stdout.write("\n")
+    emit(json.dumps(corpus, indent=1, sort_keys=True, ensure_ascii=True))
 
 
 if __name__ == "__main__":

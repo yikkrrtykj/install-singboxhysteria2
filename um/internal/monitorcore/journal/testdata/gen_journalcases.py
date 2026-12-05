@@ -565,17 +565,35 @@ SOURCES = [
 
 
 def hashes():
-    out = {}
-    for rel in SOURCES:
-        path = os.path.join(REPO, "monitor-v2", rel)
-        with open(path, "rb") as fh:
-            out[rel] = hashlib.sha256(fh.read()).hexdigest()
-    return out
+    return {rel: source_digest(os.path.join(REPO, "monitor-v2", rel))
+            for rel in SOURCES}
+
+
+def source_digest(path):
+    """SHA-256 of the oracle source's LOGICAL bytes.
+
+    A checkout can rewrite line endings -- core.autocrlf turns the committed LF
+    blob into a CRLF working tree -- so hashing raw bytes would make the recorded
+    digest a property of the developer's git configuration rather than a property
+    of the oracle. CRLF is folded to LF first. The Go verifier applies the same
+    rule (internal/monitorcore/internal/corpusdigest), so the two cannot drift.
+    """
+    with open(path, "rb") as handle:
+        return hashlib.sha256(handle.read().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def emit(text):
+    """Write the corpus as LF bytes on every platform.
+
+    sys.stdout is in text mode, so Windows would translate "\n" to "\r\n" and
+    the golden would stop being byte-identical to the one CI produces.
+    """
+    sys.stdout.buffer.write(text.encode("ascii") + b"\n")
 
 
 def main():
     corpus = {
-        "provenance": {"python": sys.version.split()[0], "sources": hashes()},
+        "provenance": {"python": "%d.%d" % sys.version_info[:2], "sources": hashes()},
         "cursor": gen_cursor(),
         "text": gen_text(),
         "schema": gen_schema(),
@@ -583,8 +601,7 @@ def main():
         "batch": gen_batch(),
         "settle": gen_settle(),
     }
-    json.dump(corpus, sys.stdout, indent=1, sort_keys=True, ensure_ascii=True)
-    sys.stdout.write("\n")
+    emit(json.dumps(corpus, indent=1, sort_keys=True, ensure_ascii=True))
 
 
 if __name__ == "__main__":

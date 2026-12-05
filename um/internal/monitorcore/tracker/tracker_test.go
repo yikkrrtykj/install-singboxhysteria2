@@ -29,14 +29,13 @@ package tracker
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/internal/corpusdigest"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/pyval"
 )
 
@@ -271,13 +270,12 @@ func TestCorpusMatchesLiveOracle(t *testing.T) {
 	// repository root is four levels up. A wrong depth here would silently skip
 	// the staleness check, so a missing file is a failure, not a shrug.
 	collectorPath := filepath.Join("..", "..", "..", "..", "monitor-v2", "collector.py")
-	raw, readErr := os.ReadFile(collectorPath)
-	if readErr != nil {
-		t.Fatalf("read oracle source at %s: %v", collectorPath, readErr)
-	}
 	{
-		sum := sha256.Sum256(raw)
-		if have := hex.EncodeToString(sum[:]); have != golden.Oracle.CollectorSHA256 {
+		have, digestErr := corpusdigest.SourceDigest(collectorPath)
+		if digestErr != nil {
+			t.Fatalf("read oracle source at %s: %v", collectorPath, digestErr)
+		}
+		if have != golden.Oracle.CollectorSHA256 {
 			t.Fatalf("golden is stale: it was recorded against collector.py %s but the tree has %s\n"+
 				"regenerate with: python3 testdata/oracle.py --write-golden",
 				golden.Oracle.CollectorSHA256, have)

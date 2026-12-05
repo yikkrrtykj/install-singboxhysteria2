@@ -1,7 +1,7 @@
 {
   "oracle": {
-    "collector_sha256": "53be21ca67d5e6f4691eb2984a3dfebaf806ffafbcc29f2b28e014752d456c49",
-    "python": "3.13.14",
+    "collector_sha256": "ec6a92ee647057e29105b27c3b295c37d96f22912289aac268a48367660e2e85",
+    "python": "3.13",
     "runtime": "monitor-v2/collector.py"
   },
   "snapshots": [

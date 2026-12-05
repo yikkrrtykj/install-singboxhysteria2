@@ -15,7 +15,7 @@ import (
 // TestSamplerUnavailableWithoutAStore: if the store will not open, no goroutine is
 // started at all. A sampler that spun anyway would retry a broken disk forever.
 func TestSamplerUnavailableWithoutAStore(t *testing.T) {
-	dir := t.TempDir()
+	dir := secureTempRoot(t)
 	// A regular file where the store's directory must go makes Open fail.
 	if err := os.WriteFile(filepath.Join(dir, "host-evidence"), []byte("x"), 0o600); err != nil {
 		t.Fatalf("block the store root: %v", err)
@@ -38,7 +38,7 @@ func TestSamplerUnavailableWithoutAStore(t *testing.T) {
 // TestSamplerEvidenceReportsRefusal: a read that cannot happen is an UNAVAILABLE
 // window inside the report, not an error out of it.
 func TestSamplerEvidenceReportsRefusal(t *testing.T) {
-	sampler := NewSampler(t.TempDir(), fixedClock)
+	sampler := NewSampler(secureTempRoot(t), fixedClock)
 	// Never started, so the store is closed and Window returns ErrStoreUnavailable.
 	evidence := sampler.Evidence("incident-1", storeEpoch-100, storeEpoch)
 	if evidence.Availability != "unavailable" {
@@ -62,7 +62,7 @@ func TestSamplerEvidenceReportsRefusal(t *testing.T) {
 // TestSamplerRecordsAndStops drives one real loop over a fixture /proc tree: the
 // first cycle runs immediately, so the test does not have to wait a cadence.
 func TestSamplerRecordsAndStops(t *testing.T) {
-	dir := t.TempDir()
+	dir := secureTempRoot(t)
 	root := t.TempDir()
 	writeFixture(t, root, map[string]*string{
 		"boot":            textPointer("01234567-89ab-cdef-0123-456789abcdef\n"),

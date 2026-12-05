@@ -340,21 +340,51 @@ def encode_nonfinite(value):
     return value
 
 
+def source_digest(path):
+    """SHA-256 of the oracle source's LOGICAL bytes.
+
+    A checkout can rewrite line endings -- core.autocrlf turns the committed LF
+    blob into a CRLF working tree -- so hashing raw bytes would make the recorded
+    digest a property of the developer's git configuration rather than a property
+    of the oracle. CRLF is folded to LF first. The Go verifier applies the same
+    rule (internal/monitorcore/internal/corpusdigest), so the two cannot drift.
+    """
+    with open(path, "rb") as handle:
+        return hashlib.sha256(handle.read().replace(b"\r\n", b"\n")).hexdigest()
+
+
+def emit(text):
+    """Write the corpus as LF bytes on every platform.
+
+    sys.stdout is in text mode, so Windows would translate "\n" to "\r\n" and
+    the golden would stop being byte-identical to the one CI produces.
+    """
+    sys.stdout.buffer.write(text.encode("ascii") + b"\n")
+
+
 def main():
-    hashes = {}
-    for rel in SOURCES:
-        with open(os.path.join(REPO, "monitor-v2", rel), "rb") as handle:
-            hashes[rel] = hashlib.sha256(handle.read()).hexdigest()
+    hashes = {rel: source_digest(os.path.join(REPO, "monitor-v2", rel))
+              for rel in SOURCES}
 
     readers = []
     for case in reader_cases():
+        rows = sample_rows(case)
+        # disk_percent is os.statvfs(data_dir) -- a live measurement of the host
+        # that ran the generator, not a function of the fixture. Storing it would
+        # make the corpus unreproducible: a Windows generator records null (no
+        # statvfs) where a Linux one records a percentage, and two Linux hosts
+        # disagree by a few bytes because their free-space figures differ. The
+        # column is therefore excluded here and pinned live instead, by
+        # TestDiskPercentMatchesStatfs. The Go comparison deletes the same column.
+        for row in rows:
+            row.pop("disk_percent", None)
         readers.append({"name": case["name"],
                         "files": case["files"],
                         "files_second": case.get("files_second"),
                         "systemctl": case["systemctl"],
                         "epochs": case["epochs"],
                         "run": case["run"],
-                        "rows": sample_rows(case)})
+                        "rows": rows})
 
     summaries = []
     for case in summarize_cases():
@@ -363,7 +393,13 @@ def main():
         summaries.append(dict(case, summary=result))
 
     corpus = {
-        "provenance": {"python": sys.version.split()[0], "sources": hashes},
+        "provenance": {
+            "python": "%d.%d" % sys.version_info[:2],
+            "sources": hashes,
+            # Named, not silently absent: a reader of this file must be able to tell
+            # a column that was dropped on purpose from one that was forgotten.
+            "excluded": {"readers.rows": ["disk_percent"]},
+        },
         "constants": {"cadence": oracle.CADENCE, "retention": oracle.RETENTION,
                       "max_rows": oracle.MAX_ROWS, "read_limit": oracle.READ_LIMIT,
                       "max_gap": oracle.MAX_GAP, "states": sorted(oracle.STATES),
@@ -373,9 +409,8 @@ def main():
         "summaries": summaries,
         "valid": valid_cases(),
     }
-    json.dump(encode_nonfinite(corpus), sys.stdout, indent=1, sort_keys=True,
-              ensure_ascii=True)
-    sys.stdout.write("\n")
+    emit(json.dumps(encode_nonfinite(corpus), indent=1, sort_keys=True,
+                    ensure_ascii=True))
 
 
 if __name__ == "__main__":

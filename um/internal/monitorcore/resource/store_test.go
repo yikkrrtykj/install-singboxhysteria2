@@ -47,11 +47,34 @@ func storeRow(epoch float64) Row {
 
 func fixedClock() float64 { return storeEpoch }
 
+// secureTempRoot returns a fresh data directory that already satisfies the store's
+// own admission rule: mode exactly 0700 and owned by this process.
+//
+// t.TempDir() cannot be used directly as the data directory. Go creates each
+// per-call directory with 0777&^umask, so on a Linux runner it is 0755 and the
+// store refuses it -- correctly, since "a world-readable evidence directory is a
+// privacy defect". On Windows the POSIX check does not run, which is why the suite
+// passed there and failed on every Ubuntu baseline. The fixture is therefore built
+// to the same standard the product demands, instead of relaxing the product.
+func secureTempRoot(t *testing.T) string {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatalf("mkdir data dir: %v", err)
+	}
+	// Mkdir's mode is masked by the umask; the store compares the mode exactly, so
+	// set it rather than assume it.
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatalf("chmod data dir: %v", err)
+	}
+	return root
+}
+
 // openTempStore opens a store under a fresh temp dir and fails the test if it will
 // not open. The caller closes it.
 func openTempStore(t *testing.T, clock func() float64) *Store {
 	t.Helper()
-	store := NewStore(t.TempDir(), clock)
+	store := NewStore(secureTempRoot(t), clock)
 	if err := store.Open(); err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -141,7 +164,7 @@ func TestStoreFreshSchemaMatchesOracle(t *testing.T) {
 // TestStoreReopenAdoptsExistingDatabase is the continuity case: the second process
 // must read what the first one wrote.
 func TestStoreReopenAdoptsExistingDatabase(t *testing.T) {
-	dir := t.TempDir()
+	dir := secureTempRoot(t)
 	first := NewStore(dir, fixedClock)
 	if err := first.Open(); err != nil {
 		t.Fatalf("first open: %v", err)
@@ -203,7 +226,7 @@ func TestStoreRefusesForeignSchema(t *testing.T) {
 	}
 	for _, item := range cases {
 		t.Run(item.name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := secureTempRoot(t)
 			path := filepath.Join(dir, "host-evidence", "host.sqlite3")
 			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				t.Fatalf("mkdir: %v", err)
@@ -219,6 +242,12 @@ func TestStoreRefusesForeignSchema(t *testing.T) {
 				}
 			}
 			conn.Close()
+			// The driver creates the file 0666&^umask. Without this the POSIX mode
+			// check would refuse the fixture before the schema check ran, and the
+			// test would pass while proving nothing about the schema wall.
+			if err := os.Chmod(path, 0o600); err != nil {
+				t.Fatalf("chmod foreign db: %v", err)
+			}
 			before := fileDigest(t, path)
 
 			store := NewStore(dir, fixedClock)
@@ -236,7 +265,7 @@ func TestStoreRefusesForeignSchema(t *testing.T) {
 // TestStoreRefusesNonDatabase covers the case where the file is not SQLite at all:
 // the schema check must not be reached by trusting the extension.
 func TestStoreRefusesNonDatabase(t *testing.T) {
-	dir := t.TempDir()
+	dir := secureTempRoot(t)
 	path := filepath.Join(dir, "host-evidence", "host.sqlite3")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
@@ -444,7 +473,7 @@ func TestStoreRefusesInvalidRow(t *testing.T) {
 // TestStoreUnavailableAfterClose: the two entry points report the closed store rather
 // than panicking or reopening behind the caller's back.
 func TestStoreUnavailableAfterClose(t *testing.T) {
-	store := NewStore(t.TempDir(), fixedClock)
+	store := NewStore(secureTempRoot(t), fixedClock)
 	if err := store.Open(); err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -462,6 +491,30 @@ func TestStoreUnavailableAfterClose(t *testing.T) {
 	}
 }
 
+// TestStoreRefusesPublicDataDir pins the POSIX half of checkPath: a data directory
+// another user can read is refused BEFORE anything is created. Without this the mode
+// branch only ever executes on CI, where a regression looks like a fixture problem.
+func TestStoreRefusesPublicDataDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the mode and owner checks are POSIX-only")
+	}
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	store := NewStore(dir, fixedClock)
+	if err := store.Open(); err == nil {
+		store.Close()
+		t.Fatal("a world-readable data directory was accepted")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "host-evidence")); !os.IsNotExist(err) {
+		t.Error("the store created its directory before refusing the mode")
+	}
+}
+
 // TestStoreRefusesSymlinkedRoot is POSIX-only by necessity: creating a symlink on
 // Windows needs a privilege the test runner does not have, and the check it exercises
 // only exists on POSIX.
@@ -469,7 +522,7 @@ func TestStoreRefusesSymlinkedRoot(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink creation needs a privilege the Windows runner lacks")
 	}
-	dir := t.TempDir()
+	dir := secureTempRoot(t)
 	real := filepath.Join(dir, "real")
 	if err := os.Mkdir(real, 0o700); err != nil {
 		t.Fatalf("mkdir: %v", err)
@@ -525,7 +578,7 @@ func pythonStore(t *testing.T, mode, dataDir string, extra ...string) string {
 		t.Fatalf("repo root: %v", err)
 	}
 	script := strings.Replace(pythonStoreScript, "%CLOCK%", "1757000000.0", 1)
-	path := filepath.Join(t.TempDir(), "drive_oracle_store.py")
+	path := filepath.Join(secureTempRoot(t), "drive_oracle_store.py")
 	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
 		t.Fatalf("write script: %v", err)
 	}
@@ -545,7 +598,7 @@ func pythonStore(t *testing.T, mode, dataDir string, extra ...string) string {
 
 // TestStoreReadsPythonDatabase is §8's "Go must read a legal Python database".
 func TestStoreReadsPythonDatabase(t *testing.T) {
-	dir := t.TempDir()
+	dir := secureTempRoot(t)
 	rows := []map[string]any{
 		storeRowDocument(storeRow(storeEpoch)),
 		storeRowDocument(storeRow(storeEpoch + 10)),
@@ -579,7 +632,7 @@ func TestStoreReadsPythonDatabase(t *testing.T) {
 // valid()/window() must accept what Go stored, which is what makes the two
 // interchangeable during a cutover.
 func TestStoreWritesPythonReadableDatabase(t *testing.T) {
-	dir := t.TempDir()
+	dir := secureTempRoot(t)
 	store := NewStore(dir, fixedClock)
 	if err := store.Open(); err != nil {
 		t.Fatalf("open: %v", err)

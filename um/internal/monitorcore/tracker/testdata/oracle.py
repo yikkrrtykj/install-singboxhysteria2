@@ -44,11 +44,15 @@ def canonical(value):
 
 
 def sha256_of(path):
-    digest = hashlib.sha256()
+    """SHA-256 of the oracle source's LOGICAL bytes.
+
+    CRLF is folded to LF before hashing: a checkout with core.autocrlf=true turns
+    the committed LF blob into a CRLF working tree, and the digest must describe
+    the oracle rather than the developer's git configuration. The Go verifier
+    applies the same rule (internal/monitorcore/internal/corpusdigest).
+    """
     with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(65536), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+        return hashlib.sha256(handle.read().replace(b"\r\n", b"\n")).hexdigest()
 
 
 def replay(corpus):
@@ -80,7 +84,7 @@ def main():
         "oracle": {
             "runtime": "monitor-v2/collector.py",
             "collector_sha256": sha256_of(os.path.join(MONITOR, "collector.py")),
-            "python": "%d.%d.%d" % sys.version_info[:3],
+            "python": "%d.%d" % sys.version_info[:2],
         },
         "snapshots": replay(corpus),
     }
@@ -92,7 +96,9 @@ def main():
         sys.stderr.write("wrote %s (%d snapshots)\n" % (GOLDEN, len(document["snapshots"])))
         return 0
 
-    sys.stdout.write(text)
+    # LF bytes, not text mode: Windows would translate "\n" to "\r\n" and the
+    # comparison with the LF golden would fail on the machine that generated it.
+    sys.stdout.buffer.write(text.encode("ascii"))
     return 0
 
 

@@ -3,9 +3,8 @@ package resource
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/internal/corpusdigest"
 	"math"
 	"os"
 	"os/exec"
@@ -20,6 +19,10 @@ type resourceCorpus struct {
 	Provenance struct {
 		Python  string            `json:"python"`
 		Sources map[string]string `json:"sources"`
+		// Excluded names the columns the generator deliberately dropped. It is
+		// decoded rather than ignored so a future regeneration cannot widen the
+		// exclusions without a test failing.
+		Excluded map[string][]string `json:"excluded"`
 	} `json:"provenance"`
 	Constants struct {
 		Cadence   float64  `json:"cadence"`
@@ -198,15 +201,21 @@ func TestResourceProvenance(t *testing.T) {
 	c := loadResourceCorpus(t)
 	repo := filepath.Join("..", "..", "..", "..")
 	for rel, want := range c.Provenance.Sources {
-		raw, err := os.ReadFile(filepath.Join(repo, "monitor-v2", filepath.FromSlash(rel)))
+		got, err := corpusdigest.SourceDigest(filepath.Join(repo, "monitor-v2", filepath.FromSlash(rel)))
 		if err != nil {
 			t.Fatalf("read oracle source %s: %v", rel, err)
 		}
-		sum := sha256.Sum256(raw)
-		if got := hex.EncodeToString(sum[:]); got != want {
+		if got != want {
 			t.Fatalf("%s changed since the corpus was generated; regenerate "+
 				"testdata/resourcecases.json", rel)
 		}
+	}
+	// Exactly one column may be excluded, and it must be the live statvfs reading.
+	// Anything else would be a hole in the parity claim, so the set is pinned here
+	// instead of being trusted.
+	if len(c.Provenance.Excluded) != 1 || len(c.Provenance.Excluded["readers.rows"]) != 1 ||
+		c.Provenance.Excluded["readers.rows"][0] != "disk_percent" {
+		t.Fatalf("unexpected exclusions in the corpus: %v", c.Provenance.Excluded)
 	}
 }
 

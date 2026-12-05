@@ -1,8 +1,6 @@
 package journal
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/internal/corpusdigest"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/pyval"
 )
 
@@ -193,12 +192,11 @@ func TestProvenanceMatchesCheckout(t *testing.T) {
 	}
 	repo := filepath.Join("..", "..", "..", "..")
 	for rel, want := range c.Provenance.Sources {
-		raw, err := os.ReadFile(filepath.Join(repo, "monitor-v2", filepath.FromSlash(rel)))
+		got, err := corpusdigest.SourceDigest(filepath.Join(repo, "monitor-v2", filepath.FromSlash(rel)))
 		if err != nil {
 			t.Fatalf("read oracle source %s: %v", rel, err)
 		}
-		sum := sha256.Sum256(raw)
-		if got := hex.EncodeToString(sum[:]); got != want {
+		if got != want {
 			t.Fatalf("%s changed since the corpus was generated\n  corpus: %s\n  tree:   %s\nregenerate testdata/journalcases.json with gen_journalcases.py",
 				rel, want, got)
 		}

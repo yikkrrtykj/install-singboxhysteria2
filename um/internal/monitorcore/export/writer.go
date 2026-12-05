@@ -80,8 +80,19 @@ type Writer struct {
 	lastError    string
 	lastErrorLog float64
 
+	// logMu serialises the failure sink. recordError can be reached from the
+	// writer goroutine AND from a direct Publish caller, so without this the seam
+	// could be entered twice at once -- an unsynchronised writer there is a data
+	// race on the caller's sink, and the race detector found exactly that.
+	//
+	// It is deliberately NOT mu: holding mu across an arbitrary callback would let
+	// a slow sink block Stats() and Submit(), turning a logging stall into a
+	// monitor stall.
+	logMu sync.Mutex
+
 	// stderr receives the rate-limited failure line. It is a seam so a test can
-	// assert the line contains no payload and no path.
+	// assert the line contains no payload and no path. Calls are serialised by
+	// logMu, so an implementation does not have to be goroutine-safe.
 	stderr func(string)
 }
 
@@ -327,8 +338,13 @@ func (w *Writer) recordError(err error) {
 	if shouldLog {
 		// No payload, no path, no exception text: journal hygiene, and the file
 		// may be blocked by a transient condition that retries will fix.
+		//
+		// logMu, not mu: the sink is called from at most one goroutine at a time,
+		// and never while the writer's own state lock is held.
+		w.logMu.Lock()
 		w.stderr("monitor traffic export: publish failed (" + kind +
 			"); dashboard and collector unaffected\n")
+		w.logMu.Unlock()
 	}
 }
 
