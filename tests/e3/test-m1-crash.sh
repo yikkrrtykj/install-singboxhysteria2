@@ -40,6 +40,23 @@ export SB_CM_LIB_DIR="$ROOT/lib"
 export SBOX_CM_TEST_SANDBOX=1
 export MOCK_SB_ACTIVE=1 MOCK_RELOAD=ok MOCK_RELOAD_COUNTER="$TMP/reload.count"
 
+# UM-G1 §7: this suite kills the shell AT each commit phase, but the phase it reaches
+# first -- the candidate audit -- is a step the Go engine now owns, and it runs BEFORE
+# any phase boundary. Without the engine the audit refuses, no journal phase is ever
+# reached, and every assertion below reads an empty journal: the suite reports 14
+# failures that describe a missing binary rather than a crash-safety defect. Providing
+# the engine keeps the subject of this suite -- where the kill lands and what disk holds
+# afterwards -- on the path a real install takes. Pinning SB_CONFIG_ENGINE=shell would
+# instead stop testing the shipped backend, which is the thing this suite exists to
+# prove survives SIGKILL.
+# shellcheck source=../lib/config-engine-fixture.sh
+. "$ROOT/tests/lib/config-engine-fixture.sh"
+require_config_engine "$ROOT" "$TMP/engine" || {
+    printf '  FAIL the config engine the default backend needs could not be built\n'
+    printf '\nPASS=%d FAIL=%d SKIP=%d\nE3_M1_CRASH=FAIL\n' "$PASS" "$FAIL" "$SKIP"
+    exit 1
+}
+
 SHIM="$TMP/shim"; mkdir -p "$SHIM"
 REAL_FLOCK="$(command -v flock 2>/dev/null || true)"
 if [ -z "$REAL_FLOCK" ]; then
