@@ -150,8 +150,15 @@ else
 fi
 if command -v shellcheck >/dev/null 2>&1; then
     for f in "$WORKER" "$INSTALLER" "$STATE_LIB"; do
-        shellcheck -S warning "$f" >/dev/null 2>&1 && pass "shellcheck ${f#$ROOT/}" \
-            || fail "shellcheck ${f#$ROOT/}"
+        # A swallowed diagnostic is a diagnostic that costs a CI cycle to recover: an
+        # earlier run of this loop failed with nothing but the file name, because both
+        # streams went to /dev/null. Keep the output on failure.
+        if sc_out="$(shellcheck -S warning "$f" 2>&1)"; then
+            pass "shellcheck ${f#$ROOT/}"
+        else
+            fail "shellcheck ${f#$ROOT/}"
+            printf '%s\n' "$sc_out" | sed 's/^/    /'
+        fi
     done
 else
     skip 'shellcheck missing'

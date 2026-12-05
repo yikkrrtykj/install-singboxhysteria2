@@ -40,6 +40,20 @@ export SB_CM_STATE_DIR="$SB/state"
 export SB_CM_LIB_DIR="$ROOT/lib"
 export SBOX_CM_TEST_SANDBOX=1
 
+# UM-G1 §7: client.list / add / delete / export / bundle now run through the Go config
+# engine, which is the product's default backend. Without it every list assertion here
+# reads `null` from a command that refused -- the suite would be measuring a refusal as if
+# it were an inventory. Providing the engine keeps these assertions on the shipped path;
+# pinning SB_CONFIG_ENGINE=shell would instead re-pin the suite to the backend the product
+# no longer defaults to, and would stop testing the path a real install takes.
+# shellcheck source=../lib/config-engine-fixture.sh
+. "$ROOT/tests/lib/config-engine-fixture.sh"
+require_config_engine "$ROOT" "$TMP/engine" || {
+    printf '  FAIL the config engine the default backend needs could not be built\n'
+    printf '\nPASS=%d FAIL=%d SKIP=%d\nE3_M1_WORKER=FAIL\n' "$PASS" "$FAIL" "$SKIP"
+    exit 1
+}
+
 SHIM="$TMP/shim"
 mkdir -p "$SHIM"
 

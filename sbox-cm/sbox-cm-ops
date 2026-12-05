@@ -346,45 +346,15 @@ op_management_status() {
 
 # ------------------------------------------------------------- list --
 _list_locked() {
-    local cfg="$SB_SERVER_CONFIG" rn hn ann total
+    local cfg="$SB_SERVER_CONFIG"
     [ -f "$cfg" ] || return 2
     jq empty "$cfg" >/dev/null 2>&1 || return 2
-
-    rn="$(get_reality_client_names "$cfg" | tr -d '\011')"
-    hn="$(get_hy2_client_names "$cfg" | tr -d '\011')"
-    ann="$(
-        {
-            printf '%s\n' "$rn" | sed '/^$/d' | sed 's/$/\tR/'
-            printf '%s\n' "$hn" | sed '/^$/d' | sed 's/$/\tH/'
-        } | sort | awk -F'\t' '
-            { name=$1
-              if (name != prev) {
-                  if (prev != "") print prev "\t" r "\t" h
-                  prev=name; r=0; h=0
-              }
-              if ($2=="R") r=1; else if ($2=="H") h=1
-            }
-            END { if (prev != "") print prev "\t" r "\t" h }
-        '
-    )"
-    total="$(printf '%s\n' "$ann" | sed '/^$/d' | wc -l | tr -d ' ')"
-    LIST_TRUNCATED=false
-    if [ "${total:-0}" -gt 1000 ]; then
-        ann="$(printf '%s\n' "$ann" | sed '/^$/d' | head -n 1000)"
-        LIST_TRUNCATED=true
-    fi
-    LIST_JSON="$(printf '%s\n' "$ann" | sed '/^$/d' \
-        | jq -R -s --arg reserved "$RESERVED_CLIENT_NAME" --argjson trunc "$LIST_TRUNCATED" '
-            split("\n") | map(select(length>0))
-            | map(split("\t") | {
-                  name: .[0],
-                  protocols: ((if .[1]=="1" then ["reality"] else [] end)
-                              + (if .[2]=="1" then ["hy2"] else [] end)),
-                  reserved: (.[0]==$reserved),
-                  mutable: (.[0]!=$reserved),
-                  source: "untracked"
-              })
-            | {clients: ., truncated: $trunc}')"
+    # The merge, the byte-order sort and the 1000-name cap live in ONE place now:
+    # cm_client_inventory delegates to the engine in go mode and keeps the jq/sort/awk
+    # pipeline in shell mode, so the two backends cannot disagree about the inventory.
+    # The payload shape is unchanged -- it is what emit_ok already re-serialised, so the
+    # bytes on the wire are the same either way.
+    LIST_JSON="$(cm_client_inventory "$cfg" "$RESERVED_CLIENT_NAME")" || return 2
     return 0
 }
 
@@ -838,21 +808,59 @@ _delete_locked() {
 # Map a failed commit_server_config onto the M1 failure matrix (F4–F8). The
 # engine has already journalled every phase it entered (via w_journal_hook);
 # journal retention is decided here (W_JOURNAL_KEEP) and acted on in err_exit.
+#
+# `reload_performed` is what separates the two ways a transaction can reach the
+# rollback phase, and reporting the wrong one sends the operator to the wrong
+# subsystem. A rollback with NO reload is the unverified-replace path: the bytes
+# moved, the step could not confirm them, and the orchestrator restored the
+# backup without ever touching the running service. Saying "reload/健康检查失败"
+# there would blame the service for a disk-level outcome.
 _commit_failed() { # <op-label>
     local op_label="$1" phase="${CM_TX_PHASE:-}" rollback_ok="${CM_TX_ROLLBACK_OK:-null}"
+    local reloaded="${CM_TX_RELOAD_PERFORMED:-false}"
     case "$phase" in
         candidate|check)
             cm_last_tx_set "${GEN:-0}" "$op_label" "rejected"
             err_exit rejected E_CANDIDATE_REJECTED "$phase" false "candidate 审计或 sing-box check 失败" "${CM_TX_BACKUP_PATH:-}" ;;
         backup|replace)
+            # Both phases precede any reload and the orchestrator has already checked the
+            # live bytes, so "系统完好" is a measured claim here, not an assumption.
             cm_last_tx_set "${GEN:-0}" "$op_label" "rejected"
             err_exit rejected E_COMMIT_FAILED "$phase" true "备份或原子替换失败（系统完好）" "${CM_TX_BACKUP_PATH:-}" ;;
         rollback_manual)
+            # Covers three distinct facts -- an unverified replace whose restore failed,
+            # an unverifiable live file, and a failed reload whose rollback did not
+            # complete -- and they are told apart by reload_performed.
             W_JOURNAL_KEEP=true
             cm_degraded_set manual_intervention "rollback failed or unconfirmed"
             cm_last_tx_set "${GEN:-0}" "$op_label" "manual_intervention"
-            err_exit manual_intervention E_MANUAL_INTERVENTION "$phase" false "回滚后仍无法确认健康，需人工介入" "${CM_TX_BACKUP_PATH:-}" ;;
-        rollback|reload|health)
+            if [ "$reloaded" = "true" ]; then
+                err_exit manual_intervention E_MANUAL_INTERVENTION "$phase" false "回滚后仍无法确认健康，需人工介入" "${CM_TX_BACKUP_PATH:-}"
+            fi
+            err_exit manual_intervention E_MANUAL_INTERVENTION "$phase" false "替换结果未通过验证或无法确认，且回滚恢复失败，需人工介入" "${CM_TX_BACKUP_PATH:-}" ;;
+        rollback)
+            if [ "$reloaded" != "true" ]; then
+                # Unverified replace, already restored. Nothing was reloaded, so the
+                # previous runtime is still the one in memory: disk and memory agree
+                # again and the system is back where it started.
+                if [ "$rollback_ok" = "true" ]; then
+                    cm_last_tx_set "${GEN:-0}" "$op_label" "rolled_back"
+                    err_exit rolled_back E_COMMIT_FAILED "$phase" true "替换结果未通过验证，已回滚到上一份配置（服务未重载）" "${CM_TX_BACKUP_PATH:-}"
+                fi
+                W_JOURNAL_KEEP=true
+                cm_degraded_set manual_intervention "unverified replace and rollback restore failed"
+                cm_last_tx_set "${GEN:-0}" "$op_label" "manual_intervention"
+                err_exit manual_intervention E_MANUAL_INTERVENTION "$phase" false "替换结果未通过验证，且回滚恢复失败，需人工介入" "${CM_TX_BACKUP_PATH:-}"
+            fi
+            if [ "$rollback_ok" = "true" ]; then
+                cm_last_tx_set "${GEN:-0}" "$op_label" "rolled_back"
+                err_exit rolled_back E_ROLLED_BACK "$phase" true "reload/健康检查失败，已自动回滚" "${CM_TX_BACKUP_PATH:-}"
+            fi
+            W_JOURNAL_KEEP=true
+            cm_degraded_set manual_intervention "rollback unconfirmed"
+            cm_last_tx_set "${GEN:-0}" "$op_label" "manual_intervention"
+            err_exit manual_intervention E_MANUAL_INTERVENTION "$phase" false "回滚未确认，需人工介入" "${CM_TX_BACKUP_PATH:-}" ;;
+        reload|health)
             if [ "$rollback_ok" = "true" ]; then
                 cm_last_tx_set "${GEN:-0}" "$op_label" "rolled_back"
                 err_exit rolled_back E_ROLLED_BACK "$phase" true "reload/健康检查失败，已自动回滚" "${CM_TX_BACKUP_PATH:-}"

@@ -556,6 +556,24 @@ class ProvisioningTests(unittest.TestCase):
         return root
 
     def setup_client_worker(self, exec_root=None):
+        # UM-G1 §7: the privileged worker's DEFAULT backend is the Go config engine, and
+        # there is deliberately no Shell fallback. These tests drive that worker for real
+        # -- client.add goes through the audit, backup, replace, verify steps -- so they
+        # need an engine. That is not a concession to the tests: it is what the production
+        # default now does, and running them without it would silently revert them to
+        # measuring the legacy path the product no longer uses by default.
+        #
+        # SB_UM_CONFIG_TXN comes from the lane (the workflow builds it). Requiring it here
+        # makes the dependency explicit instead of letting the resolver hunt for a binary
+        # and fail later at the candidate stage, where the error names the config rather
+        # than the missing engine.
+        if not os.environ.get('SB_UM_CONFIG_TXN'):
+            # NOT a skip. This suite's contract is "no skipped acceptance" (see __main__),
+            # and a skipped client fixture would report a green lane for behaviour that was
+            # never exercised -- the exact degradation the suite exists to prevent.
+            self.fail('SB_UM_CONFIG_TXN is not set: the worker defaults to the Go config '
+                      'engine and this fixture must not drive it without one. The lane is '
+                      'expected to build the engine and pass SB_UM_CONFIG_TXN through.')
         if exec_root is None:
             exec_root = ProvisioningTests.new_client_fixture_exec_dir(self)
         self.client_fixture_exec_root = exec_root

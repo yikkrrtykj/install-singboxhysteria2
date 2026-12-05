@@ -79,6 +79,18 @@ export SB_CLIENTS_DIR="$SB/clients"
 export SB_LOCK_FILE="$SB/config.lock"
 export SBOX_CM_TEST_SANDBOX=1
 
+# UM-G1 §7: the Mihomo renderer is the Go engine by default, and a refusal emits ZERO
+# bytes. Without an engine every assertion below would be comparing an EMPTY file -- and
+# the ones phrased as "grep -q ... && fail" would PASS on nothing, which is how "空不等于
+# 相等" turns a broken lane green. The engine is built here so the bytes under test are
+# the ones the product actually emits.
+# shellcheck source=../lib/config-engine-fixture.sh
+. "$ROOT/tests/lib/config-engine-fixture.sh"
+require_config_engine "$ROOT" "$TMP/engine" || {
+    printf '  FAIL the config engine the default backend needs could not be built\n'
+    printf '\nM4_RENDERER=FAIL\n'; exit 1
+}
+
 cat > "$SB_STATE_FILE" <<'STATE'
 SERVER_IP='203.0.113.7'
 PUBLIC_KEY='PUBKEYfixture000000000000000000000000000000000000'

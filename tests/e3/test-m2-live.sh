@@ -156,6 +156,20 @@ systemctl enable --now sing-box >/dev/null 2>&1
 printf '0\n' > "$FIX/reload.count"
 
 # privileged helper: the REAL installer, then enable the socket.
+#
+# UM-G1 §7: a real install now ships the config engine, because the worker's default
+# backend IS that engine and there is no Shell fallback -- and this suite installs for
+# real, with no sandbox prefix, so the installer is production-strict here. Supplying one
+# is therefore part of what "install the helper" means now, not a test convenience; the
+# M1 suite next door does the same. Building it from this tree keeps the assertions below
+# on the Go path the product actually runs.
+# shellcheck source=../lib/config-engine-fixture.sh
+. "$ROOT/tests/lib/config-engine-fixture.sh"
+require_config_engine_for_install "$ROOT" "$FIX/engine" || {
+    fail 'the config engine the installer now requires could not be built'
+    printf '\nE3_M2_LIVE=FAIL\n'; exit 1
+}
+
 "$ROOT/sbox-cm/deploy/install-sbox-cm.sh" install >/dev/null 2>&1 \
     || { fail 'sbox-cm installer failed'; printf '\nE3_M2_LIVE=FAIL\n'; exit 1; }
 # The B-5 suite may have run earlier on this runner and left its ledger and

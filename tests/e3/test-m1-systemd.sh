@@ -257,7 +257,35 @@ sum(){ sha256sum "$1" 2>/dev/null | awk '{print $1}'; }
 reload_count(){ cat "$FIX/reload.count" 2>/dev/null || printf 0; }
 
 # -------------------------------------------------------------------- install --
+# UM-G1 §7: a real install must ship the config engine, because the worker's default
+# backend IS that engine and there is no Shell fallback. This suite installs for real (no
+# sandbox prefix), so it has to supply one -- and building it here means the RPC assertions
+# below run against the Go path the product actually uses, rather than the legacy path that
+# is now only a rollback and an oracle.
+#
+# The digest is computed from the just-built binary: that is exactly the trust model of a
+# sandbox-free install ("the caller pinned these bytes"), and the version comes from the
+# binary's own release stamp. Neither value is trusted from a download.
+# shellcheck source=../lib/config-engine-fixture.sh
+. "$ROOT/tests/lib/config-engine-fixture.sh"
+require_config_engine_for_install "$ROOT" "$FIX/engine" || {
+    fail 'the config engine the installer now requires could not be built'
+    printf '\nE3_M1_SYSTEMD=FAIL\n'; exit 1
+}
+
 "$INSTALLER" install >/dev/null 2>&1 || { fail 'installer failed'; printf '\nE3_M1_SYSTEMD=FAIL\n'; exit 1; }
+# The default backend is only real if the binary is where the resolver looks. Asserting it
+# here is what separates "installed" from "installed something the worker can run".
+[ -x /usr/local/lib/sbox-cm/um-config-txn ] \
+    || { fail 'the installed tree has no config engine'; printf '\nE3_M1_SYSTEMD=FAIL\n'; exit 1; }
+pass 'installer installed the config engine next to the worker'
+# SBXCM_UM_CONFIG_TXN_SHA256 is assigned inside require_config_engine_for_install and
+# exported, so the shell can see it even though shellcheck cannot follow it through the
+# sourced helper.
+# shellcheck disable=SC2154
+[ "$(sha256sum /usr/local/lib/sbox-cm/um-config-txn | awk '{print $1}')" = "$SBXCM_UM_CONFIG_TXN_SHA256" ] \
+    && pass 'the installed engine is the artifact that was pinned' \
+    || fail 'the installed engine is not the pinned artifact'
 pass 'installer installed the real units'
 systemctl enable --now sbox-cm.socket >/dev/null 2>&1 || { fail 'socket enable failed'; printf '\nE3_M1_SYSTEMD=FAIL\n'; exit 1; }
 

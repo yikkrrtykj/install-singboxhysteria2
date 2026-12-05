@@ -25,7 +25,12 @@ if [ "$TAMPERED_SHA" != "$EXPECTED_LIB_SHA" ]; then pass 'one-byte/content drift
 
 bash -n "$LIB" && pass 'bash -n shared lib' || fail 'bash -n shared lib'
 if command -v shellcheck >/dev/null 2>&1; then
-  shellcheck -S warning "$LIB" >/dev/null 2>&1 && pass 'shellcheck shared lib' || fail 'shellcheck shared lib'
+  if sc_out="$(shellcheck -S warning "$LIB" 2>&1)"; then
+    pass 'shellcheck shared lib'
+  else
+    fail 'shellcheck shared lib'
+    printf '%s\n' "$sc_out" | sed 's/^/    /'
+  fi
 fi
 
 for fn in with_client_lock reload_running_singbox reload_health_ok restore_file_atomically new_candidate_path new_backup_path commit_server_config; do
@@ -74,6 +79,18 @@ sleep(){ :; }
 # installed AFTER sourcing or the library's real audit would win. The M0 suite
 # intentionally exercises the commit/rollback mechanics with a neutral audit.
 candidate_problems(){ return 0; }
+
+# UM-G1 §7 makes `go` the default backend. THAT IS NOT EXERCISED HERE, and the reason is
+# structural rather than convenient: this suite neutralises the audit by replacing the
+# Shell function above, while the Go engine performs its own audit in a child process that
+# cannot see this stub. A suite whose subject is the ORCHESTRATION -- lock, journal,
+# reload, rollback -- therefore has to name the backend whose steps those stubs govern.
+#
+# The selector itself is still tested below, and the Go path is compared against this one
+# step for step in tests/test-config-engine-adapter.sh, which runs with a real engine.
+# Pinning it here is the honest option: pretending the Go backend ran, with the audit
+# stubbed out, would report parity that was never measured.
+SB_CONFIG_ENGINE=shell
 
 write_live(){
   printf '{"inbounds":[],"value":"old"}\n' > "$SB_SERVER_CONFIG"
@@ -151,6 +168,41 @@ printf '%s\n' "$res" | jq -e '
   .rollback_ok == false and
   .health_verified == false
 ' >/dev/null && pass 'manual-intervention structured result does not claim rollback success' || fail 'manual-intervention structured result falsely claims success'
+
+printf '\n== UM-G1-B: the backend selector fails closed ==\n'
+# These two cases are the whole safety argument for the selector, and neither needs
+# a Go toolchain: the point is what happens when the engine CANNOT run.
+write_live
+before="$(sha256sum "$SB_SERVER_CONFIG" | awk '{print $1}')"
+
+SB_CONFIG_ENGINE=garbage
+cand="$(make_candidate nope)"
+commit_server_config "$cand" 'test-bad-selector' >/dev/null 2>&1
+assert_rc 1 $? 'an unrecognised SB_CONFIG_ENGINE fails the commit'
+assert_rc "$before" "$(sha256sum "$SB_SERVER_CONFIG" | awk '{print $1}')" \
+  'an unrecognised SB_CONFIG_ENGINE leaves the live config untouched'
+unset SB_CONFIG_ENGINE
+
+# NO FALLBACK: a missing engine must fail, not quietly run the legacy path. A
+# silent fallback would turn a broken deployment into a successful-looking commit.
+# Both variables are read by the library function below, not by this file directly,
+# so shellcheck sees them as unused. They are set deliberately and unset after.
+# shellcheck disable=SC2034
+SB_CONFIG_ENGINE=go
+# shellcheck disable=SC2034
+SB_UM_CONFIG_TXN="$TMP/definitely-not-here"
+cand="$(make_candidate nope)"
+commit_server_config "$cand" 'test-missing-engine' >/dev/null 2>&1
+assert_rc 1 $? 'a missing Go engine fails the commit instead of falling back'
+assert_rc "$before" "$(sha256sum "$SB_SERVER_CONFIG" | awk '{print $1}')" \
+  'a missing Go engine leaves the live config untouched'
+unset SB_UM_CONFIG_TXN SB_CONFIG_ENGINE
+
+# UM-G1 §7: the selector is the ONLY switch, and its default is now GO. The engine is
+# installed from a digest-pinned published artifact, so an absent binary is a broken
+# install rather than the normal case -- and a component that nothing calls by default
+# would only ever be exercised by this suite.
+assert_rc "go" "$(cm_config_engine_mode)" 'the default backend is now go'
 
 printf '\nPASS=%d FAIL=%d\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

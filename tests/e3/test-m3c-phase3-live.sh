@@ -54,6 +54,15 @@ ExecReload=/bin/true
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload; systemctl enable --now sing-box.service >/dev/null 2>&1
+# UM-G1 §7: the real installer now ships the config engine and refuses a production install
+# without one. Same treatment as phase 2 immediately upstream: built from this tree, so the
+# lane runs the backend the product actually uses.
+# shellcheck source=../lib/config-engine-fixture.sh
+. "$ROOT/tests/lib/config-engine-fixture.sh"
+require_config_engine_for_install "$ROOT" "$FIX/engine" || {
+    fail 'the config engine the installer now requires could not be built'
+    exit 1
+}
 "$INSTALLER" install >/dev/null 2>&1 || { fail 'real helper install failed'; exit 1; }
 systemctl stop sbox-cm.socket sbox-cm.service >/dev/null 2>&1 || true
 rm -rf -- "$STATE" /run/sbox-cm; mkdir -p "$STATE"; chmod 0700 "$STATE"

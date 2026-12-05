@@ -59,6 +59,16 @@ export SB_CLIENT_MANAGEMENT_LIB="$HERE/../lib/client-management.sh"
 # flock(1) shim: no-op where util-linux flock exists (Linux/CI), enables the
 # fail-closed lock and concurrency tests on platforms without it (e.g. MSYS2).
 . "$HERE/lib/mock-flock.sh"
+# UM-G1 §7: the default backend is the Go config engine and there is no Shell fallback, so a
+# suite that commits configuration now drives the engine. Providing a local build keeps these
+# suites on the SHIPPED path; pinning SB_CONFIG_ENGINE=shell here instead would quietly move
+# them back to measuring the implementation the product no longer defaults to.
+# shellcheck source=lib/config-engine-fixture.sh
+. "$HERE/lib/config-engine-fixture.sh"
+require_config_engine "$HERE/.." "$TMP/ci-engine" || {
+    printf '  FAIL the config engine the default backend needs could not be built\n'
+    printf 'SUMMARY=FAIL\n'; exit 1
+}
 
 mkdir -p "$SANDBOX" "$TMP/bin"
 # Mock sing-box: check validates JSON (fails when the fail-flag file exists);
@@ -497,14 +507,72 @@ MOCK_JQ_FAIL_IDENTITY=1 add_client "jq-broken" > "$TMP/c21.add" 2>&1
 assert_rc 1 $? "add_client fail-closed when identity jq errors"
 candidate="$SB_SANDBOX_CONFIG.c21-candidate"
 cp "$SB_SANDBOX_CONFIG" "$candidate"
-MOCK_JQ_FAIL_IDENTITY=1 commit_server_config "$candidate" "c21" > "$TMP/c21.commit" 2>&1
-assert_rc 1 $? "commit_server_config fail-closed when identity jq errors"
-assert_grep '结构审计执行失败' "$TMP/c21.commit" "commit error reason stated"
+# Pinned to the Shell backend ON PURPOSE. The wrapper below breaks jq, and jq is
+# what the SHELL implementation parses the identity program with; the Go engine
+# audits in-process and never runs jq, so under the default backend this case
+# would "pass" a valid candidate while claiming to prove a failure that was
+# never injected. Naming the backend makes the assertion true -- and it keeps
+# the Shell path covered, which still matters because Shell is the declared
+# rollback and compatibility oracle. The Go side of the same guarantee is C21b.
+( export SB_CONFIG_ENGINE=shell; export MOCK_JQ_FAIL_IDENTITY=1
+  commit_server_config "$candidate" "c21" > "$TMP/c21.commit" 2>&1 )
+assert_rc 1 $? "commit_server_config fail-closed when identity jq errors (shell)"
+assert_grep '结构审计执行失败' "$TMP/c21.commit" "commit error reason stated (shell)"
 if [ ! -e "$candidate" ]; then pass "candidate cleaned up after audit failure"; else fail "candidate left behind"; fi
 after_add="$(sha256sum "$SB_SANDBOX_CONFIG" | awk '{print $1}')"
 if [ "$before_add" = "$after_add" ]; then pass "live config untouched by failed-audit transaction"; else fail "live config mutated during audit failure"; fi
 unset -f jq
 unset MOCK_JQ_FAIL_IDENTITY
+
+section "regression C21b: audit failure is fail-closed on the DEFAULT backend too"
+# C21 proves the SHELL backend checks an audit's exit code. The product now
+# DEFAULTS to the Go engine, and that engine audits in-process, so the guarantee
+# needs its own evidence on this side rather than being assumed to carry over.
+# Two injectors, because the failure can arrive two ways: the engine cannot be
+# run at all, or it runs and its answer cannot be trusted. Both must leave the
+# live config untouched and the candidate removed.
+write_old_config; write_state_file
+migrate_legacy_clients >/dev/null 2>&1
+before_go="$(sha256sum "$SB_SANDBOX_CONFIG" | awk '{print $1}')"
+
+# (a) the engine is missing: no Shell fallback may quietly answer instead.
+candidate_go="$SB_SANDBOX_CONFIG.c21b-candidate"
+cp "$SB_SANDBOX_CONFIG" "$candidate_go"
+( export SB_UM_CONFIG_TXN="" SBXCM_TEST_SANDBOX=1
+  commit_server_config "$candidate_go" "c21b-missing" > "$TMP/c21b.missing" 2>&1 )
+assert_rc 1 $? "commit fails closed when the default backend's engine is unavailable"
+assert_grep '配置引擎不可用' "$TMP/c21b.missing" "missing-engine refusal names the engine"
+assert_no_grep '不需要配置引擎\|回退\|fallback' "$TMP/c21b.missing" "missing engine does not fall back to Shell"
+if [ ! -e "$candidate_go" ]; then pass "candidate cleaned up when the engine was unavailable"; else fail "candidate left behind (no engine)"; fi
+
+# (b) the engine runs but reports an unusable result (rc 1 is "failure", not
+# "refused"): the audit boundary must treat it as a failure, never as OK.
+REAL_ENGINE="${SB_UM_CONFIG_TXN:?}"
+shim_dir="$TMP/c21b-shim"; mkdir -p "$shim_dir"
+cat > "$shim_dir/um-config-txn" <<'SHIM'
+#!/usr/bin/env bash
+# A stand-in engine that answers correctly except for its audit verdict, which
+# it reports as an unusable failure. Deliberately NOT a hard-coded success: the
+# point is that the caller must distrust a bad rc rather than a bad stdout.
+if [ "${1:-}" = "audit" ]; then
+    printf 'shim: audit could not be completed\n' >&2
+    exit 1
+fi
+exec "${REAL_ENGINE_FOR_SHIM:?}" "$@"
+SHIM
+chmod +x "$shim_dir/um-config-txn"
+candidate_go="$SB_SANDBOX_CONFIG.c21b-candidate2"
+cp "$SB_SANDBOX_CONFIG" "$candidate_go"
+( export SB_UM_CONFIG_TXN="$shim_dir/um-config-txn" SBXCM_TEST_SANDBOX=1
+  export REAL_ENGINE_FOR_SHIM="$REAL_ENGINE"
+  commit_server_config "$candidate_go" "c21b-badrc" > "$TMP/c21b.badrc" 2>&1 )
+assert_rc 1 $? "commit fails closed when the engine's audit cannot be completed"
+assert_grep '结构审计执行失败' "$TMP/c21b.badrc" "engine audit failure is reported as an audit failure"
+assert_no_grep '一致性检查通过' "$TMP/c21b.badrc" "an unusable audit is never reported as a pass"
+if [ ! -e "$candidate_go" ]; then pass "candidate cleaned up after engine audit failure"; else fail "candidate left behind (bad rc)"; fi
+
+after_go="$(sha256sum "$SB_SANDBOX_CONFIG" | awk '{print $1}')"
+if [ "$before_go" = "$after_go" ]; then pass "live config untouched by both default-backend audit failures"; else fail "live config mutated during a default-backend audit failure"; fi
 
 section "regression C22: migration on bad structure must FAIL"
 printf '{}\n' > "$SB_SANDBOX_CONFIG"

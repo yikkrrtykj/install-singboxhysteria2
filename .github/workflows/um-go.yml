@@ -678,6 +678,64 @@ jobs:
   # The 1.7 series is asserted rather than assumed. If Ubuntu moves to a jq whose
   # behaviour the engine was not checked against, this job fails with the re-measure
   # instruction instead of quietly certifying a binary production no longer runs.
+  # The deployable artifacts, built for the ONLY targets the product supports. This job
+  # does not publish anything: publishing is a release decision. What it proves is that
+  # the artifacts the installer expects can be produced from a clean checkout, that they
+  # name their own version, and that the manifest they ship with verifies them.
+  config-engine-release:
+    name: config engine (release artifacts)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: 'https://proxy.golang.org,direct'
+      GOSUMDB: 'sum.golang.org'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: true
+          cache-dependency-path: um/go.sum
+
+      # A version that cannot collide with a real release, so a CI artifact can never be
+      # mistaken for a published one.
+      - name: Build the supported Linux artifacts
+        env:
+          VERSION: 0.0.0-ci.${{ github.sha }}
+          TARGETS: linux/amd64 linux/arm64
+        run: bash um/scripts/build-release.sh
+
+      - name: The manifest verifies the artifacts it ships with
+        run: |
+          cd um/dist
+          sha256sum -c SHA256SUMS
+          # Non-vacuity: the manifest must describe BOTH supported targets, not just the
+          # one this runner happens to build.
+          jq -e '[.artifacts[].name] | length == 2' artifact.json
+          jq -e '[.artifacts[].name] | any(contains("linux-amd64"))' artifact.json
+          jq -e '[.artifacts[].name] | any(contains("linux-arm64"))' artifact.json
+          jq -e '.version | startswith("0.0.0-ci.")' artifact.json
+          jq -e '.commit | length == 40' artifact.json
+
+      - name: A tampered artifact must fail verification
+        run: |
+          cd um/dist
+          f="$(ls um-config-txn-*-linux-amd64)"
+          printf 'x' >> "$f"
+          if sha256sum -c SHA256SUMS >/dev/null 2>&1; then
+            echo "a tampered artifact still verified"; exit 1
+          fi
+          echo "tampered artifact rejected"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: um-config-txn-ci
+          path: um/dist/
+          retention-days: 7
+
   config-engine-production-jq:
     name: config engine (production jq conformance)
     runs-on: ubuntu-24.04

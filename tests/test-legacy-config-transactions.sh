@@ -127,6 +127,16 @@ export SB_SELF_CERT_CERT="$SANDBOX/self-cert/cert.pem"
 # flock(1) shim: no-op where util-linux flock exists (Linux/CI), enables the lock
 # fail-closed + concurrency regressions on platforms without it (e.g. MSYS2).
 . "$HERE/lib/mock-flock.sh"
+# UM-G1 §7: the default backend is the Go config engine and there is no Shell fallback, so a
+# suite that commits configuration now drives the engine. Providing a local build keeps these
+# suites on the SHIPPED path; pinning SB_CONFIG_ENGINE=shell here instead would quietly move
+# them back to measuring the implementation the product no longer defaults to.
+# shellcheck source=lib/config-engine-fixture.sh
+. "$HERE/lib/config-engine-fixture.sh"
+require_config_engine "$HERE/.." "$TMP/ci-engine" || {
+    printf '  FAIL the config engine the default backend needs could not be built\n'
+    printf 'SUMMARY=FAIL\n'; exit 1
+}
 
 info() { printf '  [info] %s\n' "$*"; }
 warning() { printf '  [warn] %s\n' "$*"; }
@@ -436,8 +446,15 @@ jq() {
     fi
     command jq "$@"
 }
-MOCK_JQ_FAIL_IDENTITY=1 with_client_lock _process_doko_add_locked 12345 10.0.0.1 8443 >"$TMP/t6.out" 2>&1
-assert_rc 1 $? "legacy add fail-closed when the candidate audit errors"
+# Pinned to the Shell backend ON PURPOSE, for the same reason as phase-c's C21 and
+# security-baseline's S10: the wrapper breaks jq, and jq is how the SHELL implementation
+# runs the identity audit. The Go engine audits in-process and never invokes jq, so under
+# the default backend this candidate would be committed and the case would report
+# "fail-closed" for a transaction that had succeeded. Naming the backend keeps the
+# assertion honest and keeps the Shell rollback/oracle path covered.
+MOCK_JQ_FAIL_IDENTITY=1 SB_CONFIG_ENGINE=shell \
+    with_client_lock _process_doko_add_locked 12345 10.0.0.1 8443 >"$TMP/t6.out" 2>&1
+assert_rc 1 $? "legacy add fail-closed when the candidate audit errors (shell)"
 assert_grep '结构审计执行失败' "$TMP/t6.out" "candidate audit error reported"
 assert_rc "$before" "$(sha "$SB_SERVER_CONFIG")" "live config untouched by rejected candidate"
 unset -f jq

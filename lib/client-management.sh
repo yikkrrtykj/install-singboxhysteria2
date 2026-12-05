@@ -201,6 +201,19 @@ new_backup_path() {
     mktemp "${SB_SERVER_CONFIG}.bak.$(date +%Y%m%d-%H%M%S).XXXXXX" 2>/dev/null
 }
 
+# Digest of a file's bytes, or empty when it cannot be computed.
+#
+# Always returns 0. Every caller treats "empty" as "unknown" and must handle that case
+# explicitly; a non-zero return inside a `set -e` orchestrator would abort a transaction
+# that still has a rollback to run. The bytes are fed to the digest primitive on stdin
+# (cm_cred_digest, defined below with the credential digests) so no file content ever
+# reaches an argument list.
+cm_file_digest() { # <path> -> lowercase sha256 hex, or empty
+    local path="${1:-}"
+    [ -n "$path" ] && [ -f "$path" ] || { printf ''; return 0; }
+    cm_cred_digest < "$path" 2>/dev/null || printf ''
+}
+
 # ----------------------------------------------------------- canonical commit engine --
 # The caller MUST already hold with_client_lock. Existing CLI behavior stays 0/1;
 # the non-sensitive structured state is available through cm_transaction_result_json.
@@ -222,25 +235,291 @@ cm_tx_journal_phase() { # <phase>
     return 0
 }
 
+# ============================================================================
+# UM-G1-B: the config engine adapter
+#
+# THE TRANSACTION STAYS HERE. The lock (config.lock, fd 9), the phase journal,
+# the reload, the health check and the 配置已提交 marker are all Shell, in this
+# process, in this order. That is not conservatism: $CM_TX_JOURNAL_HOOK is a
+# Shell FUNCTION held by exactly one process, and a child that does not host it
+# writes NO journal entry while still returning 0 (measured -- see the package
+# comment of um/internal/configtxn). A Go orchestrator would therefore produce
+# transactions whose journal is empty and whose every phase claimed success.
+#
+# What moves to Go is the STEPS: audit, backup, atomic replace, post-verify and
+# restore. Each one is a jq pipeline or a cp/mv/chmod/cmp sequence below.
+#
+# SB_CONFIG_ENGINE selects the backend:
+#     go (default)     delegate the steps to um-config-txn
+#     shell            the legacy implementation, kept as an explicit rollback and as
+#                      the compatibility oracle until UM-H removes it
+#
+# Any other value is a CONFIGURATION ERROR and fails the step. It must never
+# silently select either path: that is how a migration becomes a no-op that
+# nobody notices.
+#
+# WHY GO IS THE DEFAULT NOW. The engine is installed by the deploy script from a
+# published, digest-pinned artifact, so "the binary is missing" is a broken
+# install rather than the normal state of a host without a Go toolchain. Leaving
+# shell as the default would mean the release ships a component that nothing
+# calls, and the parity suite would be the only thing ever exercising it.
+#
+# There is deliberately NO fallback from go to shell. If the Go engine is
+# missing or fails, the commit fails. A silent retry on the legacy path would
+# turn a broken engine into a successful-looking commit and would run the
+# transaction twice. That is why the installer must not flip this default
+# before the binary is actually in place: a half-finished install with the
+# default at go does not degrade, it stops the config plane.
+#
+# WHERE THE SELECTOR CAN BE SET, AND WHERE IT CANNOT. This variable is readable
+# by the root CLI, which sources this library in its own process -- so
+# `SB_CONFIG_ENGINE=shell` there runs a rollback or a compatibility comparison.
+# The production WORKER cannot be switched this way: `w_enforce_environment`
+# refuses ANY `SB*` environment injection, fail-closed, and SB_CONFIG_ENGINE
+# starts with SB_. That guard is not bypassed for this one name on purpose --
+# it is what stops a caller from redirecting the privileged process -- so a
+# worker always runs the default backend. The production worker refuses an
+# environment-injected backend rather than honouring it. Rolling the WORKER
+# back is therefore a file-level action (put the previous library or engine
+# back), never an environment change. tests/test-backend-selector-reach.sh
+# measures exactly this.
+# ============================================================================
+
+cm_config_engine_mode() { # -> shell | go | invalid
+    case "${SB_CONFIG_ENGINE:-go}" in
+        shell) printf 'shell' ;;
+        go) printf 'go' ;;
+        *) printf 'invalid' ;;
+    esac
+}
+
+# Resolve the engine binary. Prints its path, or returns 1.
+#
+# TRUST BOUNDARY. This runs inside root-owned processes only: the installer, the root
+# CLI, and the privileged worker whose environment comes from its systemd unit. SB_UM_
+# CONFIG_TXN exists so those callers can name the artifact they just verified, and it is
+# deliberately NOT a way to make the engine resolvable for an unprivileged caller -- such
+# a caller cannot reach these code paths at all.
+#
+# Because the resolved path becomes a privileged executable, it is resolved from ABSOLUTE
+# protected locations only, never from PATH: anything earlier in PATH would answer for the
+# config engine. A candidate that group or others can write is refused, because replacing
+# it would be a privilege escalation dressed up as a configuration change.
+cm_config_engine_bin() {
+    local bin="${SB_UM_CONFIG_TXN:-}" cand="" mode=""
+    if [ -z "$bin" ]; then
+        for cand in /usr/local/lib/sbox-cm/um-config-txn /usr/local/bin/um-config-txn; do
+            if [ -x "$cand" ]; then
+                bin="$cand"
+                break
+            fi
+        done
+    fi
+    if [ -z "$bin" ] || [ ! -x "$bin" ]; then
+        return 1
+    fi
+    case "$(uname -s)" in
+        Linux)
+            mode="$(stat -c %a -- "$bin" 2>/dev/null || true)"
+            if [ -n "$mode" ] && [ $((8#$mode & 8#022)) -ne 0 ]; then
+                warning "配置引擎 $bin 权限为 $mode（组或其他用户可写），拒绝使用"
+                return 1
+            fi
+            ;;
+    esac
+    printf '%s' "$bin"
+    return 0
+}
+
+# Say why a Go step could not even be attempted. Echoes no credential: the
+# credential travels on a descriptor, so there is nothing here to echo.
+cm_config_engine_unavailable() { # <what>
+    warning "$1（配置引擎不可用，SB_CONFIG_ENGINE=go），不回退 Shell 路径"
+}
+
+# Step 2/3: is the candidate committable?
+# 0 = committable, 1 = refused OR the audit could not run (the warning says
+# which). Same two-branch shape commit_server_config had inline, so the
+# operator-visible messages do not change in shell mode.
+cm_commit_audit_candidate() { # <candidate> <description>
+    local candidate="$1" description="$2" problems="" bin="" rc=0 p
+    case "$(cm_config_engine_mode)" in
+        shell)
+            if ! problems="$(candidate_problems "$candidate")"; then
+                warning "candidate 结构审计执行失败（$description），正式配置未修改"
+                return 1
+            fi
+            if [ -n "$problems" ]; then
+                warning "candidate 结构一致性检查失败（$description），正式配置未修改:"
+                while IFS= read -r p; do
+                    [ -n "$p" ] && warning "  - $p"
+                done <<< "$problems"
+                return 1
+            fi
+            return 0
+            ;;
+        go)
+            if ! bin="$(cm_config_engine_bin)"; then
+                cm_config_engine_unavailable "candidate 结构审计执行失败（$description），正式配置未修改"
+                return 1
+            fi
+            "$bin" audit "$candidate" || rc=$?
+            case "$rc" in
+                0) return 0 ;;
+                3) warning "candidate 结构一致性检查失败（$description），正式配置未修改（配置引擎拒绝）" ;;
+                *) warning "candidate 结构审计执行失败（$description），正式配置未修改（配置引擎错误 rc=$rc）" ;;
+            esac
+            return 1
+            ;;
+        *)
+            warning "SB_CONFIG_ENGINE=${SB_CONFIG_ENGINE:-} 无法识别（仅支持 shell|go），正式配置未修改"
+            return 1
+            ;;
+    esac
+}
+
+# Step 7: copy the live config to a new backup and tighten it to 0600.
+cm_commit_take_backup() { # <live> <backup_path> <description>
+    local live="$1" backup_path="$2" description="$3" bin=""
+    case "$(cm_config_engine_mode)" in
+        shell)
+            cp -a "$live" "$backup_path" || {
+                warning "备份正式配置失败（$description），正式配置未修改"
+                return 1
+            }
+            if ! chmod 0600 "$backup_path" 2>/dev/null; then
+                warning "备份文件权限收紧为 0600 失败（$description），正式配置未修改"
+                rm -f "$backup_path"
+                CM_TX_BACKUP_PATH=""
+                return 1
+            fi
+            return 0
+            ;;
+        go)
+            if ! bin="$(cm_config_engine_bin)"; then
+                cm_config_engine_unavailable "备份正式配置失败（$description），正式配置未修改"
+                return 1
+            fi
+            if ! "$bin" backup "$live" "$backup_path"; then
+                warning "备份正式配置失败（$description），正式配置未修改（配置引擎）"
+                rm -f "$backup_path"
+                CM_TX_BACKUP_PATH=""
+                return 1
+            fi
+            return 0
+            ;;
+        *)
+            warning "SB_CONFIG_ENGINE=${SB_CONFIG_ENGINE:-} 无法识别（仅支持 shell|go），正式配置未修改"
+            return 1
+            ;;
+    esac
+}
+
+# Step 10: move the candidate onto the live path.
+# 0 = moved, 1 = not moved, 4 = MOVED but the result could not be verified.
+#
+# The 4 is the whole reason this is a function rather than an `mv`. `mv` either
+# moved the file or did not; the Go step also verifies afterwards, and a caller
+# that treated both failures the same would leave an unverified config live
+# while reporting that nothing had changed.
+#
+# <expect_sha256> is the digest of the bytes `sing-box check` accepted. The Go engine
+# refuses the rename if the candidate no longer matches it, so a swap in the window
+# between validation and commit is a refusal rather than an unverified replace. The
+# Shell backend does not use it: `mv` has no notion of identity, which is one of the
+# reasons the Go engine is the one being made default.
+cm_commit_replace_live() { # <candidate> <live> <description> [expect_sha256]
+    local candidate="$1" live="$2" description="$3" expect_sha="${4:-}" bin="" rc=0
+    case "$(cm_config_engine_mode)" in
+        shell)
+            mv -f "$candidate" "$live" || {
+                warning "原子替换失败（$description），已保留备份: ${CM_TX_BACKUP_PATH:-}"
+                return 1
+            }
+            return 0
+            ;;
+        go)
+            if ! bin="$(cm_config_engine_bin)"; then
+                cm_config_engine_unavailable "原子替换失败（$description），正式配置未修改"
+                return 1
+            fi
+            if [ -n "$expect_sha" ]; then
+                "$bin" replace --expect-sha256 "$expect_sha" "$candidate" "$live" || rc=$?
+            else
+                "$bin" replace "$candidate" "$live" || rc=$?
+            fi
+            case "$rc" in
+                0) return 0 ;;
+                3) warning "candidate 在验证之后被修改（$description），正式配置未修改（配置引擎拒绝）"
+                   return 1 ;;
+                4) warning "原子替换已完成但结果无法验证（$description）"
+                   return 4 ;;
+                *) warning "原子替换失败（$description），已保留备份: ${CM_TX_BACKUP_PATH:-}"
+                   return 1 ;;
+            esac
+            ;;
+        *)
+            warning "SB_CONFIG_ENGINE=${SB_CONFIG_ENGINE:-} 无法识别（仅支持 shell|go），正式配置未修改"
+            return 1
+            ;;
+    esac
+}
+
+# Rollback step: put the backup bytes back at the live path.
+cm_commit_restore_live() { # <backup> <live>
+    local backup="$1" live="$2" bin=""
+    case "$(cm_config_engine_mode)" in
+        shell)
+            if restore_file_atomically "$backup" "$live" 0600; then
+                return 0
+            fi
+            return 1
+            ;;
+        go)
+            if ! bin="$(cm_config_engine_bin)"; then
+                cm_config_engine_unavailable "回滚恢复失败"
+                return 1
+            fi
+            if "$bin" restore "$backup" "$live" 0600; then
+                return 0
+            fi
+            return 1
+            ;;
+        *)
+            warning "SB_CONFIG_ENGINE=${SB_CONFIG_ENGINE:-} 无法识别（仅支持 shell|go），回滚未执行"
+            return 1
+            ;;
+    esac
+}
+
 commit_server_config() { # <candidate> <description>
     local candidate="$1" description="${2:-server config update}"
-    local backup_path was_running problems tx_bad
+    local backup_path was_running tx_bad replace_rc=0 candidate_sha="" backup_sha="" live_now
 
     cm_transaction_reset
     CM_TX_PHASE="candidate"
 
     [ -f "$candidate" ] || { warning "candidate 不存在: $candidate"; return 1; }
 
-    if ! problems="$(candidate_problems "$candidate")"; then
-        warning "candidate 结构审计执行失败（$description），正式配置未修改"
+    if ! cm_commit_audit_candidate "$candidate" "$description"; then
         rm -f "$candidate"
         return 1
     fi
-    if [ -n "$problems" ]; then
-        warning "candidate 结构一致性检查失败（$description），正式配置未修改:"
-        while IFS= read -r p; do
-            [ -n "$p" ] && warning "  - $p"
-        done <<< "$problems"
+    # The digest of the bytes that are about to be validated. It is captured BEFORE the
+    # checker runs and the Go engine refuses the rename unless the candidate still hashes
+    # to it, which turns "we validated this candidate" and "we committed this candidate"
+    # into one claim. Capturing it after the check would only prove that nothing changed
+    # since the check RETURNED, leaving the check's own execution window uncovered.
+    #
+    # It is captured on both backends so a deployment where the digest cannot be computed
+    # fails here, with nothing moved, rather than only on the backend that would use it.
+    candidate_sha="$(cm_cred_digest < "$candidate")" || {
+        warning "计算 candidate 摘要失败（$description），正式配置未修改"
+        rm -f "$candidate"
+        return 1
+    }
+    if [ -z "$candidate_sha" ]; then
+        warning "candidate 摘要为空（$description），正式配置未修改"
         rm -f "$candidate"
         return 1
     fi
@@ -254,6 +533,7 @@ commit_server_config() { # <candidate> <description>
         rm -f "$candidate"
         return 1
     fi
+
 
     if systemctl is-active --quiet sing-box 2>/dev/null; then
         was_running=systemd
@@ -270,17 +550,14 @@ commit_server_config() { # <candidate> <description>
     }
     CM_TX_BACKUP_PATH="$backup_path"
 
-    cp -a "$SB_SERVER_CONFIG" "$backup_path" || {
-        warning "备份正式配置失败（$description），正式配置未修改"
+    if ! cm_commit_take_backup "$SB_SERVER_CONFIG" "$backup_path" "$description"; then
         rm -f "$candidate"
         return 1
-    }
-    if ! chmod 0600 "$backup_path" 2>/dev/null; then
-        warning "备份文件权限收紧为 0600 失败（$description），正式配置未修改"
-        rm -f "$backup_path" "$candidate"
-        CM_TX_BACKUP_PATH=""
-        return 1
     fi
+    # The digest of the bytes the live config holds BEFORE the rename. Together with
+    # candidate_sha it makes the outcome of the replace decidable from the file itself,
+    # which is what the ambiguous-exit handling below needs.
+    backup_sha="$(cm_file_digest "$backup_path")"
     if ! cm_tx_journal_phase "backup"; then
         rm -f "$backup_path" "$candidate"
         CM_TX_BACKUP_PATH=""
@@ -293,8 +570,62 @@ commit_server_config() { # <candidate> <description>
         rm -f "$candidate"
         return 1
     fi
-    if ! mv -f "$candidate" "$SB_SERVER_CONFIG"; then
-        warning "原子替换失败（$description），已保留备份: $backup_path"
+    cm_commit_replace_live "$candidate" "$SB_SERVER_CONFIG" "$description" "$candidate_sha" || replace_rc=$?
+
+    # DID THE LIVE FILE ACTUALLY BECOME THE CANDIDATE?
+    #
+    # This is asked on EVERY outcome, including success, because an exit code is a claim
+    # and the bytes are the fact. It exists for the case the exit code cannot describe: a
+    # step that was KILLED after the rename. A dead process reports nothing, so the
+    # orchestrator would have treated it as "nothing moved" and told the operator the
+    # config was unchanged -- while the live path already held the new configuration.
+    # That is the one lie this function must never tell, so the outcome is decided from
+    # the file: the live config is either still the backup, or already the candidate.
+    live_now="$(cm_file_digest "$SB_SERVER_CONFIG")"
+    if [ -n "$candidate_sha" ] && [ "$live_now" = "$candidate_sha" ]; then
+        # The rename happened. If the step did not say so, it is an unverified replace
+        # and the rollback path below owns it.
+        [ "$replace_rc" -eq 0 ] || replace_rc=4
+    elif [ -n "$backup_sha" ] && [ "$live_now" = "$backup_sha" ]; then
+        # Nothing moved. A step that claimed success here is wrong about the bytes, so
+        # the commit is a failure either way -- and the config on disk is still the
+        # previous one, which is what makes the failure message honest.
+        replace_rc=1
+    else
+        # Neither. The live file is missing, empty, or holds bytes this transaction never
+        # produced. Reporting "未修改" would be false and reporting "已提交" would be
+        # worse, so this is the manual-intervention branch: keep the journal, keep the
+        # backup, refuse to reload, and do not claim either outcome.
+        CM_TX_CHANGED=true
+        CM_TX_ROLLBACK_ATTEMPTED=true
+        CM_TX_PHASE="rollback_manual"
+        CM_TX_ROLLBACK_OK=false
+        warning "原子替换结果不确定（$description），未重载服务，请立即人工介入！备份: $backup_path"
+        rm -f "$candidate"
+        return 1
+    fi
+
+    if [ "$replace_rc" -eq 4 ]; then
+        # The rename happened and the result could not be verified. The running
+        # service has NOT been reloaded, so restoring the bytes makes disk and
+        # memory agree again. A reload here would apply a configuration we just
+        # decided we cannot trust.
+        CM_TX_CHANGED=true
+        CM_TX_ROLLBACK_ATTEMPTED=true
+        cm_tx_journal_phase "rollback" || warning "回滚前 journal 写入失败（回滚照常执行）"
+        if cm_commit_restore_live "$backup_path" "$SB_SERVER_CONFIG"; then
+            CM_TX_ROLLBACK_OK=true
+            CM_TX_CHANGED=false
+            warning "已回滚到上一份配置（替换结果未通过验证）: $backup_path"
+        else
+            CM_TX_PHASE="rollback_manual"
+            CM_TX_ROLLBACK_OK=false
+            warning "回滚恢复失败，请立即人工介入！备份: $backup_path"
+        fi
+        rm -f "$candidate"
+        return 1
+    fi
+    if [ "$replace_rc" -ne 0 ]; then
         rm -f "$candidate"
         return 1
     fi
@@ -324,7 +655,7 @@ commit_server_config() { # <candidate> <description>
         # Journal the rollback intent best-effort: the restore itself matters
         # more than the record, and a failed journal write must not skip it.
         cm_tx_journal_phase "rollback" || warning "回滚前 journal 写入失败（回滚照常执行）"
-        if ! restore_file_atomically "$backup_path" "$SB_SERVER_CONFIG" 0600; then
+        if ! cm_commit_restore_live "$backup_path" "$SB_SERVER_CONFIG"; then
             CM_TX_PHASE="rollback_manual"
             CM_TX_ROLLBACK_OK=false
             warning "回滚恢复失败，请立即人工介入！备份: $backup_path"
@@ -365,16 +696,15 @@ validate_client_name() { # validate_client_name <name> -> rc 0 if allowed
     return 0
 }
 
+# The two per-inbound readers. They now delegate to cm_client_names_of so there is ONE
+# implementation of "which names are in this inbound": a caller that used the raw jq and
+# a caller that used the adapter would otherwise be able to disagree in go mode.
 get_reality_client_names() { # [config] -> one name per line ("" = unnamed user)
-    jq -r --arg tag "$REALITY_INBOUND_TAG" \
-        '.inbounds[] | select(.tag == $tag) | .users[]? | (.name // "")' \
-        "${1:-$SB_SERVER_CONFIG}" 2>/dev/null | tr -d '\r'
+    cm_client_names_of "$REALITY_INBOUND_TAG" "${1:-$SB_SERVER_CONFIG}"
 }
 
 get_hy2_client_names() { # [config] -> one name per line ("" = unnamed user)
-    jq -r --arg tag "$HY2_INBOUND_TAG" \
-        '.inbounds[] | select(.tag == $tag) | .users[]? | (.name // "")' \
-        "${1:-$SB_SERVER_CONFIG}" 2>/dev/null | tr -d '\r'
+    cm_client_names_of "$HY2_INBOUND_TAG" "${1:-$SB_SERVER_CONFIG}"
 }
 
 # Structural precheck only: root must be an object, .inbounds must exist and be
@@ -492,15 +822,7 @@ client_name_exists() { # client_name_exists <name> [config] -> rc 0 if present i
 }
 
 get_client_credentials() { # get_client_credentials <name> [config] -> "uuid\npassword"
-    local name="$1" cfg="${2:-$SB_SERVER_CONFIG}" uuid password
-    uuid="$(jq -r --arg name "$name" --arg tag "$REALITY_INBOUND_TAG" '
-        .inbounds[] | select(.tag == $tag) | .users[]? | select(.name == $name) | .uuid // ""
-    ' "$cfg" 2>/dev/null)"
-    password="$(jq -r --arg name "$name" --arg tag "$HY2_INBOUND_TAG" '
-        .inbounds[] | select(.tag == $tag) | .users[]? | select(.name == $name) | .password // ""
-    ' "$cfg" 2>/dev/null)"
-    [ -n "$uuid" ] && [ -n "$password" ] || return 1
-    printf '%s\n%s\n' "$uuid" "$password"
+    cm_client_credentials "$1" "${2:-$SB_SERVER_CONFIG}"
 }
 
 # ============================================================================
@@ -526,8 +848,193 @@ get_client_credentials() { # get_client_credentials <name> [config] -> "uuid\npa
 # historical template.
 # Failures are silent (rc only) -- the caller owns user-facing messages.
 # ============================================================================
+# ============================================================================
+# READ PATH ADAPTERS (UM-G1 final cutover)
+#
+# The four functions below are read-only: no lock, no journal, no reload, no write.
+# They exist because the same queries exist in Shell and a second implementation of
+# "what does this document say" is a second answer to the same question.
+#
+# WHAT MOVES AND WHAT DOES NOT
+#
+#   cm_client_names_of   get_reality_client_names / get_hy2_client_names  -> jq -r
+#   cm_client_credentials get_client_credentials                         -> jq -r x2
+#   cm_client_inventory   _list_locked's merge and sort                  -> jq/sort/awk
+#   cm_render_client_mihomo_yaml                                          -> jq + printf
+#
+# The last one is the interesting one: the YAML is the ONE template in the repository,
+# and the Shell builds it with a builtin printf whose interpolated values never touch
+# argv or a temporary file. The Go renderer holds the same literal and takes the values
+# as args to Sprintf, so the same property holds for the same reason. Both paths emit
+# through a mechanism that cannot be reinterpreted as a format string.
+#
+# THE SHELL BACKEND IS NOT DELETED. It stays as the explicit rollback path and as the
+# oracle the parity tests compare against. Removing it is UM-H's job, and only after the
+# Go path has been the default long enough to have evidence.
+#
+# FAIL-CLOSED. In go mode a missing engine or a bad exit is a FAILURE, never a fallback:
+# a silent retry on the legacy path would double-execute the work and hide a broken
+# deployment behind a plausible answer.
+# ============================================================================
+
+# Names in one inbound, one per line, "" for an unnamed user.
+# Reproduces get_reality_client_names / get_hy2_client_names.
+cm_client_names_of() { # <tag> [config] -> names on stdout
+    local tag="$1" cfg="${2:-$SB_SERVER_CONFIG}" bin=""
+    case "$(cm_config_engine_mode)" in
+        shell)
+            # The Shell reads the tag from the CALLER's variable, which is why this
+            # function takes the already-resolved tag rather than a role name: the two
+            # must not diverge when a deployment overrides REALITY_INBOUND_TAG.
+            jq -r --arg tag "$tag" \
+                '.inbounds[] | select(.tag == $tag) | .users[]? | (.name // "")' \
+                "$cfg" 2>/dev/null | tr -d '\r'
+            return ${PIPESTATUS[0]:-0}
+            ;;
+        go)
+            if ! bin="$(cm_config_engine_bin)"; then
+                cm_config_engine_unavailable "读取客户端名称失败"
+                return 1
+            fi
+            "$bin" names --config "$cfg" --inbound "$tag"
+            ;;
+        *)
+            warning "SB_CONFIG_ENGINE=${SB_CONFIG_ENGINE:-} 无法识别（仅支持 shell|go）"
+            return 1
+            ;;
+    esac
+}
+
+# The "uuid\npassword" pair. Reproduces get_client_credentials.
+#
+# The two-line form is the frozen interface: every caller parses it with `mapfile -t` or
+# `sed -n '1p/'2p'`, so a different shape would silently swap one field for the other.
+cm_client_credentials() { # <name> [config] -> pair on stdout, rc!=0 if incomplete
+    local name="$1" cfg="${2:-$SB_SERVER_CONFIG}" bin="" uuid="" password=""
+    case "$(cm_config_engine_mode)" in
+        shell)
+            uuid="$(jq -r --arg name "$name" --arg tag "$REALITY_INBOUND_TAG" '
+                .inbounds[] | select(.tag == $tag) | .users[]? | select(.name == $name) | .uuid // ""
+            ' "$cfg" 2>/dev/null)"
+            password="$(jq -r --arg name "$name" --arg tag "$HY2_INBOUND_TAG" '
+                .inbounds[] | select(.tag == $tag) | .users[]? | select(.name == $name) | .password // ""
+            ' "$cfg" 2>/dev/null)"
+            [ -n "$uuid" ] && [ -n "$password" ] || return 1
+            printf '%s\n%s\n' "$uuid" "$password"
+            return 0
+            ;;
+        go)
+            if ! bin="$(cm_config_engine_bin)"; then
+                cm_config_engine_unavailable "读取客户端凭据失败"
+                return 1
+            fi
+            "$bin" credentials --config "$cfg" --name "$name"
+            ;;
+        *)
+            warning "SB_CONFIG_ENGINE=${SB_CONFIG_ENGINE:-} 无法识别（仅支持 shell|go）"
+            return 1
+            ;;
+    esac
+}
+
+# The merged inventory as compact JSON: {"clients":[...],"truncated":...}
+# Reproduces the merge in sbox-cm-ops::_list_locked.
+#
+# Callers that then re-serialise the payload with jq get the same wire bytes either way,
+# because the payload's VALUE is what they consume. Callers that print it verbatim get
+# the Go printer's layout, which is jq's.
+cm_client_inventory() { # [config] [reserved] -> JSON on stdout
+    local cfg="${1:-$SB_SERVER_CONFIG}" reserved="${2:-$RESERVED_CLIENT_NAME}" bin=""
+    case "$(cm_config_engine_mode)" in
+        shell)
+            local rn="" hn="" ann="" total="" trunc=false
+            rn="$(cm_client_names_of "$REALITY_INBOUND_TAG" "$cfg" | tr -d '\011')" || return 1
+            hn="$(cm_client_names_of "$HY2_INBOUND_TAG" "$cfg" | tr -d '\011')" || return 1
+            ann="$(
+                {
+                    printf '%s\n' "$rn" | sed '/^$/d' | sed 's/$/\tR/'
+                    printf '%s\n' "$hn" | sed '/^$/d' | sed 's/$/\tH/'
+                } | LC_ALL=C sort | awk -F'\t' '
+                    { name=$1
+                      if (name != prev) {
+                          if (prev != "") print prev "\t" r "\t" h
+                          prev=name; r=0; h=0
+                      }
+                      if ($2=="R") r=1; else if ($2=="H") h=1
+                    }
+                    END { if (prev != "") print prev "\t" r "\t" h }
+                '
+            )"
+            total="$(printf '%s\n' "$ann" | sed '/^$/d' | wc -l | tr -d ' ')"
+            if [ "${total:-0}" -gt 1000 ]; then
+                ann="$(printf '%s\n' "$ann" | sed '/^$/d' | head -n 1000)"
+                trunc=true
+            fi
+            printf '%s\n' "$ann" | sed '/^$/d' \
+                | jq -R -s --arg reserved "$reserved" --argjson trunc "$trunc" '
+                    split("\n") | map(select(length>0))
+                    | map(split("\t") | {
+                          name: .[0],
+                          protocols: ((if .[1]=="1" then ["reality"] else [] end)
+                                      + (if .[2]=="1" then ["hy2"] else [] end)),
+                          reserved: (.[0]==$reserved),
+                          mutable: (.[0]!=$reserved),
+                          source: "untracked"
+                      })
+                    | {clients: ., truncated: $trunc}'
+            ;;
+        go)
+            if ! bin="$(cm_config_engine_bin)"; then
+                cm_config_engine_unavailable "读取客户端清单失败"
+                return 1
+            fi
+            "$bin" list --config "$cfg" --reserved "$reserved"
+            ;;
+        *)
+            warning "SB_CONFIG_ENGINE=${SB_CONFIG_ENGINE:-} 无法识别（仅支持 shell|go）"
+            return 1
+            ;;
+    esac
+}
+
+# ============================================================================
+# THE MIHOMO RENDERER.
+#
+# One template, two backends. In go mode the bytes come from configengine's copy of the
+# SAME literal, with the same properties:
+#
+#   - every interpolated value rides a %s ARGUMENT, so a credential containing % or \ is
+#     data in both implementations;
+#   - the credential never enters argv: the Shell keeps it in memory and the Go renderer
+#     reads it from the document and cross-checks the caller's copy;
+#   - a refusal emits ZERO bytes and returns non-zero, because the caller redirects
+#     stdout to a file or into an RPC frame.
+#
+# The credential is deliberately read from the DOCUMENT in go mode rather than passed in.
+# RenderMihomo takes the pair as input and refuses a mismatch, so an argument-based call
+# would work -- and would reintroduce the stale-pair window the check exists to close.
+# Reading it from the same document the values come from removes the window entirely.
+# ============================================================================
 cm_render_client_mihomo_yaml() { # <name> [config] -> mihomo YAML on stdout
-    local name="$1" cfg="${2:-$SB_SERVER_CONFIG}"
+    local name="$1" cfg="${2:-$SB_SERVER_CONFIG}" bin=""
+    case "$(cm_config_engine_mode)" in
+        go)
+            if ! bin="$(cm_config_engine_bin)"; then
+                cm_config_engine_unavailable "渲染客户端配置失败"
+                return 1
+            fi
+            "$bin" render-mihomo --config "$cfg" --state "$SB_STATE_FILE" --name "$name"
+            return $?
+            ;;
+        shell)
+            ;;
+        *)
+            warning "SB_CONFIG_ENGINE=${SB_CONFIG_ENGINE:-} 无法识别（仅支持 shell|go）"
+            return 1
+            ;;
+    esac
+
+    # ------------------------------------------------------------ shell backend --
     local creds uuid password reality_uuid hy_password
     local server_ip public_key reality_port reality_server_name short_id
     local hy_port hy_server_name ishopping hy_hopping_start hy_hopping_end

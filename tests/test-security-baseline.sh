@@ -79,8 +79,15 @@ fi
 # a SEPARATE assertion (the global count would silently drift whenever another
 # transaction with its own backup is added).
 commit_body="$(awk '/^commit_server_config\(\) \{/,/^\}/' "$CLIENT_LIB")"
-commit_chmod="$(printf '%s\n' "$commit_body" | grep -c 'chmod 0600 "\$backup_path" 2>/dev/null')"
+# UM-G1-B moved the backup step into cm_commit_take_backup. The assertion follows the
+# code rather than weakening: the SAME literal is still required exactly once, and a
+# second assertion proves commit_server_config still routes its backup through it, so the
+# 0600 hardening cannot fall off the commit path without one of the two failing.
+take_backup_body="$(awk '/^cm_commit_take_backup\(\) \{/,/^\}/' "$CLIENT_LIB")"
+commit_chmod="$(printf '%s\n' "$take_backup_body" | grep -c 'chmod 0600 "\$backup_path" 2>/dev/null')"
 assert_rc 1 "$commit_chmod" "phase-c commit backup enforces 0600 explicitly (scope-aware)"
+commit_backup_route="$(printf '%s\n' "$commit_body" | grep -c 'cm_commit_take_backup "\$SB_SERVER_CONFIG" "\$backup_path"')"
+assert_rc 1 "$commit_backup_route" "commit_server_config routes its backup through the 0600-hardening step"
 upgrade_body="$(awk '/^_upgrade_singbox_1_14_locked\(\) \{/,/^\}/' "$INSTALL_SH")"
 upgrade_chmod="$(printf '%s\n' "$upgrade_body" | grep -c 'chmod 0600 "\$backup_cfg" 2>/dev/null')"
 assert_rc 1 "$upgrade_chmod" "phase-d upgrade backup enforces 0600 explicitly (scope-aware)"
@@ -121,6 +128,16 @@ export SB_SELF_CERT_KEY="$SANDBOX/self-cert/private.key"
 export SB_SELF_CERT_CERT="$SANDBOX/self-cert/cert.pem"
 # flock(1) shim: no-op where util-linux flock exists (Linux/CI).
 . "$HERE/lib/mock-flock.sh"
+# UM-G1 §7: the default backend is the Go config engine and there is no Shell fallback, so a
+# suite that commits configuration now drives the engine. Providing a local build keeps these
+# suites on the SHIPPED path; pinning SB_CONFIG_ENGINE=shell here instead would quietly move
+# them back to measuring the implementation the product no longer defaults to.
+# shellcheck source=lib/config-engine-fixture.sh
+. "$HERE/lib/config-engine-fixture.sh"
+require_config_engine "$HERE/.." "$TMP/ci-engine" || {
+    printf '  FAIL the config engine the default backend needs could not be built\n'
+    printf 'SUMMARY=FAIL\n'; exit 1
+}
 
 info() { printf '  [info] %s\n' "$*"; }
 warning() { printf '  [warn] %s\n' "$*"; }
@@ -565,11 +582,21 @@ if [ "$IS_LINUX" = "1" ]; then
     newest_bak="$(ls -1t "$SANDBOX"/sbconfig_server.json.bak.* | head -n1)"
     assert_rc 600 "$(mode_of "$newest_bak")" "backup of a 0644 config forced to 0600"
     assert_rc 600 "$(mode_of "$SB_SERVER_CONFIG")" "live config is 0600 after commit"
-    # chmod failure on the backup aborts the transaction before any mutation
+    # chmod failure on the backup aborts the transaction before any mutation.
+    #
+    # Pinned to the Shell backend ON PURPOSE, like C21 in test-phase-c: this breaks
+    # `chmod`, which is a step of the SHELL transaction. The Go engine performs its own
+    # backup inside one process and never calls chmod, so under the default backend the
+    # add would simply SUCCEED and this case would report "transaction aborted" while
+    # nothing had been aborted. Naming the backend makes the assertion true, and it keeps
+    # the Shell path covered as the declared rollback and compatibility oracle. The
+    # default-backend equivalent of this guarantee is mode-checked in S10's first half,
+    # which runs under whatever the product's default is.
     chmod() { if [[ "${2:-}" == *.bak.* ]]; then return 1; fi; command chmod "$@"; }
     pre_sha="$(sha "$SB_SERVER_CONFIG")"
-    add_client "bak-blocked" > "$TMP/s10.out" 2>&1
-    assert_rc 1 $? "transaction aborted when the backup cannot be hardened"
+    ( export SB_CONFIG_ENGINE=shell
+      add_client "bak-blocked" > "$TMP/s10.out" 2>&1 )
+    assert_rc 1 $? "transaction aborted when the backup cannot be hardened (shell)"
     if [ "$pre_sha" = "$(sha "$SB_SERVER_CONFIG")" ]; then pass "live config untouched when backup hardening fails"; else fail "live config mutated despite backup chmod failure"; fi
     unset -f chmod
 else

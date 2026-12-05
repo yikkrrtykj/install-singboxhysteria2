@@ -22,6 +22,32 @@ import yaml
 ROOT=Path(__file__).resolve().parents[1]
 
 
+def ensure_config_engine(home):
+    """Build the um-config-txn engine this harness now needs, and return its path.
+
+    UM-G1 §7 made the Go config engine the default backend with no Shell fallback, and
+    `show_client_configuration` renders the Mihomo YAML through it. The assertions this
+    harness exists for are assertions ABOUT that YAML, so running it on the Shell path
+    would measure an implementation the product no longer defaults to. The engine is
+    built from the tree under test -- the same reach a compatibility harness needs, and
+    explicitly not a released artifact (release acceptance pins a published digest
+    instead; see tests/test-config-engine-packaging.sh).
+
+    Returns None when no Go toolchain is available, so the caller can fail with a
+    readable reason rather than a puzzling "保存 Mihomo 客户端配置失败".
+    """
+    if shutil.which('go') is None:
+        return None
+    out=Path(home)/'engine'/'um-config-txn'
+    out.parent.mkdir(parents=True,exist_ok=True)
+    result=subprocess.run(['go','build','-trimpath','-ldflags','-s -w -X main.version=0.0.0-fixture',
+                           '-o',str(out),'./cmd/um-config-txn'],
+                          cwd=str(ROOT/'um'),capture_output=True,text=True,timeout=600)
+    if result.returncode:
+        raise AssertionError(('go build um-config-txn failed',result.stdout[-2000:],result.stderr[-2000:]))
+    return out
+
+
 def run(args, **kwargs):
     result=subprocess.run([str(x) for x in args],capture_output=True,text=True,timeout=60,**kwargs)
     if result.returncode:raise AssertionError((args,result.stdout[-3000:],result.stderr[-3000:]))
@@ -86,6 +112,12 @@ def templates(home, binary, bash, mihomo, geoip=None):
     helper='info() { :; }; hint() { :; }; warning() { :; }; show_notice() { :; }; qrencode() { :; }; error() { echo "$*" >&2; return 1; }\n'
     if (ROOT/'lib/client-management.sh').exists():
         helper+='export SB_SERVER_CONFIG='+shlex.quote(str(home/'sbconfig_server.json'))+'\nexport SB_STATE_FILE='+shlex.quote(str(home/'config'))+'\n'
+        # The engine is exported by ABSOLUTE path rather than left to the installed-location
+        # search: a CI runner has no /usr/local/lib/sbox-cm, and the fallback search would
+        # find nothing and report a render failure that says nothing about the YAML.
+        engine=ensure_config_engine(home)
+        if engine is not None:
+            helper+='export SB_UM_CONFIG_TXN='+shlex.quote(str(engine))+'\n'
         helper+='source '+shlex.quote((ROOT/'lib/client-management.sh').as_posix())+'\n'+exported_function('write_mihomo_template')
     if geoip:
         (home/'yaml-check').mkdir()

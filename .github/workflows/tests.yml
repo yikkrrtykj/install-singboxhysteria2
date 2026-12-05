@@ -51,6 +51,14 @@ jobs:
           bash -n tests/test-monitor-v2-e4.sh
           bash -n tests/test-monitor-v2-e4diag.sh
           bash -n tests/test-legacy-config-transactions.sh
+          bash -n tests/test-config-engine-adapter.sh
+          bash -n tests/test-config-engine-locking.sh
+          bash -n tests/test-config-engine-interrupt.sh
+          bash -n tests/test-config-engine-packaging.sh
+          bash -n tests/test-release-binding.sh
+          bash -n tests/test-backend-selector-reach.sh
+          bash -n um/scripts/build-release.sh
+          bash -n um/scripts/release-notes.sh
           bash -n tests/test-existing-api-auth-migration.sh
           bash -n tests/test-journal-time-compat.sh
           bash -n tests/lib/journal-time.sh
@@ -143,6 +151,16 @@ jobs:
     needs: fast-checks
     steps:
       - uses: actions/checkout@v4
+
+      # UM-G1 §7 made the Go config engine the worker's DEFAULT backend, so any suite
+      # that drives the worker's read/mutation paths needs the engine present. These
+      # lanes build it themselves where they need it (tests/lib/config-engine-fixture.sh
+      # requires a Go toolchain), which is why the toolchain is installed here even
+      # though nothing in this job runs `go` directly.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: um/go.mod
+          cache-dependency-path: um/go.sum
 
       - name: Install test dependencies
         run: |
@@ -264,6 +282,90 @@ jobs:
         run: bash tests/e3/test-m3c-phase3.sh
 
   # ---------------------------------------------------------------------
+  # UM-G1-B -- the config engine cutover. These are SHELL suites, but they
+  # cannot prove anything without the Go engine to delegate to, so they need a
+  # Go toolchain that core-regression does not have. Running them there would
+  # have produced two silent SKIPs and a green tick over an unproven cutover.
+  #
+  # The suites compare the legacy Shell backend against the Go backend step for
+  # step (return code, live bytes, backup, journal sequence, structured result)
+  # and prove the single-lock invariant with real flock(1).
+  # ---------------------------------------------------------------------
+  config-engine-adapter:
+    runs-on: ubuntu-24.04
+    needs: fast-checks
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: true
+          cache-dependency-path: um/go.sum
+
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y jq
+          flock --version || sudo apt-get install -y util-linux
+
+      - name: Build the config transaction engine
+        working-directory: um
+        run: go build -trimpath -o "$RUNNER_TEMP/um-config-txn" ./cmd/um-config-txn
+
+      - name: "Backend cutover parity (same entry, same lock, same journal, same result)"
+        env:
+          SB_UM_CONFIG_TXN: ${{ runner.temp }}/um-config-txn
+        run: bash tests/test-config-engine-adapter.sh
+
+      - name: "Single-lock invariant (static + real concurrent commits)"
+        env:
+          SB_UM_CONFIG_TXN: ${{ runner.temp }}/um-config-txn
+        run: bash tests/test-config-engine-locking.sh
+
+      - name: "Engine killed inside the replace step (outcome decided by the bytes)"
+        env:
+          SB_UM_CONFIG_TXN: ${{ runner.temp }}/um-config-txn
+        run: bash tests/test-config-engine-interrupt.sh
+
+      - name: "Packaging (verified artifact, upgrade, rollback, uninstall, reinstall)"
+        run: bash tests/test-config-engine-packaging.sh
+
+      # UM-G1 §8: accept the artifact that is actually PUBLISHED, not one built here. The
+      # packaging suite above proves the install transaction on a local build -- which is the
+      # right fixture for mismatches and impostors a real release would never ship, but is not
+      # an acceptance test of a release. This one downloads the pinned artifact over the real
+      # network and installs it through the installer's own machinery.
+      #
+      # It FAILS (never skips) when the download is unavailable: a green lane for a release
+      # nobody fetched would claim an acceptance that did not happen. Linux-only by nature --
+      # the installer ships Linux artifacts only.
+      - name: "Release acceptance (the PUBLISHED candidate installs and verifies)"
+        run: bash tests/test-config-engine-release-acceptance.sh
+
+      # A digest only means something if the manifest next to it is true. This suite
+      # attacks the manifest's CLAIMS -- wrong commit, dirty tree, stale tag,
+      # unauthorised architecture, notes that overclaim -- on a throwaway clone seeded
+      # from the working tree, so what it grades is what is on disk.
+      - name: "Release binding (the manifest may not claim what the build did not prove)"
+        run: bash tests/test-release-binding.sh
+
+      # The default is go and the Shell path is described as the controlled rollback.
+      # That is only true where the selector can be set: the production worker refuses
+      # any SB* injection, so on the worker the switch does not exist. Measured, not assumed.
+      - name: "Backend selector reach (CLI can switch, the worker cannot)"
+        run: bash tests/test-backend-selector-reach.sh
+
+      # The crash contract must hold on the backend that is about to become the
+      # default, not only on the legacy one. This is the same suite as
+      # core-regression runs, re-pointed at the Go engine.
+      - name: "Orchestrator kill -9 at every journal phase, on the Go backend"
+        env:
+          SB_CONFIG_ENGINE: go
+          SB_UM_CONFIG_TXN: ${{ runner.temp }}/um-config-txn
+        run: bash tests/e3/test-m1-crash.sh
+
+  # ---------------------------------------------------------------------
   # Lane C -- Monitor-v2 regression. The OS-independent Monitor web/collector
   # contracts (E1/E2/E4 + M0.5 privilege boundary + the E3 M2 web-adapter
   # broker/breaker/auth/HTTP suite). LIVE M2 systemd integration is owned by
@@ -353,6 +455,16 @@ jobs:
     needs: fast-checks
     steps:
       - uses: actions/checkout@v4
+
+      # The E3 live suites install the privileged worker for real, and UM-G1 §7 made the
+      # Go config engine that worker's default backend with no Shell fallback. Both M1 and
+      # M2 build the engine from this tree and hand it to the installer; without the
+      # toolchain they fail at the install step, which reads as a broken installer rather
+      # than a missing compiler.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: um/go.mod
+          cache-dependency-path: um/go.sum
 
       - name: Install test dependencies
         run: |
@@ -631,7 +743,7 @@ jobs:
   # ---------------------------------------------------------------------
   ci-gate:
     runs-on: ubuntu-24.04
-    needs: [fast-checks, core-regression, monitor-regression, bash-suites]
+    needs: [fast-checks, core-regression, monitor-regression, bash-suites, config-engine-adapter]
     # `if: always()` so a matrix-cell failure still reaches the gate and is
     # reported as an explicit red verdict rather than a silent skip.
     if: always()
@@ -642,9 +754,10 @@ jobs:
           CORE: ${{ needs.core-regression.result }}
           MONITOR: ${{ needs.monitor-regression.result }}
           SUITES: ${{ needs.bash-suites.result }}
+          ADAPTER: ${{ needs.config-engine-adapter.result }}
         run: |
-          echo "fast-checks=$FAST core-regression=$CORE monitor-regression=$MONITOR bash-suites=$SUITES"
-          for lane in "$FAST" "$CORE" "$MONITOR" "$SUITES"; do
+          echo "fast-checks=$FAST core-regression=$CORE monitor-regression=$MONITOR bash-suites=$SUITES config-engine-adapter=$ADAPTER"
+          for lane in "$FAST" "$CORE" "$MONITOR" "$SUITES" "$ADAPTER"; do
             if [ "$lane" != "success" ]; then
               echo "::error::ci-gate FAILED: a lane resolved to '$lane' (only 'success' passes)"
               exit 1

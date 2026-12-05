@@ -442,6 +442,21 @@ fi
 rm -f /run/sbox-cm/sbox-cm.sock
 
 # ------------------------------------- D3: the REAL installer, then D4/D5 --
+# UM-G1 §7 made the config engine part of what a production install ships, and this step
+# IS the real installer with no sandbox prefix -- so it refuses without one. Supplying it
+# here keeps D3 a real install of the thing the product actually runs, rather than a
+# sandbox-shaped rehearsal of an install the product no longer performs.
+#
+# The engine goes into EXECROOT, not $FIX: this suite asserts that NO executable fixture
+# file lives under the /run state root, because that filesystem is noexec-prone and an
+# executable there would turn the negative rollback contracts below into false positives.
+# A binary is exactly such a file.
+# shellcheck source=../lib/config-engine-fixture.sh
+. "$ROOT/tests/lib/config-engine-fixture.sh"
+require_config_engine_for_install "$ROOT" "$EXECROOT/engine" || {
+    fail 'the config engine the installer now requires could not be built'
+    printf '\nE3_M3_DEPLOY=FAIL\n'; exit 1
+}
 "$ROOT/sbox-cm/deploy/install-sbox-cm.sh" install >/dev/null 2>&1 \
     || { fail 'D3 real sbox-cm install failed'; printf '\nE3_M3_DEPLOY=FAIL\n'; exit 1; }
 pass 'D3 sbox-cm installed by the REAL installer'

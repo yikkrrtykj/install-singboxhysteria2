@@ -1,0 +1,276 @@
+name: um-config-txn-release
+
+# Publish a COMPONENT pre-release of um-config-txn.
+#
+# WHY A WORKFLOW AND NOT A LOCAL BUILD. The artifact that installs on a production host has
+# to be built somewhere its provenance can be inspected afterwards: a runner has a recorded
+# run id, the log shows the refusals that did or did not fire, and the bytes come from the
+# commit the tag names. A binary built on a laptop is a binary whose manifest is a promise.
+#
+# WHY ONLY ON AN EXPLICIT TAG. Every push must not be able to overwrite a published
+# candidate. A component version is immutable by contract: if the code needs a fix, that is
+# a new candidate version and a new tag, never the same one with different bytes. So the
+# workflow triggers on a `um-config-txn-v*` tag push and refuses to publish if the release
+# for that tag already exists.
+#
+# WHAT THIS DOES NOT DO. It does not change the default engine on any host, does not touch
+# a server, does not mark the repository's Latest release, and does not authorise a product
+# deployment. The product stays on its hold.
+on:
+  push:
+    tags:
+      - 'um-config-txn-v*'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # create the release and upload assets
+  actions: read
+
+jobs:
+  # The tag is a claim about which commit this is. Checked before anything is built, so a
+  # mistyped tag cannot produce a release whose asset names disagree with its source.
+  preflight:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      commit: ${{ steps.v.outputs.commit }}
+      tag: ${{ steps.v.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the build checks the tag's commit; a shallow clone cannot
+      - id: v
+        name: Derive and check the component version from the tag
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          # um-config-txn-v1.0.0-rc.1 -> 1.0.0-rc.1
+          VERSION="${TAG#um-config-txn-v}"
+          if [ "$VERSION" = "$TAG" ] || [ -z "$VERSION" ]; then
+            echo "::error::tag $TAG does not carry a component version"
+            exit 1
+          fi
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'; then
+            echo "::error::$VERSION is not a version"
+            exit 1
+          fi
+          COMMIT="$(git rev-parse "refs/tags/$TAG^{commit}")"
+          HEAD_C="$(git rev-parse HEAD)"
+          if [ "$COMMIT" != "$HEAD_C" ]; then
+            echo "::error::tag $TAG resolves to $COMMIT but the checkout is $HEAD_C"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "tag $TAG -> version $VERSION at $COMMIT"
+      - name: Refuse to republish an existing component release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # A component version is immutable. Overwriting published bytes with a different
+          # build under the same name would silently change what every pinned installer
+          # accepts, and nothing downstream records that it changed.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::release $TAG already exists; a component version is immutable -- cut a new candidate"
+            exit 1
+          fi
+
+  # linux/amd64 runs on the build host itself, so its version check is a real execution.
+  build:
+    needs: [preflight]
+    # PINNED, not `ubuntu-latest`. Two reasons, and both are about the bytes:
+    #   * `ubuntu-latest` currently rolls to 26.04, where `qemu-user-static` has no
+    #     installation candidate -- the arm64 artifact could then only be grep-verified,
+    #     which is a weaker claim than the one this job exists to make;
+    #   * a published artifact should be built on an image that does not change under it.
+    #     24.04 is an LTS with qemu-user-static, so the arm64 binary is EXECUTED here.
+    # When this needs to move, it moves deliberately, in a commit, not silently.
+    runs-on: ubuntu-24.04
+    outputs:
+      amd64_sha: ${{ steps.build.outputs.amd64_sha }}
+      arm64_sha: ${{ steps.build.outputs.arm64_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: um/go.mod
+          cache-dependency-path: um/go.sum
+      # qemu lets the arm64 artifact be EXECUTED here instead of only grepped. That is the
+      # difference between "the stamp is in the bytes" and "the binary runs", and for a
+      # shipped architecture the second one is the claim we want to be able to make.
+      - name: Make arm64 execution possible
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-user-static
+          command -v qemu-aarch64-static
+      - name: Build the artifacts, source-bound
+        id: build
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+          COMMIT: ${{ needs.preflight.outputs.commit }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          set -euo pipefail
+          bash um/scripts/build-release.sh
+          # Emit the digests so the release job can report them without re-hashing a
+          # different copy of the file.
+          amd64_sha="$(sha256sum um/dist/um-config-txn-*-linux-amd64 | awk '{print $1}')"
+          arm64_sha="$(sha256sum um/dist/um-config-txn-*-linux-arm64 | awk '{print $1}')"
+          echo "amd64_sha=$amd64_sha" >> "$GITHUB_OUTPUT"
+          echo "arm64_sha=$arm64_sha" >> "$GITHUB_OUTPUT"
+      # The manifest is a claim; this reads it back and fails if the claim and the bytes
+      # disagree, or if the manifest's source is not the commit the tag names.
+      - name: Verify the manifest describes these bytes and this commit
+        env:
+          COMMIT: ${{ needs.preflight.outputs.commit }}
+        run: |
+          set -euo pipefail
+          # `0 artifacts` would make every loop below vacuously green, so the count is
+          # asserted first -- an empty manifest passing four checks is not a pass.
+          n="$(jq -r '.artifacts | length' um/dist/artifact.json)"
+          [ "$n" -eq 2 ] || { echo "::error::manifest lists $n artifacts, expected 2"; exit 1; }
+          [ "$(jq -r '.commit' um/dist/artifact.json)" = "$COMMIT" ] \
+            || { echo "::error::manifest commit is not the tagged commit"; exit 1; }
+          # A dev build is real bytes and a real digest, but it may target an architecture
+          # we do not ship. Only class=release may reach a release.
+          [ "$(jq -r '.class' um/dist/artifact.json)" = "release" ] \
+            || { echo "::error::manifest class is not release"; exit 1; }
+          [ "$(jq -r '.tag' um/dist/artifact.json)" = "${{ needs.preflight.outputs.tag }}" ] \
+            || { echo "::error::manifest tag is not the release tag"; exit 1; }
+          for name in $(jq -r '.artifacts[].name' um/dist/artifact.json); do
+            want="$(jq -r --arg n "$name" '.artifacts[] | select(.name == $n) | .sha256' um/dist/artifact.json)"
+            got="$(sha256sum "um/dist/$name" | awk '{print $1}')"
+            [ "$want" = "$got" ] || { echo "::error::$name digest mismatch"; exit 1; }
+            # Run sha256sum FROM um/dist. `-c` resolves the file names it reads relative to
+            # the working directory, not relative to the checksum file, so verifying from
+            # the repo root reports the artifact as missing even when the digest above just
+            # matched. (This step previously failed exactly that way: the manifest check
+            # passed and the checksum check then could not find the file it had hashed.)
+            ( cd um/dist && sha256sum -c <(printf '%s  %s\n' "$want" "$name") --status ) \
+              || { echo "::error::$name fails sha256sum -c"; exit 1; }
+          done
+          # The published SHA256SUMS is what a human or a script downloads to verify against,
+          # so it must itself verify -- in the directory that holds the bytes it names.
+          ( cd um/dist && sha256sum -c SHA256SUMS --status ) \
+            || { echo "::error::published SHA256SUMS does not verify against the artifacts"; exit 1; }
+          # Both authorised architectures must be present; one artifact is not a release.
+          for arch in amd64 arm64; do
+            ls um/dist/um-config-txn-*-linux-$arch >/dev/null 2>&1 \
+              || { echo "::error::no linux/$arch artifact"; exit 1; }
+          done
+          echo "manifest matches the bytes for $(jq -r '.artifacts[].name' um/dist/artifact.json | tr '\n' ' ')"
+      - name: Generate the release notes
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          set -euo pipefail
+          bash um/scripts/release-notes.sh um/dist/artifact.json > um/dist/RELEASE_NOTES.md
+          cat um/dist/RELEASE_NOTES.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: um-config-txn-dist
+          path: |
+            um/dist/um-config-txn-*
+            um/dist/SHA256SUMS
+            um/dist/artifact.json
+            um/dist/RELEASE_NOTES.md
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: [preflight, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: um-config-txn-dist
+          path: dist
+      - name: Publish the component pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          AMD64: ${{ needs.build.outputs.amd64_sha }}
+          ARM64: ${{ needs.build.outputs.arm64_sha }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          # Pre-release, NOT latest: the repository's Latest release means the product, and
+          # this is one component of it. Marking it latest would tell anyone watching the
+          # repo that a new product version shipped.
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "um-config-txn $VERSION (component pre-release)" \
+            --notes-file dist/RELEASE_NOTES.md \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            dist/um-config-txn-* dist/SHA256SUMS dist/artifact.json
+      - name: Record what was published
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          AMD64: ${{ needs.build.outputs.amd64_sha }}
+          ARM64: ${{ needs.build.outputs.arm64_sha }}
+          COMMIT: ${{ needs.preflight.outputs.commit }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### um-config-txn component pre-release"
+            echo ""
+            echo "| field | value |"
+            echo "| --- | --- |"
+            echo "| tag | \`$TAG\` |"
+            echo "| source commit | \`$COMMIT\` |"
+            echo "| linux/amd64 sha256 | \`$AMD64\` |"
+            echo "| linux/arm64 sha256 | \`$ARM64\` |"
+            echo "| workflow run | $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID |"
+            echo ""
+            echo "This is a component pre-release. The product remains on production hold."
+            echo ""
+            echo "### Pin block for the Integration Commit"
+            echo ""
+            echo "The installer reads its trusted digests from \`lib/um-config-txn-pin.sh\`,"
+            echo "never from the download. This workflow deliberately does NOT edit that file:"
+            echo "the pin is reviewed source, and a release pipeline that rewrites its own"
+            echo "trust anchor would make the anchor part of the pipeline. Paste these"
+            echo "values into it in the follow-up commit instead, and flip PIN_STATE:"
+            echo ""
+            echo '```'
+            echo 'SBXCM_UM_CONFIG_TXN_PIN_STATE="published"'
+            echo "SBXCM_UM_CONFIG_TXN_PIN_VERSION=\"${VERSION}\""
+            echo "SBXCM_UM_CONFIG_TXN_PIN_SHA256_AMD64=\"$AMD64\""
+            echo "SBXCM_UM_CONFIG_TXN_PIN_SHA256_ARM64=\"$ARM64\""
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Stable aggregator, so a required check only ever has to track one name, and a skipped
+  # publish cannot read as a quiet green.
+  release-result:
+    needs: [preflight, build, publish]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Aggregate the release result
+        env:
+          PRE: ${{ needs.preflight.result }}
+          BLD: ${{ needs.build.result }}
+          PUB: ${{ needs.publish.result }}
+        run: |
+          echo "preflight=$PRE build=$BLD publish=$PUB"
+          for r in "$PRE" "$BLD" "$PUB"; do
+            if [ "$r" != "success" ]; then
+              echo "::error::um-config-txn-release FAILED: a job resolved to '$r' (only 'success' passes)"
+              exit 1
+            fi
+          done
+          echo "um-config-txn-release: pre-release published"
