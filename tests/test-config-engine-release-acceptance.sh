@@ -131,9 +131,9 @@ fi
 
 # ------------------------------------------- the installer path, for real --
 # The installer is driven through its own install_config_engine, with its own pin, into a
-# destination under the test's control. SBXCM_TEST_SANDBOX marks the prefix as a test root
-# so the production-only guards (root ownership, /usr/local) do not apply; it does NOT
-# exempt the digest check, which is asserted in the packaging suite.
+# destination the test chooses by setting UM_CONFIG_TXN_BIN -- the same top-level variable
+# install.sh declares, not a test-only hook. Nothing about the digest check is bypassed by
+# that: the destination moves, the verification does not.
 printf '\n== the installer accepts the published artifact through its own machinery ==\n'
 DEST="$WORK/prefix"
 mkdir -p "$DEST"
@@ -144,7 +144,6 @@ cat > "$DRIVER" <<'DRIVER_EOF'
 #!/usr/bin/env bash
 set -uo pipefail
 INSTALL="$1"; PINLIB="$2"; DEST="$3"
-export SBXCM_TEST_SANDBOX=1
 # resolve_um_config_txn_pin locates the pin via ${BASH_SOURCE[0]}, which inside this driver
 # is the DRIVER's own path, not install.sh's. The installer documents an injection point for
 # exactly this case (SB_UM_CONFIG_TXN_PIN_LIB), so it is used rather than faked by copying
@@ -166,11 +165,39 @@ warning(){ printf 'WARN: %s\n' "$*" >&2; }
 install_config_engine
 DRIVER_EOF
 
-if bash "$DRIVER" "$INSTALL" "$PINLIB" "$DEST" >"$WORK/install.out" 2>&1; then
+# install_config_engine stages the download in /root/.um-config-txn.XXXXXX, because it is a
+# root installer and a staging directory the caller cannot predict is what keeps a
+# half-written privileged binary away from a path somebody else can substitute. That is not
+# a testability accident to be papered over with an override -- an override would be a new
+# way to choose where a root binary is staged, which is the very property the choice
+# protects -- so the step runs the way it runs in production: as root.
+#
+# `sudo -n` never prompts, so an unavailable or password-requiring sudo is a FAILURE here
+# rather than a hang or a skip. A lane that reports green for a step it never ran is the
+# exact failure mode this suite exists to prevent.
+INSTALL_RC=1
+INSTALL_HINT=""
+if [ "$(id -u)" -eq 0 ]; then
+    bash "$DRIVER" "$INSTALL" "$PINLIB" "$DEST" >"$WORK/install.out" 2>&1
+    INSTALL_RC=$?
+elif sudo -n true >/dev/null 2>&1; then
+    # The redirect is deliberately NOT run by sudo: the log belongs to the runner that has
+    # to read it back, and only the installer step needs root. shellcheck reads that as a
+    # mistake (SC2024), which is the right default for the opposite reason.
+    # shellcheck disable=SC2024
+    sudo -n bash "$DRIVER" "$INSTALL" "$PINLIB" "$DEST" >"$WORK/install.out" 2>&1
+    INSTALL_RC=$?
+else
+    INSTALL_HINT=' (not root, and sudo is unavailable or needs a password)'
+    printf '  (install_config_engine stages under /root, and this runner is neither root nor\n' >&2
+    printf '   has passwordless sudo -- the install step cannot be exercised here)\n' >&2
+fi
+
+if [ "$INSTALL_RC" -eq 0 ]; then
     pass 'install_config_engine completed against the published candidate'
 else
-    fail 'install_config_engine refused the published candidate'
-    sed 's/^/    /' "$WORK/install.out" | tail -n5
+    fail "install_config_engine did not complete against the published candidate${INSTALL_HINT}"
+    sed 's/^/    /' "$WORK/install.out" 2>/dev/null | tail -n5
 fi
 
 INSTALLED="$DEST/lib/sbox-cm/um-config-txn"
