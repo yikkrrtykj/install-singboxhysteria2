@@ -676,14 +676,18 @@ def stage_restart_epoch(run: CoreLab) -> dict:
             "sequence %r did not restart for the new epoch"
             % (after["raw"]["sequence"],))
 
-    # No cross-epoch splice: the new epoch may legitimately be stale (no batch yet)
-    # but it must never report the old epoch's bytes as its own.
+    # No cross-epoch splice, stated precisely: the new epoch may legitimately
+    # re-observe the SAME cumulative totals, because sing-box's own counters did not
+    # restart -- only the monitor's epoch did. So this is an upper bound against a
+    # fabricated total, not proof of non-splice; the non-splice proof is the epoch
+    # change, the sequence restart and the file removal asserted above.
     fresh = run.export(predicate=lambda doc: not doc["raw"]["monitor_stale"],
                        timeout=60)
     carried = lab.export_observed(fresh, lab.REALITY_TAG, "downlink")
     require(carried is None or carried < first_bytes + 1024,
-            "the new epoch carried the old epoch's %d bytes across the restart "
-            "(reported %r)" % (first_bytes, carried))
+            "the new epoch reported %r, more than the %d bytes sing-box had counted "
+            "before the restart -- a total was fabricated across the boundary"
+            % (carried, first_bytes))
     run.assert_privacy(fresh)
     return {"epoch_before": epoch_before, "epoch_after": epoch_after,
             "old_file_removed": True, "carried": carried}
@@ -705,9 +709,21 @@ def stage_stale(run: CoreLab) -> dict:
         predicate=lambda doc: doc["raw"]["monitor_stale"], timeout=60)
     require(stale["raw"]["monitor_stale"] is True,
             "stopping sing-box did not mark the export stale")
-    quality = [row["quality"] for row in stale["raw"]["inbounds"]]
-    require(any(value != "fresh" for value in quality),
-            "a stale export still claims every inbound is fresh: %r" % (quality,))
+    # The oracle's rule (collector.py export_traffic docstring) has two halves, and
+    # both are asserted here because asserting only "something is not fresh" would
+    # pass for a document that also invented an unavailable row:
+    #   * an inbound that WAS observed keeps its counters and degrades to "partial";
+    #   * an inbound that was NEVER observed is omitted while stale, because a stale
+    #     monitor cannot vouch for an "unavailable" reading either -- the consumer
+    #     fills the missing expected tag as unavailable.
+    qualities = {row["inbound_tag"]: row["quality"]
+                 for row in stale["raw"]["inbounds"]}
+    require(qualities.get(lab.REALITY_TAG) == "partial",
+            "the observed inbound must degrade to quality=partial while stale, got %r"
+            % (qualities,))
+    require(lab.HYSTERIA2_TAG not in qualities,
+            "a stale export listed a never-observed inbound; the contract says to "
+            "omit it so the consumer fills it as unavailable: %r" % (qualities,))
 
     # The known bytes must NOT be reset to zero: "we cannot see it any more" is not
     # "nothing happened".

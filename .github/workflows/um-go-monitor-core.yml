@@ -125,12 +125,44 @@ jobs:
             exit 1
           fi
       - run: go build -trimpath ./internal/monitorcore/... ./cmd/um-monitor-core-lab
+      # §6 bounded supplement. ONE run of the same deterministic load (200 connections
+      # x 25 updates = 5,200 events), measured from OUTSIDE both processes, because
+      # the qualification note's latency figures were measured on a Windows host and
+      # cannot report CPU or a meaningful RSS there.
+      #
+      # What this is: a bounded measurement of CPU time and peak RSS for both
+      # runtimes on the platform the core targets.
+      # What this is NOT: a soak, a leak hunt, or a threshold. Nothing here fails on a
+      # slow number -- only on a measurement that did not happen.
+      - name: Bounded CPU and RSS baseline (single run, not a soak)
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          command -v /usr/bin/time
+          go build -trimpath -o "$RUNNER_TEMP/um-monitor-bench" ./cmd/um-monitor-bench
+          /usr/bin/time -v "$RUNNER_TEMP/um-monitor-bench" \
+            > "$RUNNER_TEMP/bench-go.json" 2> "$RUNNER_TEMP/bench-go.time"
+          /usr/bin/time -v python3 deploy/lab/monitor_core_bench.py \
+            > "$RUNNER_TEMP/bench-python.json" 2> "$RUNNER_TEMP/bench-python.time"
+          for side in go python; do
+            echo "== $side wall clock, CPU and peak RSS"
+            grep -E "User time|System time|Elapsed \(wall|Maximum resident set size" \
+              "$RUNNER_TEMP/bench-$side.time"
+            echo "== $side measurement"
+            cat "$RUNNER_TEMP/bench-$side.json"
+          done
       - name: Upload test log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: core-tests-${{ matrix.os }}
-          path: ${{ runner.temp }}/core-tests.log
+          path: |
+            ${{ runner.temp }}/core-tests.log
+            ${{ runner.temp }}/bench-go.json
+            ${{ runner.temp }}/bench-python.json
+            ${{ runner.temp }}/bench-go.time
+            ${{ runner.temp }}/bench-python.time
           if-no-files-found: warn
           retention-days: 14
 
