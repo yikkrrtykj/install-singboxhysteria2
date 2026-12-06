@@ -88,6 +88,36 @@ var EmittableCategories = func() map[string]struct{} {
 	return out
 }()
 
+// WindowCategories is the closed set of categories a PERSISTED window may carry.
+//
+// It is the schema's CHECK constraint on incident_windows.category, written out in
+// the schema's own (alphabetical) order so the correspondence can be checked line
+// by line, rather than derived from EmittableCategories.
+//
+// The two sets coincide today, but for two independent reasons: destination_specific
+// is unemittable because no accepted evidence can single out a target, and it is
+// unstorable because the column has no slot for it. Deriving one from the other
+// would make it impossible to tell those two arguments apart on the day they
+// diverge -- and the writer's job is to refuse what the database would refuse, not
+// to restate the classifier's own reasoning.
+var WindowCategories = []string{
+	CategoryCommonInbound, CategoryHy2UDP, CategoryInsufficient,
+	CategoryRealityTCP, CategoryVPSOutbound, CategoryVPSProcess,
+}
+
+// IsWindowCategory reports whether name may be written to incident_windows.category.
+//
+// The empty string, "NONE" and destination_specific are all refused: the first two
+// are not verdicts that a window can hold, and the third cannot be emitted at all.
+func IsWindowCategory(name string) bool {
+	for _, candidate := range WindowCategories {
+		if candidate == name {
+			return true
+		}
+	}
+	return false
+}
+
 // Statuses.
 const (
 	StatusIncident      = "incident"

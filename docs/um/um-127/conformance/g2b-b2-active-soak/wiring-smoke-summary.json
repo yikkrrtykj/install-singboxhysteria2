@@ -1,0 +1,293 @@
+{
+  "assertions": [
+    {
+      "detail": "measured 2.00 min, required 2.00 min",
+      "name": "duration_observed",
+      "ok": true
+    },
+    {
+      "detail": "collector='sing-box service.api' version='1.14.5' api=True",
+      "name": "real_collector_present",
+      "ok": true
+    },
+    {
+      "detail": "alive_samples=13 of 13",
+      "name": "service_alive_in_every_sample",
+      "ok": true
+    },
+    {
+      "detail": "batch_count last=1480.0",
+      "name": "collector_consumed_events",
+      "ok": true
+    },
+    {
+      "detail": "successful real proxy requests=734 (min 3)",
+      "name": "real_proxy_churn",
+      "ok": true
+    },
+    {
+      "detail": "snapshot_200=253 timeline_200=253",
+      "name": "http_readers_active",
+      "ok": true
+    },
+    {
+      "detail": "sse_frames=121 connects=2",
+      "name": "sse_stream_active",
+      "ok": true
+    },
+    {
+      "detail": "timeline_samples delta=23 (min 1); db bytes 110592 -> 118784",
+      "name": "history_writes",
+      "ok": true
+    },
+    {
+      "detail": "GET /api/v1/diagnostics/timeline reported history.enabled",
+      "name": "history_enabled",
+      "ok": true
+    },
+    {
+      "detail": "valid=2 sequence_delta=0 max_age=0.945 invalid=0 monitor_stale=None",
+      "name": "export_writer_active",
+      "ok": true
+    },
+    {
+      "detail": "management_503=13 (the soak starts with an empty --management-socket)",
+      "name": "management_plane_documented_503",
+      "ok": true
+    },
+    {
+      "detail": "enabled=True running=True cycles_delta=4",
+      "name": "incident_pipeline_running",
+      "ok": true
+    },
+    {
+      "detail": "http windows=0",
+      "name": "http_windows_recorded",
+      "ok": true
+    },
+    {
+      "detail": "stale samples after warmup=0",
+      "name": "collector_never_stale_after_warmup",
+      "ok": true
+    },
+    {
+      "detail": "unexpected={}",
+      "name": "zero_unclassified_errors",
+      "ok": true
+    },
+    {
+      "detail": "worker_errors=0",
+      "name": "loader_workers_clean",
+      "ok": true
+    },
+    {
+      "detail": "um-monitor-service exit code=0 after SIGTERM",
+      "name": "service_clean_shutdown",
+      "ok": true
+    },
+    {
+      "detail": "sing-box server alive at drain=True",
+      "name": "real_stack_still_alive_at_end",
+      "ok": true
+    }
+  ],
+  "blockers": [
+    "goroutine count is not exposed by um-monitor-service: main.go mounts no net/http/pprof handler and no status route returns runtime.NumGoroutine(); /proc only exposes OS threads. Measured proxy: /proc/<pid>/status Threads. Required Go change: a loopback-only diagnostics field (e.g. GET /api/v1/diagnostics/runtime returning {\"goroutines\": N}) or a pprof/debug endpoint. Until then this lane records goroutines=null rather than a fabricated value."
+  ],
+  "collector": {
+    "api_reachable": true,
+    "batch_count_last": 1480.0,
+    "kind": "sing-box service.api",
+    "sha256": "c90cb751197910feabc43026491e451b8ed1800ef7d493d1e31cd32a0b6a4383",
+    "version": "1.14.5"
+  },
+  "counters": {
+    "db_read_errors": 0,
+    "export_checks": 2,
+    "export_invalid": 0,
+    "export_sequence_regressions": 0,
+    "export_valid": 2,
+    "export_write_errors": 0,
+    "http_unexpected": 0,
+    "incidents_200": 240,
+    "incidents_requests": 240,
+    "load_attempts": 734,
+    "load_bytes": 25395200,
+    "load_fail": 0,
+    "load_ok": 734,
+    "login_fail": 0,
+    "login_ok": 10,
+    "logout_ok": 5,
+    "management_503": 13,
+    "management_requests": 13,
+    "sample_errors": 0,
+    "service_restarts": 0,
+    "service_stale_samples": 0,
+    "session_requests": 253,
+    "singbox_client_restarts": 0,
+    "singbox_server_restarts": 0,
+    "snapshot_200": 253,
+    "snapshot_requests": 253,
+    "snapshot_sse_fallbacks": 0,
+    "sse_connects": 2,
+    "sse_empty_windows": 0,
+    "sse_errors": 0,
+    "sse_frames": 121,
+    "sse_reconnects": 1,
+    "timeline_200": 253,
+    "timeline_requests": 253,
+    "worker_errors": 0
+  },
+  "cpu_delta_seconds": {
+    "count": 12,
+    "first": 0.13,
+    "last": 0.04,
+    "max": 0.29,
+    "median": 0.2,
+    "min": 0.04
+  },
+  "cpu_total_seconds": {
+    "count": 13,
+    "first": 0.3,
+    "last": 2.62,
+    "max": 2.62,
+    "median": 1.42,
+    "min": 0.3
+  },
+  "db": {
+    "bytes_first": 110592,
+    "bytes_last": 118784,
+    "db_path": "history.sqlite3",
+    "journal_bytes_last": 0,
+    "rows": {
+      "device_protocol_states": {
+        "delta": 13,
+        "first": 2,
+        "last": 15
+      },
+      "incident_windows": {
+        "delta": 0,
+        "first": 0,
+        "last": 0
+      },
+      "journal_events": {
+        "delta": 0,
+        "first": 0,
+        "last": 0
+      },
+      "journal_runs": {
+        "delta": 0,
+        "first": 0,
+        "last": 0
+      },
+      "network_probe_samples": {
+        "delta": 0,
+        "first": 0,
+        "last": 0
+      },
+      "operator_markers": {
+        "delta": 0,
+        "first": 0,
+        "last": 0
+      },
+      "timeline_samples": {
+        "delta": 23,
+        "first": 3,
+        "last": 26
+      }
+    },
+    "wal_bytes_last": 0
+  },
+  "duration_minutes": 2.0,
+  "error_classification": {
+    "expected": [
+      {
+        "bound": "by design: the soak starts the service with an empty --management-socket, so every privileged read is the documented 503",
+        "class": "management_plane_unmounted",
+        "count": 13
+      }
+    ],
+    "ok": true,
+    "unclassified_total": 0,
+    "unexpected": {}
+  },
+  "experiment": "UM-G2-B Checkpoint D active data-plane soak",
+  "export": {
+    "checks": 2,
+    "inbounds": [],
+    "invalid": 0,
+    "last_monitor_stale": null,
+    "max_age_seconds": 0.945,
+    "sequence_delta": 0,
+    "sequence_first": 0,
+    "sequence_last": 0,
+    "valid": 2
+  },
+  "failures": [],
+  "fds": {
+    "count": 13,
+    "first": 12.0,
+    "last": 11.0,
+    "max": 12.0,
+    "median": 12.0,
+    "min": 11.0
+  },
+  "findings": [],
+  "goroutines": {
+    "available": false,
+    "blocker": "goroutine count is not exposed by um-monitor-service: main.go mounts no net/http/pprof handler and no status route returns runtime.NumGoroutine(); /proc only exposes OS threads. Measured proxy: /proc/<pid>/status Threads. Required Go change: a loopback-only diagnostics field (e.g. GET /api/v1/diagnostics/runtime returning {\"goroutines\": N}) or a pprof/debug endpoint. Until then this lane records goroutines=null rather than a fabricated value."
+  },
+  "http": {},
+  "incidents": {
+    "cycles_delta": 4,
+    "cycles_first": 0,
+    "cycles_last": 4,
+    "enabled": true,
+    "phase": "warmup",
+    "running": true,
+    "runtime_failures": 0
+  },
+  "lane": "soak",
+  "process_samples": 13,
+  "required_minutes": 2.0,
+  "rss_bytes": {
+    "count": 13,
+    "first": 22581248.0,
+    "last": 28450816.0,
+    "max": 62771200.0,
+    "median": 25186304.0,
+    "min": 22581248.0
+  },
+  "scope": "FORMAL Go service + REAL sing-box service.api collector + REAL Reality/Hysteria2 loopback traffic + history writes + restricted export + incident pipeline + concurrent HTTP/SSE readers. Loopback only; synthetic credentials.",
+  "singbox_server": {
+    "cpu_total_seconds": {
+      "count": 13,
+      "first": 0.18,
+      "last": 1.39,
+      "max": 1.39,
+      "median": 0.83,
+      "min": 0.18
+    },
+    "rss_bytes": {
+      "count": 13,
+      "first": 69210112.0,
+      "last": 72331264.0,
+      "max": 72400896.0,
+      "median": 72196096.0,
+      "min": 69210112.0
+    }
+  },
+  "smoke": true,
+  "snapshot_route_encodings": [
+    "dashboard-document"
+  ],
+  "threads": {
+    "count": 13,
+    "first": 10.0,
+    "last": 10.0,
+    "max": 10.0,
+    "median": 10.0,
+    "min": 10.0
+  },
+  "verdict": "SMOKE PASS"
+}

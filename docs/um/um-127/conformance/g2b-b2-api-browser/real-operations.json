@@ -1,0 +1,331 @@
+{
+  "clients": {
+    "as_of": "2026-12-06T16:50:20.778370Z",
+    "data": {
+      "clients": [
+        {
+          "mutable": true,
+          "name": "event-pc",
+          "protocols": [
+            "reality",
+            "hy2"
+          ],
+          "reserved": false,
+          "source": "untracked"
+        },
+        {
+          "mutable": false,
+          "name": "legacy",
+          "protocols": [
+            "reality",
+            "hy2"
+          ],
+          "reserved": true,
+          "source": "untracked"
+        }
+      ],
+      "truncated": false
+    },
+    "ok": true,
+    "transport": "fresh"
+  },
+  "convergence": {
+    "clients": {
+      "as_of": "2026-12-06T16:50:20.909817Z",
+      "data": {
+        "clients": [
+          {
+            "mutable": true,
+            "name": "event-pc",
+            "protocols": [
+              "reality",
+              "hy2"
+            ],
+            "reserved": false,
+            "source": "untracked"
+          },
+          {
+            "mutable": false,
+            "name": "legacy",
+            "protocols": [
+              "reality",
+              "hy2"
+            ],
+            "reserved": true,
+            "source": "untracked"
+          }
+        ],
+        "truncated": false
+      },
+      "ok": true,
+      "transport": "fresh"
+    },
+    "ok": true,
+    "status": {
+      "as_of": "2026-12-06T16:50:20.840612Z",
+      "data": {
+        "helper": {
+          "degraded": false,
+          "reconcile": "clean"
+        },
+        "last_transaction": {
+          "ended_at": "2026-12-06T16:50:19Z",
+          "generation": 0,
+          "op": "management.activate",
+          "outcome": "ok"
+        },
+        "lock": {
+          "acquirable": true
+        },
+        "management_active": true,
+        "management_state": "active"
+      },
+      "management_active": true,
+      "monitor_running": true,
+      "ok": true,
+      "transport": "fresh"
+    }
+  },
+  "evidence": {
+    "retention_cutoff_epoch": 1795971020.9148798,
+    "rows": [
+      {
+        "abandoned_on_reset": 0,
+        "api_status": "CONNECTED",
+        "collector_stale": 0,
+        "downlink_rate": 0,
+        "duplicate_events": 0,
+        "epoch": 1796575818.2961366,
+        "hysteria2_active_connections": 0,
+        "identity_conflicts": 0,
+        "iso_utc": "2026-12-06T16:50:18.296137+00:00",
+        "other_active_connections": 0,
+        "reality_active_connections": 0,
+        "skipped_events": 0,
+        "total_active_connections": 0,
+        "uplink_rate": 0
+      }
+    ],
+    "section": "samples",
+    "subject": {
+      "id": 1,
+      "type": "marker"
+    },
+    "truncated": false,
+    "window": {
+      "end_epoch": 1796576720.9122581,
+      "start_epoch": 1796574920.9122581
+    }
+  },
+  "export": {
+    "bytes": 1765,
+    "content_type": "application/x-yaml; charset=utf-8",
+    "sha256": "27057ec93fbed52305d74fd0dd6aad065cf614f36812b3eb8839be1b2af144c8"
+  },
+  "incidents": {
+    "history": {
+      "degraded": false,
+      "enabled": true,
+      "failure_count": 0,
+      "last_error_code": null,
+      "last_success_at": "2026-12-06T16:50:18.297724+00:00",
+      "run_id": "62bfdcbab4440cd55c803eaedc50e142"
+    },
+    "incidents": [],
+    "limit": 100,
+    "runtime": {
+      "cycles_completed": 0,
+      "enabled": true,
+      "last_error_code": null,
+      "last_evaluated_end_epoch": null,
+      "open_incident": false,
+      "phase": "warmup",
+      "running": true,
+      "runtime_failures": 0
+    },
+    "truncated": false
+  },
+  "ingest_dark": {
+    "status": 404
+  },
+  "logout": {
+    "status": 200
+  },
+  "management_activate": {
+    "data": {
+      "management_state": "active",
+      "no_op": false
+    },
+    "idempotency": null,
+    "ok": true,
+    "op": "management.activate",
+    "request_id": "web-3f22079abb85051944ee6d56e2e76bd1",
+    "warnings": []
+  },
+  "management_status_initial": {
+    "as_of": "2026-12-06T16:50:18.476215Z",
+    "data": {
+      "helper": {
+        "degraded": false,
+        "reconcile": "clean"
+      },
+      "last_transaction": {},
+      "lock": {
+        "acquirable": true
+      },
+      "management_active": false,
+      "management_state": "inactive"
+    },
+    "management_active": false,
+    "monitor_running": true,
+    "ok": true,
+    "transport": "fresh"
+  },
+  "marker_write": {
+    "created_epoch": 1796575820.9122581,
+    "epoch": 1796575820.9122581,
+    "kind": "operator_event",
+    "label": "Operator-observed event",
+    "marker_id": 1
+  },
+  "markers": {
+    "limit": 200,
+    "markers": [
+      {
+        "created_epoch": 1796575820.9122581,
+        "epoch": 1796575820.9122581,
+        "kind": "operator_event",
+        "label": "Operator-observed event",
+        "marker_id": 1
+      }
+    ],
+    "truncated": false
+  },
+  "probe_list": {
+    "data": {
+      "devices": [],
+      "next_cursor": null
+    },
+    "ok": true
+  },
+  "session_activity": {
+    "idle_remaining_seconds": 900.0,
+    "status": "ok"
+  },
+  "session_anonymous": {
+    "authenticated": false,
+    "current_ip": "127.0.0.1",
+    "history_code": "",
+    "history_enabled": true,
+    "management_active": false,
+    "monitor_running": true,
+    "password_configured": true,
+    "recovery_configured": false,
+    "remote_mode": false,
+    "step_up_active": false,
+    "version": "g2b-api-browser",
+    "whitelist_allowed": true
+  },
+  "session_authenticated": {
+    "authenticated": true,
+    "csrf_token": "y3LPoDq_zbouWA0fsYWbP6KAQDAU2HAlpOIRJeqnfwc",
+    "current_ip": "127.0.0.1",
+    "history_code": "",
+    "history_enabled": true,
+    "idle_remaining_seconds": 899.999371529,
+    "management_active": false,
+    "monitor_running": true,
+    "password_configured": true,
+    "recovery_configured": false,
+    "remote_mode": false,
+    "step_up_active": true,
+    "version": "g2b-api-browser",
+    "whitelist_allowed": true
+  },
+  "snapshot": {
+    "abandoned_on_reset": 0,
+    "active_connections": 0,
+    "api_status": "CONNECTED",
+    "batch_count": 0,
+    "collector_uptime_seconds": 0.0,
+    "connections": [],
+    "devices": {},
+    "duplicate_events": 0,
+    "generated_at": "2026-12-06T16:50:18.294571+00:00",
+    "identity_conflicts": 0,
+    "last_error": null,
+    "last_publish_at": "2026-12-06T16:50:18.294688+00:00",
+    "last_success_at": null,
+    "monitor_started_at": "2026-12-06T16:50:18.294458+00:00",
+    "recently_closed": 0,
+    "skipped_events": 0,
+    "snapshot_generated_at": "2026-12-06T16:50:18.294571+00:00",
+    "snapshot_version": 1,
+    "stale": false,
+    "web_status": "HEALTHY"
+  },
+  "step_up": {
+    "expires_in": 300.0,
+    "status": "ok"
+  },
+  "stream_head": "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Security-Policy: default-src 'self'\r\nContent-Type: text/event-stream\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nDate: Sun, 06 Dec 2026 16:50:18 GMT\r\nTransfer-Encoding: chunked\r\n\r\nd\r\nretry: 3000\n\n\r\n2c6\r\nevent: snapshot\ndata: {\"abandoned_on_reset\": 0, \"active_connections\": 0, \"api_status\": \"STALE\", \"batch_count\": 0, \"collector_uptime_seconds\": 1.004, \"connections\": [], \"devices\": {}, \"duplicate_events\": 0, \"generated_at\": \"2026-12-06T16:50:19.298635+00:00\", \"identity_conflicts\": 0, \"last_error\": \"*wire.StreamError: stream: connect 127.0.0.1:9091: dial tcp 127.0.0.1:9091: connect: connection refused\", \"last_publish_at\": \"2026-12-06T16:50:19.298685+00:00\", \"last_success_at\": null, \"monitor_started_at\": \"2026-12-06T16:50:18.294458+00:00\", \"recently_closed\": 0, \"skipped_events\": 0, \"snapshot_generated_at\": \"2026-12-06T16:50:19.298635+00:00\", \"snapshot_version\": 2, \"stale\": true, \"web_status\": \"HEALTHY\"}\n\n\r\n",
+  "timeline": {
+    "device_states": null,
+    "history": {
+      "degraded": false,
+      "enabled": true,
+      "failure_count": 0,
+      "last_error_code": null,
+      "last_success_at": "2026-12-06T16:50:18.297724+00:00",
+      "run_id": "62bfdcbab4440cd55c803eaedc50e142"
+    },
+    "incident_runtime": {
+      "cycles_completed": 0,
+      "enabled": true,
+      "last_error_code": null,
+      "last_evaluated_end_epoch": null,
+      "open_incident": false,
+      "phase": "warmup",
+      "running": true,
+      "runtime_failures": 0
+    },
+    "limit": 500,
+    "probe_rows": null,
+    "probes": {
+      "cadence_seconds": 60,
+      "cycles_completed": 0,
+      "cycles_rejected": 0,
+      "enabled": false,
+      "last_cycle_epoch": null,
+      "last_store_epoch": null,
+      "running": false,
+      "runtime_failures": 0,
+      "startup_error": "target_file_not_configured",
+      "target_source": "dark"
+    },
+    "samples": [
+      {
+        "abandoned_on_reset": 0,
+        "api_status": "CONNECTED",
+        "collector_stale": 0,
+        "downlink_rate": 0,
+        "duplicate_events": 0,
+        "epoch": 1796575818.2961366,
+        "hysteria2_active_connections": 0,
+        "identity_conflicts": 0,
+        "iso_utc": "2026-12-06T16:50:18.296137+00:00",
+        "last_success_at": null,
+        "monitor_uptime_seconds": 0,
+        "other_active_connections": 0,
+        "reality_active_connections": 0,
+        "run_id": "62bfdcbab4440cd55c803eaedc50e142",
+        "skipped_events": 0,
+        "snapshot_generated_at": "2026-12-06T16:50:18.294571+00:00",
+        "snapshot_version": 1,
+        "total_active_connections": 0,
+        "uplink_rate": 0
+      }
+    ],
+    "truncated": false
+  }
+}

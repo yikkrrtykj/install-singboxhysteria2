@@ -1,0 +1,10 @@
+{
+  "interpreters_required": [
+    "3.10",
+    "3.12",
+    "3.13"
+  ],
+  "skipped": false,
+  "widened_lines": [],
+  "subtest_passes": 3
+}

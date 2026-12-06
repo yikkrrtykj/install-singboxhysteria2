@@ -1,0 +1,136 @@
+{
+  "checks": [
+    {
+      "check": "sbox-cm daemon socket authority",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "formal service is listening on loopback",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "browser lane activates the management plane",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "browser lane management gate is fresh/active",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "playwright browser check exits 0",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "browser node report exists",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "zero unexpected browser console errors",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "zero uncaught page errors",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "exactly one registered CSP inline-style finding (the unmodified shell's known inline style)",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "login overlay dismissed after the UI login",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "dashboard shell rendered",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "dashboard view title is the overview title",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "download completed through the UI",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "downloaded export file is non-empty YAML",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "browser request log contains /api/v1/login",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "browser request log contains /api/v1/snapshot",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "browser request log contains /api/v1/clients/export",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "browser recorded a non-trivial request log",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "playwright trace was captured",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "service exits 0 on SIGTERM",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "sbox-cm daemon stopped",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    }
+  ],
+  "head": "f899128cee3bb04afaeb1a938d2c998c4201d858",
+  "head_env": "f899128cee3bb04afaeb1a938d2c998c4201d858",
+  "mode": "browser",
+  "ok": true,
+  "seconds": 7.743,
+  "started_at": 1796577089.9064403
+}

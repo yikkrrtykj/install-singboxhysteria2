@@ -583,6 +583,18 @@ func canonicalIP(value *string) *string {
 	return &canonical
 }
 
+// CanonicalGlobalIP is canonicalIP for callers that hold TEXT rather than a
+// pointer, which is what a database row and a persisted column look like.
+//
+// It is exported so that the history store's DB boundary can re-check a stored
+// egress address without reimplementing the globality tables. A second copy of
+// those tables is exactly the kind of drift this package exists to prevent: the
+// tables are large, they change between CPython minors, and a divergence would
+// silently widen what counts as a public address.
+func CanonicalGlobalIP(text string) *string {
+	return canonicalIP(&text)
+}
+
 // ClassifyEgressChange is the pure judgement over two SUCCESSFUL, PUBLIC egress
 // answers.
 //
