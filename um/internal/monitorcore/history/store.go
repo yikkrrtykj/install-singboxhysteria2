@@ -115,6 +115,18 @@ type Store struct {
 	failureCount  int64
 	lastSuccessTS float64
 	lastCleanupTS float64
+
+	// Publication-path state (see publish.go). It lives on the store rather than
+	// in the caller because the throttles and the change detector must survive
+	// across calls: a fresh detector per publish would re-write every row every
+	// tick, and a fresh throttle would write a sample per publish instead of per
+	// interval.
+	sampleInterval    float64
+	heartbeatInterval float64
+	cleanupInterval   float64
+	lastSampleAt      float64
+	lastCleanupAt     float64
+	deviceState       map[DeviceKey]deviceState
 }
 
 // Open validates storage and creates or migrates the schema.
@@ -138,6 +150,14 @@ func Open(opts Options) (*Store, error) {
 		opts.CleanupInterval = schema.Retention.CleanupIntervalSeconds
 	}
 	s := &Store{opts: opts, clock: opts.Clock, degraded: true}
+	// The publication-path state is initialised here, not lazily: a nil map on
+	// the first OnPublish would panic inside the publisher goroutine, and the
+	// containment there would turn a programming error into "history silently
+	// degraded forever".
+	s.sampleInterval = SampleIntervalSeconds
+	s.heartbeatInterval = DeviceHeartbeatSeconds
+	s.cleanupInterval = opts.CleanupInterval
+	s.deviceState = map[DeviceKey]deviceState{}
 	if err := s.openLocked(); err != nil {
 		return s, err
 	}
