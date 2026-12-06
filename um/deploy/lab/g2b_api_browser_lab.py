@@ -1704,12 +1704,38 @@ def real_operations(lane, client, anon, port, artifacts, oracle):
 
 # ------------------------------------------------------------------ lab setup --
 
+def publish_one(source):
+    """Copy one binary to the root-owned 0755 runtime directory."""
+    runtime = Path('/usr/local/libexec/g2b-business')
+    runtime.mkdir(parents=True, exist_ok=True)
+    os.chmod(runtime, 0o755)
+    os.chown(runtime, 0, 0)
+    source = Path(source)
+    target = runtime / source.name
+    shutil.copyfile(source, target)
+    os.chown(target, 0, 0)
+    os.chmod(target, 0o755)
+    return target
+
+
+def publish_binaries(monitor_bin, engine_bin):
+    """Copy the two binaries where the unprivileged runtime can execute them.
+
+    The workflow builds into $RUNNER_TEMP, which lives under the runner's private
+    home and is NOT traversable by sboxweb. A service spawned straight from there
+    fails at exec with EACCES (which reads like a permission bug much later in the
+    lane), so both binaries are published root-owned 0755 first.
+    """
+    return publish_one(monitor_bin), publish_one(engine_bin)
+
+
 def prepare_lab(lane, monitor_bin, engine_bin, artifacts, port,
                 static_dir=None, data_dir=None, password=PASSWORD,
                 with_helper=True):
     """Prepare credentials/authority and start the formal service."""
     require_linux_root()
     ensure_service_user()
+    monitor_bin, engine_bin = publish_binaries(monitor_bin, engine_bin)
     data_dir = Path(data_dir) if data_dir else MONITOR_DATA
     if with_helper:
         install_helper(engine_bin)
@@ -1857,6 +1883,7 @@ def _sqlite_meta(directory):
 def mode_persistence(lane, args):
     require_linux_root()
     ensure_service_user()
+    monitor_bin = publish_one(args.monitor_bin)
     artifacts = Path(args.artifacts)
     ladder_root = artifacts / 'ladder'
     ladder_root.mkdir(parents=True, exist_ok=True)
@@ -1875,7 +1902,7 @@ def mode_persistence(lane, args):
             chown_tree(data_dir, pwd.pw_uid, grp.gr_gid)
             os.chmod(data_dir, 0o700)
             port = args.port + version
-            service = Service(args.monitor_bin, data_dir, port,
+            service = Service(monitor_bin, data_dir, port,
                               user=SERVICE_USER, artifacts=artifacts)
             service.start()
             client = service.wait_session()
@@ -1921,7 +1948,7 @@ def mode_persistence(lane, args):
         auth_before = sha256_file(data_dir / 'auth.json')
         access_before = sha256_file(data_dir / 'access.json')
         port = args.port + 10
-        service = Service(args.monitor_bin, data_dir, port, user=SERVICE_USER,
+        service = Service(monitor_bin, data_dir, port, user=SERVICE_USER,
                           artifacts=artifacts)
         service.start()
         client = service.wait_session()
