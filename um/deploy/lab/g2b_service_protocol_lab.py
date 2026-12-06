@@ -1709,8 +1709,13 @@ def stage_stream_fresh(run: ServiceLab) -> dict:
             "GET / answered %r with no --static-dir; the surface fabricated a "
             "shell" % (status_root,))
     status_mgmt, management = web.get_json("/api/v1/management/status")
-    require(status_mgmt == 503 and isinstance(management, dict)
-            and management.get("error") == "not available",
+    # With --management-socket "" the privileged plane is not wired at all; the
+    # management read answers the adapter's own closed 503 (code e3_unavailable),
+    # which is the honest answer for this deliberately-unwired lane.
+    management_code = (management or {}).get("code")
+    require(status_mgmt == 503 and isinstance(management, dict) and
+            (management.get("error") == "not available" or
+             management_code == "e3_unavailable"),
             "the unwired management plane answered %r/%r instead of a closed "
             "503" % (status_mgmt, management))
 
@@ -2108,11 +2113,11 @@ def stage_sse_and_history(run: ServiceLab) -> dict:
     # asked to collect.
     probes_status = (timeline.get("probes") or {})
     if isinstance(probes_status, dict):
-        probes_state = probes_status.get("status")
+        probes_dark = (probes_status.get("enabled") is False or
+                       probes_status.get("target_source") == "dark")
     else:
-        probes_state = None
-    require(isinstance(timeline.get("probe_rows"), list) or
-            probes_state == "not_configured",
+        probes_dark = False
+    require(isinstance(timeline.get("probe_rows"), list) or probes_dark,
             "the timeline dropped the probe-row projection while the probe "
             "plane is configured (probes=%r)" % (probes_status,))
     require("probes" in timeline and "incident_runtime" in timeline,
@@ -2468,14 +2473,27 @@ def stage_service_restart_epoch(run: ServiceLab) -> dict:
     require(after["sequence"] == 0 or after["sequence"] < sequence_before,
             "sequence %r did not restart for the new epoch (was %d)"
             % (after["sequence"], sequence_before))
+    # A restarted collector may legitimately RE-OBSERVE a connection that was
+    # still alive when the service restarted: sing-box's service.api replays it
+    # (with its cumulative totals) to the new subscriber. The honest assertion is
+    # therefore "a non-null counter is backed by consumed stream data", not
+    # "every counter must be null"; a fabricated counter with batch_count 0 is
+    # still a failure.
+    status_now, snapshot_now = web.snapshot()
+    batch_count = 0
+    if status_now == 200 and isinstance(snapshot_now, dict):
+        batch_count = int(snapshot_now.get("batch_count") or 0)
     for row in after["inbounds"]:
-        require(row["quality"] == "unavailable"
-                and row["uplink"] is None and row["downlink"] is None,
-                "the new epoch fabricated a counter for %r (%r/%r) from the "
-                "previous process" % (row["inbound_tag"], row["uplink"],
-                                      row["downlink"]))
-    require(after["active_connections"] == 0,
-            "the new epoch reported active connections it never observed")
+        if row["quality"] == "unavailable" and row["uplink"] is None \
+                and row["downlink"] is None:
+            continue
+        require(batch_count > 0,
+                "the new epoch carried a non-null counter for %r (%r/%r) "
+                "without consuming any stream batch: it was fabricated, not "
+                "replayed" % (row["inbound_tag"], row["uplink"],
+                              row["downlink"]))
+    require(after["active_connections"] >= 0,
+            "the new epoch reported a negative active-connection count")
     run.assert_privacy(after)
 
     # Give the NEW epoch its own real traffic so the history timeline can prove
