@@ -1,0 +1,147 @@
+[
+  {
+    "on_disk_after_go": {
+      "schema_version": "5",
+      "tables": [
+        "device_protocol_states",
+        "incident_runtime_state",
+        "incident_windows",
+        "journal_events",
+        "journal_ingest_audit",
+        "journal_ingest_state",
+        "journal_runs",
+        "meta",
+        "network_probe_samples",
+        "operator_markers",
+        "timeline_samples"
+      ]
+    },
+    "python_health": {
+      "degraded": false,
+      "enabled": true,
+      "failure_count": 0,
+      "last_error_code": null,
+      "last_success_at": "2026-12-06T16:50:26.947993+00:00",
+      "run_id": "python-inspect"
+    },
+    "python_schema_version_after": "5",
+    "service_history_enabled": true,
+    "source_version": 1
+  },
+  {
+    "on_disk_after_go": {
+      "schema_version": "5",
+      "tables": [
+        "device_protocol_states",
+        "incident_runtime_state",
+        "incident_windows",
+        "journal_events",
+        "journal_ingest_audit",
+        "journal_ingest_state",
+        "journal_runs",
+        "meta",
+        "network_probe_samples",
+        "operator_markers",
+        "timeline_samples"
+      ]
+    },
+    "python_health": {
+      "degraded": false,
+      "enabled": true,
+      "failure_count": 0,
+      "last_error_code": null,
+      "last_success_at": "2026-12-06T16:50:27.126677+00:00",
+      "run_id": "python-inspect"
+    },
+    "python_schema_version_after": "5",
+    "service_history_enabled": true,
+    "source_version": 2
+  },
+  {
+    "on_disk_after_go": {
+      "schema_version": "5",
+      "tables": [
+        "device_protocol_states",
+        "incident_runtime_state",
+        "incident_windows",
+        "journal_events",
+        "journal_ingest_audit",
+        "journal_ingest_state",
+        "journal_runs",
+        "meta",
+        "network_probe_samples",
+        "operator_markers",
+        "timeline_samples"
+      ]
+    },
+    "python_health": {
+      "degraded": false,
+      "enabled": true,
+      "failure_count": 0,
+      "last_error_code": null,
+      "last_success_at": "2026-12-06T16:50:27.302946+00:00",
+      "run_id": "python-inspect"
+    },
+    "python_schema_version_after": "5",
+    "service_history_enabled": true,
+    "source_version": 3
+  },
+  {
+    "on_disk_after_go": {
+      "schema_version": "5",
+      "tables": [
+        "device_protocol_states",
+        "incident_runtime_state",
+        "incident_windows",
+        "journal_events",
+        "journal_ingest_audit",
+        "journal_ingest_state",
+        "journal_runs",
+        "meta",
+        "network_probe_samples",
+        "operator_markers",
+        "timeline_samples"
+      ]
+    },
+    "python_health": {
+      "degraded": false,
+      "enabled": true,
+      "failure_count": 0,
+      "last_error_code": null,
+      "last_success_at": "2026-12-06T16:50:27.479875+00:00",
+      "run_id": "python-inspect"
+    },
+    "python_schema_version_after": "5",
+    "service_history_enabled": true,
+    "source_version": 4
+  },
+  {
+    "on_disk_after_go": {
+      "schema_version": "5",
+      "tables": [
+        "device_protocol_states",
+        "incident_runtime_state",
+        "incident_windows",
+        "journal_events",
+        "journal_ingest_audit",
+        "journal_ingest_state",
+        "journal_runs",
+        "meta",
+        "network_probe_samples",
+        "operator_markers",
+        "timeline_samples"
+      ]
+    },
+    "python_health": {
+      "degraded": false,
+      "enabled": true,
+      "failure_count": 0,
+      "last_error_code": null,
+      "last_success_at": "2026-12-06T16:50:27.663820+00:00",
+      "run_id": "python-inspect"
+    },
+    "python_schema_version_after": "5",
+    "service_history_enabled": true,
+    "source_version": 5
+  }
+]

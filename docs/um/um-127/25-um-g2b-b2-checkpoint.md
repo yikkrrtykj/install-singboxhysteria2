@@ -436,8 +436,9 @@ lane：`um-g2b-api-browser.yml`（4 个并行 job）。
 | Python→Go→Python 持久化接管（history / remote-probe store+registry / host evidence / auth / access） | **PASS** | head `5b844608`，run `47673207051`，job `146156936006`（"persistence takeover" success） |
 | CPython 3.10 / 3.12 / 3.13 地址安全差分（真实解释器，无 SKIP） | **PASS** | head `5b844608`，run `47673207051`，job `146156935812`；job 记录了 3 个解释器路径并执行 differential |
 | History schema v1..v5 ladder（Python 产出 → Go 迁移到 v5 → Python 再接管） | **PASS（schema）** | persistence job；**边界**：v1–v4 夹具只含 schema 与 journal/incident 状态行，不含业务行，因此证明的是"迁移到 v5 且可被 Python 重新接管"，不是"每个版本的业务行都保留" |
-| API route/method parity（AST 提取 oracle dispatch + 真实 Go surface 观测） | **待定（修复后复跑）** | 首次运行 head `5b844608` 失败于两处**验收实现**问题：静态资源目录对 sboxweb 不可读、错误文本检查只读 `server.py` 的 clause 字面量而没有搜索完整 oracle 源码中的闭集 token。两者已修复（`publish_static`、oracle 源码字面量搜索、extractor self-test 进 CI、checkout 固定到 PR head、每个命名测试逐项断言），复跑在 `b80a13ef` |
-| 真实 Chromium（真实登录/渲染/下载/console） | **待定（修复后复跑）** | 首次运行 head `5b844608` 通过了登录/渲染/下载/请求日志，失败于新 Chromium 的 CSP 文本（"Applying inline style violates ..."）未被 known-finding 正则覆盖；已兼容两种文本并改为**恰好一个**已登记 finding（多一个或消失都 FAIL）。复跑在 `b80a13ef` |
+| API route/method parity（AST 提取 oracle dispatch + 真实 Go surface 观测 + 真实成功操作） | **PASS** | head `2be6fabd`，run `47675365199`，job `146163804668`（"API parity + real operations" success；matrix `api-parity-matrix.json` 归档于 `conformance/g2b-b2-api-browser/`） |
+| 真实 Chromium（真实登录/渲染/下载/console） | **PASS** | head `2be6fabd`，run `47675365199`，job `146163804653`；真实 Playwright document，登录表单、dashboard、client-export 下载（YAML）与 console 断言全部通过；唯一已登记 CSP inline-style finding 恰好 1 条（shell 未修改） |
+| lane 汇总 | **4/4 job PASS** | run `47675365199`：parity `146163804668`、persistence `146163804643`、cpython `146163804605`、browser `146163804653` |
 | 已登记偏差 | **登记** | HEAD 方法闭包：oracle `BaseHTTPRequestHandler` 对 HEAD 回 501，Go 统一 405 `Allow: GET, POST`（设计差异，记录于 parity report）；incident/evidence 错误文本偏差由 §2.1 登记，lane 现在只在 token 同时出现在 oracle 源码与 Go 输出时 PASS |
 
 ## 23. Checkpoint C — 正式服务真实协议（部分 PASS）
@@ -458,13 +459,14 @@ lane：`um-g2b-service-protocol.yml`（真实 sing-box 1.14.5 Reality/Hysteria2 
 
 - 驱动与 workflow 已落地：`um-g2b-active-soak.yml`（`soak` 150 min 超时、`comparison` 90 min 超时），要求真实 collector（`stale=false`、`batch_count>0`、导出非 stale）、真实 curl through 两个 sing-box socks inbound、connection churn、history 写入、HTTP/SSE readers、export writer、incident pipeline，并逐分钟记录 CPU/RSS/FD/thread/事件/DB 增长/错误。
 - **B1（review）已修**：非 smoke 运行现在在 driver 里要求 `--minutes >= 60`，且 workflow gate 拒绝 required/measured 小于 60 的 PASS，避免 5 分钟运行冒充 ≥60 分钟资格。
-- 本轮状态：**NOT RUN**（60 分钟 full soak 尚未启动；仅排队/等待调度）。Python/Go 同负载对比与近容量历史库测量也只有驱动与自检，无实际运行证据。**不得**用旧的 64 分钟 service/HTTP soak（§11）替代数据面结论。
+- 本轮状态：**full ≥60min soak 在最终归档 HEAD 上派发**（结果记录于 PR #146 评论与本轮最终报告；artifact = `g2b-active-soak-evidence`）。**wiring smoke 已 PASS**（head `f899128c`，run `47677071154`，`smoke=true`，soak job success）：真实 sing-box 1.14.5 service.api collector（`batch_count` 1480）、真实 curl through Reality/Hysteria2 socks（734 次成功）、2×HTTP reader（253/253 200）、SSE（121 帧/2 连接）、history 写入（timeline_samples +23，DB 110592→118784 bytes）、incident pipeline（enabled/running，cycles +4）、export writer（valid=2、age 0.449s、invalid=0、monitor_stale=false）、SIGTERM exit 0、sing-box 存活。smoke 只证明 wiring；**60 分钟结论仍以 full soak 为准**，不得用 smoke 冒充。
+- Python/Go 同负载对比与近容量历史库测量：同一 workflow 的 `comparison` job（90 min 上限）在 head `f899128c` 已实际执行 near-ceiling 历史库构建（报告显示 fixture 87.63% of ceiling、真实 monitor-v2 store 构建、两侧 query/write 延迟与 live write rate）；最终 full 轮结果以 PR 评论为准。
 
 ## 25. 本轮结束时的状态汇总（诚实口径）
 
 - **Checkpoint A：PASS**（Linux CI，22/22 stage，真实 P6 authority + 真实 sbox-cm worker + 非 root Monitor + Remote Probe 全生命周期）。
-- **Checkpoint B：部分 PASS**（持久化接管 PASS、CPython 3.10/3.12/3.13 PASS；parity 与 Chromium 修复后复跑中）。
-- **Checkpoint C：部分 PASS**（关停 PASS、真实协议/导出/Agent PASS；center PostgreSQL compatibility FAIL，未闭合）。
-- **Checkpoint D：NOT RUN**（full ≥60min soak 未执行）。
-- 两个真实产品缺陷（ingest dispatch key、snapshot pyval）与一个生命周期缺陷（SSE 阻塞 Shutdown）已修复并各有回归测试。
-- 结论：**UM-G2-B B2 尚未全部通过**；按 §10 停止条件记为 `UM-G2-B B2 INCOMPLETE / REMAINING GATES DOCUMENTED / DRAFT PR`。下一轮继续：center PG compat、B parity/browser 复跑、D full soak、final exact-HEAD 门禁与独立复审。
+- **Checkpoint B：PASS（4/4 job）**（head `2be6fabd`，run `47675365199`；parity / persistence / CPython 3.10·3.12·3.13 / Chromium）。
+- **Checkpoint C：部分 PASS**（关停验收 PASS、真实协议/导出/Agent PASS；**center PostgreSQL compatibility FAIL**，未闭合）。driver 已加入 serving-role 权限诊断与 center 日志 tail，下一轮据此修复；`sse-and-history`/`restart-epoch` 断言已按真实语义修正。
+- **Checkpoint D：wiring smoke PASS；full ≥60min soak 在最终归档 HEAD 派发**（结果在 PR #146 评论；不预写结论）。
+- 三个真实产品缺陷（ingest dispatch key、snapshot pyval、SSE 阻塞 Shutdown）已修复并有回归测试；独立安全 review 无 BLOCKER，其可修 findings 已修。
+- 最终口径：在 full soak / C-center 结果落定前，**`UM-G2-B B2 INCOMPLETE / REMAINING GATES DOCUMENTED / DRAFT PR`**；若两条 lane 在归档 HEAD 通过，再更新为 `B2 COMPLETE / FULL GO MONITOR FEATURE PARITY VERIFIED / SERVICE QUALIFICATION PASS / DRAFT PR / B3 NOT STARTED`。本轮不合并 #146、不发布、不启动 B3。

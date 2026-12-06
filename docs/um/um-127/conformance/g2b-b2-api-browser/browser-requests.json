@@ -1,0 +1,67 @@
+[
+  {
+    "method": "GET",
+    "url": "http://127.0.0.1:19191/",
+    "resource_type": "document"
+  },
+  {
+    "method": "GET",
+    "url": "http://127.0.0.1:19191/static/style.css",
+    "resource_type": "stylesheet"
+  },
+  {
+    "method": "GET",
+    "url": "http://127.0.0.1:19191/static/app.js",
+    "resource_type": "script"
+  },
+  {
+    "method": "GET",
+    "url": "http://127.0.0.1:19191/api/v1/session",
+    "resource_type": "fetch"
+  },
+  {
+    "method": "POST",
+    "url": "http://127.0.0.1:19191/api/v1/login",
+    "resource_type": "fetch"
+  },
+  {
+    "method": "GET",
+    "url": "http://127.0.0.1:19191/api/v1/session",
+    "resource_type": "fetch"
+  },
+  {
+    "method": "GET",
+    "url": "http://127.0.0.1:19191/api/v1/snapshot",
+    "resource_type": "fetch"
+  },
+  {
+    "method": "GET",
+    "url": "http://127.0.0.1:19191/api/v1/stream",
+    "resource_type": "eventsource"
+  },
+  {
+    "method": "POST",
+    "url": "http://127.0.0.1:19191/api/v1/session/activity",
+    "resource_type": "fetch"
+  },
+  {
+    "method": "GET",
+    "url": "http://127.0.0.1:19191/api/v1/whitelist",
+    "resource_type": "fetch"
+  },
+  {
+    "method": "GET",
+    "url": "http://127.0.0.1:19191/api/v1/management/status",
+    "resource_type": "fetch"
+  },
+  {
+    "method": "GET",
+    "url": "http://127.0.0.1:19191/api/v1/clients",
+    "resource_type": "fetch"
+  },
+  {
+    "method": "POST",
+    "url": "http://127.0.0.1:19191/api/v1/clients/export",
+    "resource_type": "fetch"
+  }
+]
