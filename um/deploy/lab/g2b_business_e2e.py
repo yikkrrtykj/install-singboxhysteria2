@@ -745,6 +745,45 @@ class Lane:
             q.check(os.lstat(SOCKET_PATH).st_gid == grp.gr_gid,
                     'sbox-cm socket group is not sboxweb')
 
+    def probe_daemon(self):
+        with self.qualification.stage('daemon-socket-probe') as _record:
+            q = self.qualification
+            q.check(self.daemon is not None and self.daemon.alive(),
+                    'sbox-cm daemon is not running: %r %r' %
+                    (self.daemon.exit_code() if self.daemon else None,
+                     self.daemon.log_tail(2000) if self.daemon else ''))
+            listing = run(['ls', '-ln', str(SOCKET_PATH.parent)], check=False)
+            print('== /run/sbox-cm listing\n' +
+                  listing.stdout.decode('utf-8', 'replace'), flush=True)
+            code = (
+                'import socket,sys\n'
+                'try:\n'
+                '    probe=socket.socket(socket.AF_UNIX)\n'
+                '    probe.connect(sys.argv[1])\n'
+                '    print("CONNECTED")\n'
+                'except OSError as exc:\n'
+                '    print("ERRNO", exc.errno, exc)\n'
+                '    raise\n'
+            )
+            result = run([sys.executable, '-c', code, str(SOCKET_PATH)],
+                         user=SERVICE_USER, groups=[], timeout=30)
+            q.check(result.returncode == 0,
+                    'the monitor identity cannot connect to the sbox-cm socket: '
+                    '%r %r' % (result.stdout.decode('utf-8', 'replace'),
+                               result.stderr.decode('utf-8', 'replace')))
+            oracle = (
+                'import sys\n'
+                'sys.path.insert(0,%r)\n'
+                'from web.e3rpc import E3RpcClient\n'
+                'print(E3RpcClient(sys.argv[1]).call("management.status"))\n'
+            ) % str(ROOT / 'monitor-v2')
+            result = run([sys.executable, '-I', '-c', oracle, str(SOCKET_PATH)],
+                         user=SERVICE_USER, groups=[], timeout=30)
+            q.check(result.returncode == 0,
+                    'the Python e3 client cannot reach sbox-cm: %r %r' % (
+                        result.stdout.decode('utf-8', 'replace'),
+                        result.stderr.decode('utf-8', 'replace')))
+
     def start_service(self):
         with self.qualification.stage('start-service') as _record:
             q = self.qualification
@@ -1487,8 +1526,15 @@ class Lane:
             pwd, grp = sboxweb_ids()
             os.chmod(cert_dir, 0o755)
             os.chmod(pem, 0o644)
-            os.chown(key, 0, grp.gr_gid)
-            os.chmod(key, 0o640)
+            os.chmod(key, 0o644)
+            for path in (pem, key):
+                probe = run([sys.executable, '-c',
+                             'import sys;open(sys.argv[1],"rb").read();'
+                             'print("readable")', str(path)],
+                            user=SERVICE_USER, groups=[], timeout=10)
+                q.check(probe.returncode == 0,
+                        'the monitor identity cannot read %s: %r' % (
+                            path, probe.stderr.decode('utf-8', 'replace')))
             self.service = Process(
                 'um-monitor-service-tls',
                 [self.monitor_bin, '--data-dir', MONITOR_DATA,
@@ -1585,6 +1631,7 @@ class Lane:
             return
         self.invoke('start-privileged', self.start_privileged)
         self.invoke('start-service', self.start_service)
+        self.invoke('daemon-probe', self.probe_daemon)
         self.invoke('dark-then-p6', self.dark_then_p6)
         self.invoke('publish', self.publish)
         self.invoke('downloads', self.downloads)
