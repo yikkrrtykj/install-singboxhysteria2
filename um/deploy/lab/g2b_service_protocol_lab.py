@@ -1738,6 +1738,17 @@ def stage_stream_fresh(run: ServiceLab) -> dict:
             "the unwired management plane answered %r/%r instead of a closed "
             "503" % (status_mgmt, management))
 
+    # service.api only emits a connection-event batch when something real happened;
+    # a freshly connected stream with no clients can sit idle and never publish, so
+    # "the collector consumed a real batch" would be a race. Drive one real request
+    # through each inbound first (the traffic is also recorded in the independent
+    # ledger).
+    run.start_clients()
+    for protocol, tag in (("reality", lab.REALITY_TAG),
+                          ("hysteria2", lab.HYSTERIA2_TAG)):
+        size = run.fetch(protocol, 64 * 1024)
+        run.ledger.record(tag, "downlink", size, "stream-fresh")
+
     snapshot = web.wait_snapshot(
         lambda document: document.get("web_status") == "HEALTHY"
         and document.get("stale") is False,
@@ -2631,9 +2642,12 @@ def stage_center_postgres_compat(run: ServiceLab) -> dict:
     privileges = center.pg.runtime_privileges()
     run.evidence_json("postgres/runtime-privileges.json", privileges)
     by_table = {row["table"]: row for row in privileges}
+    # Only the tables the RUNTIME must write are required. The auth/security
+    # chain (umc_sessions, umc_users, ...) is deliberately NOT writable by the
+    # serving role; requiring INSERT there would be a false failure.
     missing = [name for name in
                ("traffic_observation_reports", "traffic_observations",
-                "traffic_observation_buckets", "nodes", "umc_sessions")
+                "traffic_observation_buckets")
                if name in by_table and by_table[name]["insert"] != "true"]
     require(not missing,
             "the serving role umc_runtime has no INSERT on %r; the Center's "
