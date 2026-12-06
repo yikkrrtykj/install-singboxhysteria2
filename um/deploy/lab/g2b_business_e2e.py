@@ -101,16 +101,23 @@ def sha256(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def run(cmd, *, user=None, groups=None, env=None, cwd=None, timeout=120,
-        check=False, input_bytes=None):
+def run(cmd, *, user=None, group=None, groups=None, env=None, cwd=None,
+        timeout=120, check=False, input_bytes=None):
     result = subprocess.run(
-        cmd, user=user, extra_groups=groups, env=env, cwd=cwd, timeout=timeout,
-        input=input_bytes, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        cmd, user=user, group=group, extra_groups=groups, env=env, cwd=cwd,
+        timeout=timeout, input=input_bytes, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE)
     if check and result.returncode != 0:
         raise StageError('command failed (%d): %s\n%s' % (
             result.returncode, ' '.join(str(x) for x in cmd),
             result.stderr.decode('utf-8', 'replace')[-4000:]))
     return result
+
+
+def monitor_run(cmd, **kwargs):
+    """Run one probe as the production monitor identity (uid AND gid sboxweb)."""
+    return run(cmd, user=SERVICE_USER, group=SERVICE_GROUP, groups=[],
+               **kwargs)
 
 
 def write_owned(path, raw, mode=0o600, uid=0, gid=0):
@@ -267,6 +274,7 @@ class Process:
         self._log = log
         self.proc = subprocess.Popen(
             [str(x) for x in cmd], user=user,
+            group=(SERVICE_GROUP if user else None),
             extra_groups=([] if user else None), env=env,
             stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
             start_new_session=True)
@@ -759,7 +767,7 @@ class Lane:
                 meta = run(['stat', '-c', '%A %a %u %g %n', path], check=False)
                 print('== stat ' + path + ' :: ' +
                       meta.stdout.decode('utf-8', 'replace').strip(), flush=True)
-            identity = run(['id'], user=SERVICE_USER, groups=[], timeout=10)
+            identity = monitor_run(['id'], timeout=10)
             print('== monitor identity :: ' +
                   identity.stdout.decode('utf-8', 'replace').strip(),
                   flush=True)
@@ -779,8 +787,8 @@ class Lane:
                 '    print("ERRNO", exc.errno, exc)\n'
                 '    raise\n'
             )
-            result = run([sys.executable, '-c', code, str(SOCKET_PATH)],
-                         user=SERVICE_USER, groups=[], timeout=30)
+            result = monitor_run([sys.executable, '-c', code, str(SOCKET_PATH)],
+                                 timeout=30)
             q.check(result.returncode == 0,
                     'the monitor identity cannot connect to the sbox-cm socket: '
                     '%r %r' % (result.stdout.decode('utf-8', 'replace'),
@@ -791,8 +799,9 @@ class Lane:
                 'from web.e3rpc import E3RpcClient\n'
                 'print(E3RpcClient(sys.argv[1]).call("management.status"))\n'
             ) % str(ROOT / 'monitor-v2')
-            result = run([sys.executable, '-I', '-c', oracle, str(SOCKET_PATH)],
-                         user=SERVICE_USER, groups=[], timeout=30)
+            result = monitor_run(
+                [sys.executable, '-I', '-c', oracle, str(SOCKET_PATH)],
+                timeout=30)
             q.check(result.returncode == 0,
                     'the Python e3 client cannot reach sbox-cm: %r %r' % (
                         result.stdout.decode('utf-8', 'replace'),
@@ -1307,8 +1316,7 @@ class Lane:
              self.ledger['records'][0]['probe_id'], self.run,
              self.ledger['records'][0]['probe_id'], self.run,
              expect_run_max_seq + 1)
-        result = run([sys.executable, '-I', '-c', code], user=SERVICE_USER,
-                     groups=[], timeout=60)
+        result = monitor_run([sys.executable, '-I', '-c', code], timeout=60)
         if result.returncode != 0:
             raise StageError('oracle store verification failed: %s' % (
                 result.stderr.decode('utf-8', 'replace')[-4000:],))
@@ -1542,10 +1550,10 @@ class Lane:
             os.chmod(pem, 0o644)
             os.chmod(key, 0o644)
             for path in (pem, key):
-                probe = run([sys.executable, '-c',
-                             'import sys;open(sys.argv[1],"rb").read();'
-                             'print("readable")', str(path)],
-                            user=SERVICE_USER, groups=[], timeout=10)
+                probe = monitor_run([sys.executable, '-c',
+                                     'import sys;open(sys.argv[1],"rb").read();'
+                                     'print("readable")', str(path)],
+                                    timeout=10)
                 q.check(probe.returncode == 0,
                         'the monitor identity cannot read %s: %r' % (
                             path, probe.stderr.decode('utf-8', 'replace')))
