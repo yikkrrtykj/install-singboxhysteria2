@@ -484,18 +484,19 @@ def write_singbox_configs(workdir, singbox_bin, creds, ports):
     target. Warnings/errors are still captured.
     """
     raw = {
-        "server": lab.build_singbox_server_config(creds, ports),
-        "client_reality": lab.build_singbox_client_config(creds, ports,
-                                                          "reality"),
-        "client_hysteria2": lab.build_singbox_client_config(creds, ports,
-                                                            "hysteria2"),
-        "tls_target": lab.build_singbox_tls_target_config(creds, ports),
+        "singbox-server": lab.build_singbox_server_config(creds, ports),
+        "singbox-client-reality": lab.build_singbox_client_config(
+            creds, ports, "reality"),
+        "singbox-client-hysteria2": lab.build_singbox_client_config(
+            creds, ports, "hysteria2"),
+        "singbox-tls-target": lab.build_singbox_tls_target_config(
+            creds, ports),
     }
     config_dir = _chmod_dir(os.path.join(workdir, "singbox-configs"))
     paths = {}
     for name, config in raw.items():
         config.setdefault("log", {})["level"] = (
-            "error" if name == "tls_target" else "warn")
+            "error" if name == "singbox-tls-target" else "warn")
         path = os.path.join(config_dir, name + ".json")
         lab.write_json(path, config, 0o600)
         result = lab.singbox_check(singbox_bin, path)
