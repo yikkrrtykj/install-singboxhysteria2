@@ -1236,10 +1236,23 @@ def _db_row(record, table):
 
 
 def http_latency_summary(windows):
-    """Combine per-window route stats into one per-route summary."""
+    """Combine per-window route stats into one per-route summary.
+
+    Accepts both the ``{"latencies": {...}}`` evidence shape and the raw
+    ``{route: stats}`` shape returned by ``LatencyWindow.close()``: the
+    comparison lane passes the raw frames, and keying only on ``latencies``
+    silently produced null medians.
+    """
     routes = {}
     for window in windows:
-        for route, stats in (window.get("latencies") or {}).items():
+        if not isinstance(window, dict):
+            continue
+        latencies = window.get("latencies")
+        if not isinstance(latencies, dict):
+            latencies = window
+        for route, stats in latencies.items():
+            if not isinstance(stats, dict):
+                continue
             entry = routes.setdefault(route, {
                 "windows": 0, "median_of_medians_ms": None, "max_p95_ms": None,
                 "max_ms": None, "total_samples": 0, "medians": [], "p95s": []})
