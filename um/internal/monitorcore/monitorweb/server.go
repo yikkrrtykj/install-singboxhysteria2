@@ -29,6 +29,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -56,6 +57,10 @@ type Inbound struct {
 	Method string
 	Path   string
 	Remote string
+	// Query is the parsed query string. It is passed through because every handler
+	// that takes parameters reads them from here, and a handler that re-parsed the
+	// request target would be a second opinion about the URL.
+	Query url.Values
 	// Body is the request body, already bounded by the framing gate. It is nil for
 	// a route that takes none.
 	Body []byte
@@ -200,13 +205,33 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	}
 
 	// 7. Session.
-	inbound := &Inbound{Method: request.Method, Path: path, Remote: remote}
+	//
+	// The lookup runs for EVERY session-family request, including the probe that
+	// enforces nothing. That is the one route whose whole answer is "is there a
+	// session", so a pipeline that only resolved a session when it was about to
+	// demand one would have the probe report every caller as anonymous. The gate
+	// below decides what happens when the lookup came back empty.
+	inbound := &Inbound{Method: request.Method, Path: path, Remote: remote,
+		Query: request.URL.Query()}
+	session, presented := s.resolveSession(request)
+	inbound.Session = session
 	if gate.Session {
-		session, ok := s.authenticate(writer, request)
-		if !ok {
+		if s.deps.SessionFrom == nil {
+			// No auth plane at all. 503, not 401: there is no credential that would
+			// work, so inviting the caller to authenticate would be a lie.
+			s.writeJSON(writer, 503,
+				map[string]string{"error": "authentication not configured"})
 			return
 		}
-		inbound.Session = session
+		if session == nil {
+			if presented {
+				// An expired or revoked token. The cookie is cleared so the browser
+				// stops presenting a credential the server will never accept again.
+				writer.Header().Add("Set-Cookie", s.clearCookie())
+			}
+			s.writeJSON(writer, 401, map[string]string{"error": "authentication required"})
+			return
+		}
 	}
 
 	// 8. CSRF.
@@ -269,30 +294,26 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	s.writeJSON(writer, response.Status, response.Payload)
 }
 
-// authenticate resolves the session, answering the refusal itself.
-func (s *Server) authenticate(writer http.ResponseWriter,
-	request *http.Request) (*Session, bool) {
-
+// resolveSession resolves the presented cookie without deciding anything.
+//
+// It answers (session, presented): a presented cookie whose value resolves to nil is
+// an expired or revoked credential, which the enforcing gate clears; a request with no
+// cookie presents nothing, and clearing a cookie the caller did not send would be a
+// response header this server has no business emitting.
+//
+// The lookup is deliberately shared with the enforcing gate rather than repeated there:
+// a token is resolved once per request, so the answer the session probe reports and the
+// answer the gate enforces can never be two different reads of a store that is allowed
+// to change.
+func (s *Server) resolveSession(request *http.Request) (*Session, bool) {
 	if s.deps.SessionFrom == nil {
-		// No auth plane at all. 503, not 401: there is no credential that would
-		// work, so inviting the caller to authenticate would be a lie.
-		s.writeJSON(writer, 503, map[string]string{"error": "authentication not configured"})
 		return nil, false
 	}
 	cookie, err := request.Cookie(sessionCookieName)
 	if err != nil || cookie.Value == "" {
-		s.writeJSON(writer, 401, map[string]string{"error": "authentication required"})
 		return nil, false
 	}
-	session := s.deps.SessionFrom(cookie.Value)
-	if session == nil {
-		// An expired or revoked token. The cookie is cleared so the browser stops
-		// presenting a credential the server will never accept again.
-		writer.Header().Add("Set-Cookie", s.clearCookie())
-		s.writeJSON(writer, 401, map[string]string{"error": "authentication required"})
-		return nil, false
-	}
-	return session, true
+	return s.deps.SessionFrom(cookie.Value), true
 }
 
 // sessionCookieName is the dashboard's session cookie. It is the __Host- form, so a

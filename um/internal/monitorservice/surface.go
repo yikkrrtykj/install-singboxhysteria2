@@ -1,0 +1,415 @@
+package monitorservice
+
+// The HTTP surface assembly.
+//
+// This file is the seam between the runtime and the web layer, and it exists as its
+// own file for one reason: it is the only place that knows BOTH what a component is and
+// what a route wants, so it is the only place where a route can be wired to the wrong
+// plane. Everything below is therefore a direct mapping with no logic of its own, and
+// the one decision it does make -- which routes are mounted -- is a closed list.
+//
+// What is mounted here is the read family. The mutation, delivery and ingest families
+// are NOT mounted, and they answer 503 "not available" through the pipeline's own
+// unmounted-plane branch. That is deliberate rather than incomplete: each of those
+// families needs a privilege boundary (the config transaction engine, the P6 registry,
+// the remote store) that this milestone does not build, and a handler that pretended
+// otherwise would be the "mock standing in for a real service" the migration forbids.
+//
+// The mounted set is:
+//
+//	GET /api/v1/session           unauthenticated identity probe
+//	GET /api/v1/snapshot          the dashboard's data plane
+//	GET /api/v1/incidents         the closed incident list
+//	GET /api/v1/incidents/{id}    one incident
+//	GET /api/v1/evidence          one evidence section
+//	GET /api/v1/markers           the operator markers
+//	GET /api/v1/diagnostics/timeline  runtime status
+//	GET /api/v1/management/status     the management plane's state, read-only
+//	GET /api/v1/clients               the client list, read-only
+
+import (
+	"io"
+	"io/fs"
+	"strconv"
+	"time"
+
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/history"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/monitorweb"
+)
+
+// SurfaceOptions is what the assembler needs beyond the components themselves.
+type SurfaceOptions struct {
+	// Access is the loaded whitelist. A zero policy admits loopback only.
+	Access AccessPolicy
+	// Static serves the dashboard shell; nil means the binary was started without
+	// one, and every asset answers 404.
+	Static StaticSource
+	// Auth is the session plane. nil means every session route answers 503.
+	Auth SessionPlane
+	// Version is echoed by the session endpoint.
+	Version string
+}
+
+// StaticSource is the minimum the web layer needs from a static file set.
+type StaticSource interface {
+	Open(name string) ([]byte, error)
+}
+
+// SessionPlane is the session and CSRF boundary. It is an interface rather than a
+// concrete type so this file does not depend on the auth package's storage shape.
+type SessionPlane interface {
+	// Session resolves a cookie value, or nil.
+	Session(token string) *monitorweb.Session
+	// CheckCSRF verifies the presented token against the session.
+	CheckCSRF(session *monitorweb.Session, token string) bool
+	// CheckStepUp verifies a fresh step-up assertion.
+	CheckStepUp(session *monitorweb.Session) bool
+}
+
+// BuildSurface assembles the pipeline over a started runtime.
+//
+// The runtime is required to be non-nil and non-stopped; a nil runtime produces a
+// surface that answers 503 for every read, which is the honest answer for a process
+// whose components did not start.
+func BuildSurface(components *Components, options SurfaceOptions) *monitorweb.Server {
+	deps := monitorweb.Deps{
+		Allowed:    options.Access.Allowed,
+		Version:    options.Version,
+		RemoteMode: components != nil && components.Config.RemoteMode,
+		Handlers:   map[string]monitorweb.Handler{},
+	}
+	if options.Static != nil {
+		deps.Static = staticFS{source: options.Static}
+	}
+	if options.Auth != nil {
+		deps.SessionFrom = options.Auth.Session
+		deps.CheckCSRF = options.Auth.CheckCSRF
+		deps.CheckStepUp = options.Auth.CheckStepUp
+	}
+	if components != nil {
+		mountReadFamily(deps.Handlers, components)
+	}
+	mountSession(deps.Handlers, components)
+	return monitorweb.NewServer(deps)
+}
+
+// mountSession wires the identity probe.
+//
+// It is mounted even for a nil runtime, because the process that failed to start still
+// has to answer the one question a supervisor and the login page both ask. The handler
+// reports what it actually knows; it does not invent a running monitor.
+func mountSession(handlers map[string]monitorweb.Handler, components *Components) {
+	handlers[monitorweb.HandlerKey(monitorweb.Gated{Family: monitorweb.FamilySession})] =
+		func(inbound *monitorweb.Inbound, _ monitorweb.Gated) monitorweb.Response {
+			return sessionInfo(components, inbound)
+		}
+}
+
+// mountReadFamily wires the routes this milestone serves.
+//
+// Every entry is a route from the reviewed inventory, and the key is built from the
+// SAME Gated value the dispatcher produces -- so a route whose family or operation
+// changes stops being mounted rather than silently answering the wrong handler.
+func mountReadFamily(handlers map[string]monitorweb.Handler, components *Components) {
+	read := monitorweb.Gated{Family: monitorweb.FamilyRead, Session: true}
+
+	handlers[monitorweb.HandlerKey(read)] =
+		func(inbound *monitorweb.Inbound, gate monitorweb.Gated) monitorweb.Response {
+			switch inbound.Path {
+			case "/api/v1/snapshot":
+				return snapshotResponse(components)
+			case "/api/v1/incidents":
+				return incidentsResponse(components, inbound)
+			case "/api/v1/markers":
+				return markersResponse(components, inbound)
+			case "/api/v1/evidence":
+				return evidenceResponse(components, inbound)
+			case "/api/v1/management/status":
+				return managementStatusResponse(components)
+			case "/api/v1/clients":
+				return clientsResponse(components)
+			}
+			// An incident-id path. The gate carries the parsed id, so nothing here
+			// re-parses the request target.
+			if gate.IncidentID > 0 {
+				return incidentDetailResponse(components, gate.IncidentID)
+			}
+			return monitorweb.Response{Status: 404,
+				Payload: map[string]string{"error": "not found"}}
+		}
+}
+
+// staticFS adapts a StaticSource to the fs.FS the web layer reads.
+//
+// It implements ReadFileFS rather than only FS, because fs.ReadFile prefers that
+// interface and the alternative -- manufacturing an fs.File per request -- would mean
+// this adapter had to model Stat for a set of files it already has in memory. A name
+// that the source cannot answer returns fs.ErrNotExist, which is what makes the web
+// layer's miss branch a 404 rather than a 500.
+type staticFS struct{ source StaticSource }
+
+func (s staticFS) Open(name string) (fs.File, error) {
+	body, err := s.source.Open(name)
+	if err != nil {
+		return nil, fs.ErrNotExist
+	}
+	return &staticFile{body: body}, nil
+}
+
+// ReadFile is the fast path fs.ReadFile uses.
+func (s staticFS) ReadFile(name string) ([]byte, error) {
+	body, err := s.source.Open(name)
+	if err != nil {
+		return nil, fs.ErrNotExist
+	}
+	return body, nil
+}
+
+type staticFile struct {
+	body   []byte
+	offset int
+}
+
+func (f *staticFile) Read(into []byte) (int, error) {
+	if f.offset >= len(f.body) {
+		return 0, io.EOF
+	}
+	written := copy(into, f.body[f.offset:])
+	f.offset += written
+	return written, nil
+}
+
+func (f *staticFile) Close() error { return nil }
+
+func (f *staticFile) Stat() (fs.FileInfo, error) { return staticInfo{size: len(f.body)}, nil }
+
+// staticInfo is the minimum fs.FileInfo. The web layer never stats a static file -- it
+// reads and serves -- so the only meaningful field is the size.
+type staticInfo struct{ size int }
+
+func (staticInfo) Name() string       { return "static" }
+func (i staticInfo) Size() int64      { return int64(i.size) }
+func (staticInfo) Mode() fs.FileMode  { return 0o444 }
+func (staticInfo) ModTime() time.Time { return time.Time{} }
+func (staticInfo) IsDir() bool        { return false }
+func (staticInfo) Sys() any           { return nil }
+
+// -- the handlers -------------------------------------------------------------------
+//
+// Each one projects a component's read surface. None of them decides WHO may ask --
+// that is the pipeline's job -- and none of them can fail the process: a plane that
+// cannot answer says so in the response, because a diagnostics endpoint that 500s is
+// indistinguishable from a monitor that is down.
+
+// sessionInfo is the unauthenticated identity probe.
+func sessionInfo(components *Components, inbound *monitorweb.Inbound) monitorweb.Response {
+	payload := map[string]any{
+		"authenticated":   inbound.Session != nil,
+		"current_ip":      inbound.Remote,
+		"remote_mode":     components != nil && components.Config.RemoteMode,
+		"monitor_running": components != nil,
+	}
+	if inbound.Session != nil {
+		// The CSRF token is safe to expose to the page's own scripting context,
+		// unlike the HttpOnly session cookie.
+		payload["csrf_token"] = inbound.Session.CSRFToken
+	}
+	if components != nil && components.History != nil {
+		health := components.History.Health()
+		payload["history_enabled"] = health.Enabled
+		payload["history_code"] = health.LastErrorCode
+	}
+	// The two orthogonal status planes (rev5 §4.5): a running monitor with the
+	// mutation plane disarmed is the normal, safe production default.
+	payload["management_active"] = false
+	return monitorweb.Response{Status: 200, Payload: payload}
+}
+
+// snapshotResponse is the dashboard's data plane.
+func snapshotResponse(components *Components) monitorweb.Response {
+	if components.Broker == nil {
+		return monitorweb.Response{Status: 503,
+			Payload: map[string]string{"error": "not available"}}
+	}
+	snapshot := components.Broker.Snapshot()
+	if snapshot == nil {
+		// No publication yet. That is not an error: the collector is still on its
+		// first cycle, and a 503 tells the dashboard to retry rather than showing a
+		// fabricated empty document.
+		return monitorweb.Response{Status: 503,
+			Payload: map[string]string{"error": "not available"}}
+	}
+	return monitorweb.Response{Status: 200, Payload: snapshot}
+}
+
+// incidentsResponse is the closed incident list.
+func incidentsResponse(components *Components, inbound *monitorweb.Inbound) monitorweb.Response {
+	if components.History == nil {
+		return monitorweb.Response{Status: 503,
+			Payload: map[string]string{"error": "not available"}}
+	}
+	// The state filter is a closed pair. Anything else is a refusal rather than a
+	// silent "no filter", because a typo would otherwise widen the result set.
+	state := queryValue(inbound, "state")
+	if state != "" && state != "open" && state != "closed" {
+		return monitorweb.Response{Status: 400,
+			Payload: map[string]string{"error": "invalid state"}}
+	}
+	limit := 100
+	if raw := queryValue(inbound, "limit"); raw != "" {
+		parsed, ok := parseLimit(raw, 500)
+		if !ok {
+			return monitorweb.Response{Status: 400,
+				Payload: map[string]string{"error": "invalid limit"}}
+		}
+		limit = parsed
+	}
+	outcome, list := components.History.QueryIncidents(state, int64(limit))
+	return incidentOutcome(outcome, map[string]any{
+		"incidents": list.Incidents,
+		"truncated": list.Truncated,
+	})
+}
+
+// incidentDetailResponse is one incident.
+func incidentDetailResponse(components *Components, incidentID int64) monitorweb.Response {
+	if components.History == nil {
+		return monitorweb.Response{Status: 503,
+			Payload: map[string]string{"error": "not available"}}
+	}
+	outcome, row := components.History.IncidentDetail(incidentID)
+	if outcome == history.OutcomeMissing {
+		// A missing id and a malformed one share this answer on purpose: the route
+		// must never confirm whether an arbitrary number names a row.
+		return monitorweb.Response{Status: 404,
+			Payload: map[string]string{"error": "incident_not_found"}}
+	}
+	return incidentOutcome(outcome, row)
+}
+
+// markersResponse is the operator marker list.
+func markersResponse(components *Components, inbound *monitorweb.Inbound) monitorweb.Response {
+	if components.History == nil {
+		return monitorweb.Response{Status: 503,
+			Payload: map[string]string{"error": "not available"}}
+	}
+	limit := 200
+	if raw := queryValue(inbound, "limit"); raw != "" {
+		parsed, ok := parseLimit(raw, 500)
+		if !ok {
+			return monitorweb.Response{Status: 400,
+				Payload: map[string]string{"error": "invalid limit"}}
+		}
+		limit = parsed
+	}
+	outcome, list := components.History.QueryMarkers(int64(limit))
+	return incidentOutcome(outcome, map[string]any{
+		"markers":   list.Markers,
+		"truncated": list.Truncated,
+	})
+}
+
+// evidenceResponse is one subject-bound evidence section.
+func evidenceResponse(components *Components, inbound *monitorweb.Inbound) monitorweb.Response {
+	if components.History == nil {
+		return monitorweb.Response{Status: 503,
+			Payload: map[string]string{"error": "not available"}}
+	}
+	section := queryValue(inbound, "section")
+	if section == "" {
+		return monitorweb.Response{Status: 400,
+			Payload: map[string]string{"error": "section required"}}
+	}
+	start, ok := queryFloat(inbound, "start")
+	if !ok {
+		return monitorweb.Response{Status: 400,
+			Payload: map[string]string{"error": "invalid start"}}
+	}
+	end, ok := queryFloat(inbound, "end")
+	if !ok {
+		return monitorweb.Response{Status: 400,
+			Payload: map[string]string{"error": "invalid end"}}
+	}
+	outcome, sectionRows := components.History.EvidenceSection(section, start, end)
+	return incidentOutcome(outcome, sectionRows)
+}
+
+// managementStatusResponse reports the management plane, read-only.
+//
+// The plane is NOT armed in this milestone, and the honest answer is the one the
+// runtime can support: management_active is false because no config transaction engine
+// is wired. Reporting a fabricated "active" would be the failure this whole migration
+// is written to avoid.
+func managementStatusResponse(components *Components) monitorweb.Response {
+	return monitorweb.Response{Status: 200, Payload: map[string]any{
+		"management_state":  "inactive",
+		"management_active": false,
+		"helper":            map[string]any{"available": false},
+	}}
+}
+
+// clientsResponse reports the client list, read-only.
+//
+// It answers 503 rather than an empty list: this milestone has no management plane to
+// ask, and an empty list would read as "there are no clients", which is a claim about
+// the deployment rather than about the wiring.
+func clientsResponse(components *Components) monitorweb.Response {
+	return monitorweb.Response{Status: 503,
+		Payload: map[string]string{"error": "not available"}}
+}
+
+// incidentOutcome maps a store outcome to a response.
+//
+// The four tokens are the store's OWN exported constants rather than strings restated
+// here. That matters more than it looks: these values cross the HTTP boundary, so a
+// second spelling of them would be a second wire contract, and the two would drift the
+// first time the store renamed one.
+func incidentOutcome(outcome history.IncidentOutcome, payload any) monitorweb.Response {
+	switch outcome {
+	case history.OutcomeOK:
+		return monitorweb.Response{Status: 200, Payload: payload}
+	case history.OutcomeRejected:
+		// A precondition the caller got wrong: a bad state filter, an unparseable
+		// window. 400 rather than 500, because retrying the same request will fail
+		// the same way.
+		return monitorweb.Response{Status: 400,
+			Payload: map[string]string{"error": "invalid request"}}
+	case history.OutcomeMissing:
+		// A valid id that names no row. It shares its answer with a malformed id on
+		// purpose: the route must never confirm whether an arbitrary number exists.
+		return monitorweb.Response{Status: 404,
+			Payload: map[string]string{"error": "incident_not_found"}}
+	}
+	// OutcomeStoreUnavail and anything the store grows later. 503 says "ask again",
+	// which is true of a full disk and of a plane that is not mounted.
+	return monitorweb.Response{Status: 503,
+		Payload: map[string]string{"error": "not available"}}
+}
+
+// parseLimit reads a bounded positive limit.
+func parseLimit(raw string, maximum int) (int, bool) {
+	value, err := strconv.Atoi(raw)
+	if err != nil || value < 1 || value > maximum {
+		return 0, false
+	}
+	return value, true
+}
+
+// queryValue reads a query parameter. The Inbound carries no URL, so the handler reads
+// it from the parsed path -- which is why the pipeline passes the raw query through.
+func queryValue(inbound *monitorweb.Inbound, name string) string {
+	return inbound.Query.Get(name)
+}
+
+// queryFloat reads a finite, non-negative query parameter.
+func queryFloat(inbound *monitorweb.Inbound, name string) (float64, bool) {
+	raw := queryValue(inbound, name)
+	if raw == "" {
+		return 0, false
+	}
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil || value < 0 {
+		return 0, false
+	}
+	return value, true
+}

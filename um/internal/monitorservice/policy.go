@@ -147,26 +147,14 @@ func (a AccessStore) AuthPath() string { return filepath.Join(a.dir, "auth.json"
 
 // WhitelistNonEmpty reports whether the whitelist has at least one entry.
 //
-// The document is only PARSED here, never rewritten: a malformed file is reported
+// The decision is delegated to LoadAccessPolicy rather than re-parsed here. That is
+// not tidiness: the gate and the request-time decision must agree about what counts as
+// a whitelist entry, and two readers of the same file drift the first time one of them
+// learns a shape the other does not. A document this package cannot read is reported
 // as "not configured" rather than being repaired, because silently replacing an
 // operator's access policy is worse than refusing to start remotely.
 func (a AccessStore) WhitelistNonEmpty() bool {
-	raw, err := os.ReadFile(a.AccessPath())
-	if err != nil {
-		return false
-	}
-	var doc struct {
-		Hosts []string `json:"hosts"`
-	}
-	if err := encoding_json.Unmarshal(raw, &doc); err != nil {
-		return false
-	}
-	for _, host := range doc.Hosts {
-		if strings.TrimSpace(host) != "" {
-			return true
-		}
-	}
-	return false
+	return LoadAccessPolicy(a.dir).Status().Entries > 0
 }
 
 // CredentialsConfigured reports whether auth.json holds a password hash and a
