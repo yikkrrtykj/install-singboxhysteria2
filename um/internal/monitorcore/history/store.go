@@ -127,6 +127,12 @@ type Store struct {
 	lastSampleAt      float64
 	lastCleanupAt     float64
 	deviceState       map[DeviceKey]deviceState
+
+	// Probe-plane state (see probe.go). It is deliberately separate from the
+	// fields above: the probe plane degrades independently of the publication
+	// path, so a diagnostics table that stopped accepting rows must not make the
+	// timeline look broken (or vice versa).
+	probe probePlane
 }
 
 // Open validates storage and creates or migrates the schema.
