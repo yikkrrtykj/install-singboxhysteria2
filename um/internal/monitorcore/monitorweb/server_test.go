@@ -718,3 +718,40 @@ func TestStreamWithoutAWriterAnswers503(t *testing.T) {
 		t.Fatalf("error = %q", got)
 	}
 }
+
+// TestRawResponseCarriesBytesAndKeepsSecurityHeaders pins the attachment path: the
+// handler's bytes are written verbatim, the security headers still apply, and the
+// handler may STRENGTHEN Cache-Control without losing no-store.
+func TestRawResponseCarriesBytesAndKeepsSecurityHeaders(t *testing.T) {
+	deps := testDeps()
+	deps.Handlers[HandlerKey(Gated{Family: FamilyMutation, Operation: "client.export"})] =
+		func(*Inbound, Gated) Response {
+			return Response{
+				Status:      200,
+				Raw:         []byte("proxies: []\n"),
+				ContentType: "application/x-yaml; charset=utf-8",
+				Headers: [][2]string{
+					{"Content-Disposition", `attachment; filename="phone-mihomo.yaml"`},
+					{"Cache-Control", "no-store, no-cache, must-revalidate"},
+				},
+			}
+		}
+	request := authed(post("/api/v1/clients/export", strings.NewReader(`{"name":"phone"}`)))
+	request.Header.Set("Idempotency-Key", "")
+	recorder := serve(t, deps, request)
+	if recorder.Code != 200 {
+		t.Fatalf("status = %d (%s)", recorder.Code, recorder.Body.String())
+	}
+	if recorder.Body.String() != "proxies: []\n" {
+		t.Fatalf("body = %q", recorder.Body.String())
+	}
+	if got := recorder.Header().Get("Content-Type"); got != "application/x-yaml; charset=utf-8" {
+		t.Fatalf("Content-Type = %q", got)
+	}
+	if got := recorder.Header().Get("Cache-Control"); got != "no-store, no-cache, must-revalidate" {
+		t.Fatalf("Cache-Control = %q", got)
+	}
+	if got := recorder.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatal("the attachment lost the security headers")
+	}
+}

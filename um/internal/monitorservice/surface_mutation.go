@@ -61,6 +61,7 @@ func (m *managementSurface) mount(handlers map[string]monitorweb.Handler) {
 	register("client.delete", m.clientDelete)
 	register("management.activate", m.managementToggle)
 	register("management.deactivate", m.managementToggle)
+	register("client.export", m.clientExport)
 }
 
 // clientAdd is POST /api/v1/clients/add {name} + Idempotency-Key.
@@ -192,6 +193,94 @@ func (m *managementSurface) dispatch(inbound *monitorweb.Inbound, op string,
 		}}
 	}
 	return e3VerdictFrom(verdict)
+}
+
+// exportMaxBytes is the frozen export cap: 48 KiB, mirroring the worker's own.
+const exportMaxBytes = 49152
+
+// clientExport is POST /api/v1/clients/export {name} -> the Mihomo YAML attachment.
+//
+// A read, but still single-dispatch: no automatic retry exists for it either. The body
+// contract is exact (one key), and the response is the file itself -- never a JSON
+// document, never cached, and the filename comes from the regex-validated NAME rather
+// than from helper text, so Content-Disposition cannot be injected.
+func (m *managementSurface) clientExport(inbound *monitorweb.Inbound) monitorweb.Response {
+	body, ok := decodeObject(inbound.Body)
+	if !ok {
+		return mutationRefusal("invalid_request_body", "invalid_request_body",
+			`the export body must be a JSON object exactly {"name": "..."}`)
+	}
+	if inbound.IdempotencyKey != "" {
+		return mutationRefusal("invalid_idempotency_key", "invalid_idempotency_key",
+			"client.export is read-only and accepts no Idempotency-Key")
+	}
+	if _, present := body["idempotency_key"]; present {
+		return mutationRefusal("invalid_idempotency_key", "invalid_idempotency_key",
+			"client.export is read-only and accepts no Idempotency-Key")
+	}
+	if len(body) != 1 {
+		return mutationRefusal("invalid_request_body", "invalid_request_body",
+			`the export body must contain exactly the key "name" and nothing else`)
+	}
+	name, refusal := clientName(body)
+	if refusal != nil {
+		return *refusal
+	}
+	if m.broker == nil {
+		return e3Unavailable("the E3 adapter is not wired in this build")
+	}
+	actor := actorFor(inbound.Session, m.auth, true)
+	verdict, err := m.broker.ExportClient(context.Background(), name, actor)
+	if err != nil {
+		var transport *e3rpc.TransportError
+		if errors.As(err, &transport) {
+			if transport.Stage == e3rpc.StageConnect {
+				return e3Unavailable(
+					"sbox-cm is unreachable; the export was NOT dispatched")
+			}
+			return monitorweb.Response{Status: 504, Payload: map[string]any{
+				"ok": false, "code": "result_unknown",
+				"error":     "the caller budget expired after dispatch; retry explicitly",
+				"retriable": true, "uncertain": true,
+			}}
+		}
+		var unavailable *e3broker.BrokerUnavailable
+		if errors.As(err, &unavailable) {
+			return e3Unavailable("the fresh management gate is not satisfied; " +
+				"the export was NOT dispatched")
+		}
+		return e3Unavailable("the export could not be dispatched")
+	}
+	if verdict["ok"] != true {
+		return e3VerdictFrom(verdict)
+	}
+	data, _ := verdict["data"].(map[string]any)
+	content, _ := data["content"].(string)
+	if data["format"] != "mihomo-yaml" || content == "" {
+		return monitorweb.Response{Status: 502, Payload: map[string]any{
+			"ok": false, "code": "E_INTERNAL",
+			"error":     "the helper returned an unexpected export payload",
+			"retriable": false,
+		}}
+	}
+	if len(content) > exportMaxBytes {
+		return monitorweb.Response{Status: 502, Payload: map[string]any{
+			"ok": false, "code": "E_INTERNAL",
+			"error":     "the export exceeded the frozen size cap",
+			"retriable": false,
+		}}
+	}
+	return monitorweb.Response{
+		Status:      200,
+		ContentType: "application/x-yaml; charset=utf-8",
+		Raw:         []byte(content),
+		Headers: [][2]string{
+			{"Content-Disposition", `attachment; filename="` + name + `-mihomo.yaml"`},
+			{"Cache-Control", "no-store, no-cache, must-revalidate"},
+			{"Pragma", "no-cache"},
+			{"Expires", "0"},
+		},
+	}
 }
 
 // -- helpers -----------------------------------------------------------------------

@@ -363,3 +363,139 @@ func TestActorUsesTheSessionTokenFingerprint(t *testing.T) {
 		t.Fatalf("client.add actor = %v", actor)
 	}
 }
+
+// -- client export -----------------------------------------------------------------
+
+// exportAnswer is a well-formed helper export.
+func exportAnswer() (map[string]any, error) {
+	return map[string]any{"ok": true, "request_id": "web-9",
+		"data": map[string]any{"format": "mihomo-yaml",
+			"content": "proxies: []\n"}}, nil
+}
+
+// TestClientExportServesTheAttachment pins the happy path: the YAML bytes are the
+// response, with the oracle's headers, and the filename comes from the validated name.
+func TestClientExportServesTheAttachment(t *testing.T) {
+	f, plane := mutationFixture(t, func(op string) (map[string]any, error) {
+		if op == "client.export" {
+			return exportAnswer()
+		}
+		return healthyStatus()
+	})
+	request := mutationRequest(f, "/api/v1/clients/export", `{"name": "phone"}`, "")
+	recorder := f.do(t, request)
+	if recorder.Code != 200 {
+		t.Fatalf("status = %d (%s)", recorder.Code, recorder.Body.String())
+	}
+	if recorder.Body.String() != "proxies: []\n" {
+		t.Fatalf("body = %q", recorder.Body.String())
+	}
+	if contentType := recorder.Header().Get("Content-Type"); contentType != "application/x-yaml; charset=utf-8" {
+		t.Fatalf("Content-Type = %q", contentType)
+	}
+	if disposition := recorder.Header().Get("Content-Disposition"); disposition != `attachment; filename="phone-mihomo.yaml"` {
+		t.Fatalf("Content-Disposition = %q", disposition)
+	}
+	if cache := recorder.Header().Get("Cache-Control"); !strings.Contains(cache, "no-cache") {
+		t.Fatalf("Cache-Control = %q", cache)
+	}
+	if plane.countOf("client.export") != 1 {
+		t.Fatalf("export calls = %d", plane.countOf("client.export"))
+	}
+}
+
+// TestClientExportRefusesKeysAndExtraFieldsBeforeDispatch pins the exact body contract.
+func TestClientExportRefusesKeysAndExtraFieldsBeforeDispatch(t *testing.T) {
+	f, plane := mutationFixture(t, func(string) (map[string]any, error) {
+		return exportAnswer()
+	})
+	cases := []struct {
+		body   string
+		header string
+		code   string
+	}{
+		{`{"name": "phone"}`, "0123456789abcdef", "invalid_idempotency_key"},
+		{`{"name": "phone", "idempotency_key": "k"}`, "", "invalid_idempotency_key"},
+		{`{"name": "phone", "extra": 1}`, "", "invalid_request_body"},
+		{`[]`, "", "invalid_request_body"},
+		{`{"name": "_bad"}`, "", "invalid_name"},
+	}
+	for _, test := range cases {
+		recorder := f.do(t, mutationRequest(f, "/api/v1/clients/export",
+			test.body, test.header))
+		if recorder.Code != 400 {
+			t.Fatalf("body %q status = %d", test.body, recorder.Code)
+		}
+		if got := jsonOf(t, recorder)["code"]; got != test.code {
+			t.Fatalf("body %q code = %v, want %q", test.body, got, test.code)
+		}
+	}
+	if plane.countOf("client.export") != 0 {
+		t.Fatal("a refused export reached the helper")
+	}
+}
+
+// TestClientExportGateRefusalIsA503WithNoDispatch pins the fresh-only gate.
+func TestClientExportGateRefusalIsA503WithNoDispatch(t *testing.T) {
+	f, plane := mutationFixture(t, func(op string) (map[string]any, error) {
+		if op == "client.export" {
+			return exportAnswer()
+		}
+		return map[string]any{"ok": true, "data": map[string]any{
+			"management_active": false,
+			"helper":            map[string]any{"degraded": false, "reconcile": "clean"},
+			"lock":              map[string]any{"acquirable": true}}}, nil
+	})
+	recorder := f.do(t, mutationRequest(f, "/api/v1/clients/export", `{"name": "phone"}`, ""))
+	if recorder.Code != 503 {
+		t.Fatalf("status = %d", recorder.Code)
+	}
+	if plane.countOf("client.export") != 0 {
+		t.Fatal("the export was dispatched through an unsatisfied gate")
+	}
+}
+
+// TestClientExportPostSendFailureIsUncertain pins the single-dispatch rule for the read.
+func TestClientExportPostSendFailureIsUncertain(t *testing.T) {
+	f, _ := mutationFixture(t, func(op string) (map[string]any, error) {
+		if op == "client.export" {
+			return nil, &e3rpc.TransportError{Stage: e3rpc.StageRead}
+		}
+		return healthyStatus()
+	})
+	recorder := f.do(t, mutationRequest(f, "/api/v1/clients/export", `{"name": "phone"}`, ""))
+	if recorder.Code != 504 {
+		t.Fatalf("status = %d", recorder.Code)
+	}
+	body := jsonOf(t, recorder)
+	if body["code"] != "result_unknown" || body["uncertain"] != true {
+		t.Fatalf("body = %v", body)
+	}
+}
+
+// TestClientExportRejectsOversizedAndUnexpectedPayloads pins the two 502s.
+func TestClientExportRejectsOversizedAndUnexpectedPayloads(t *testing.T) {
+	oversized, _ := mutationFixture(t, func(op string) (map[string]any, error) {
+		if op == "client.export" {
+			return map[string]any{"ok": true, "data": map[string]any{
+				"format":  "mihomo-yaml",
+				"content": strings.Repeat("x", exportMaxBytes+1)}}, nil
+		}
+		return healthyStatus()
+	})
+	if recorder := oversized.do(t, mutationRequest(oversized,
+		"/api/v1/clients/export", `{"name": "phone"}`, "")); recorder.Code != 502 {
+		t.Fatalf("oversized status = %d", recorder.Code)
+	}
+	wrong, _ := mutationFixture(t, func(op string) (map[string]any, error) {
+		if op == "client.export" {
+			return map[string]any{"ok": true, "data": map[string]any{
+				"format": "json", "content": "{}"}}, nil
+		}
+		return healthyStatus()
+	})
+	if recorder := wrong.do(t, mutationRequest(wrong,
+		"/api/v1/clients/export", `{"name": "phone"}`, "")); recorder.Code != 502 {
+		t.Fatalf("unexpected payload status = %d", recorder.Code)
+	}
+}

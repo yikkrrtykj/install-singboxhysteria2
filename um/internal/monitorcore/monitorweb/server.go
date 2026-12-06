@@ -44,10 +44,17 @@ type Handler func(request *Inbound, gate Gated) Response
 
 // Response is one answer: status, JSON payload, and any extra headers (Set-Cookie,
 // Retry-After, Allow).
+//
+// Raw, when non-nil, is written VERBATIM instead of the JSON payload. That is the
+// client-export attachment: its bytes are a file the browser saves, not a document the
+// pipeline may re-encode, and its headers (Cache-Control, Content-Disposition) must
+// survive the response discipline rather than be replaced by it.
 type Response struct {
-	Status  int
-	Payload any
-	Headers [][2]string
+	Status      int
+	Payload     any
+	Headers     [][2]string
+	Raw         []byte
+	ContentType string
 }
 
 // Inbound is what a handler sees of a request. It deliberately does not expose the
@@ -331,6 +338,23 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 
 // respond writes one handler answer with the common response discipline.
 func (s *Server) respond(writer http.ResponseWriter, response Response) {
+	if response.Raw != nil {
+		s.applyCommonHeaders(writer)
+		contentType := response.ContentType
+		if contentType == "" {
+			contentType = "application/octet-stream"
+		}
+		writer.Header().Set("Content-Type", contentType)
+		writer.Header().Set("Content-Length", strconv.Itoa(len(response.Raw)))
+		// Handler headers are applied AFTER the common ones so an attachment can
+		// strengthen Cache-Control (the export does) without losing no-store.
+		for _, pair := range response.Headers {
+			writer.Header().Set(pair[0], pair[1])
+		}
+		writer.WriteHeader(response.Status)
+		_, _ = writer.Write(response.Raw)
+		return
+	}
 	for _, pair := range response.Headers {
 		writer.Header().Add(pair[0], pair[1])
 	}
