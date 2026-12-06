@@ -125,7 +125,7 @@ G2-A 的 history / host evidence / probe 存储继续由既有测试覆盖；本
 | `/api/v1/stream`（SSE） | **NOT MOUNTED**（503）；前端实时视图不可用 |
 | `/api/v1/diagnostics/timeline` 投影 | **已挂载**（§10） |
 | incident 读族错误文本对齐 | **NOT DONE**（§2.1） |
-| SQLite 隔离接管 8 步 | **NOT RUN** |
+| SQLite 隔离接管 8 步 | **PASS**（§12，真实 Python v5 业务数据 → Go 读写 → Python 回读） |
 | CPython 3.12/3.14 地址判定差分 | **NOT RUN**（本机仅 3.13.15） |
 | ≥60 分钟持续运行与性能 | **NOT RUN** |
 | 真实浏览器验收 | **NOT RUN**（仅有 curl/真实 socket 测试） |
@@ -230,3 +230,28 @@ P6 8 条（probe enroll/revoke/resume/list、bundle、windows download/bundle、
 | 单窗口 p95 峰值 | snapshot 26.1 ms / session 110.0 / login 54.7 / management 17.8 |
 
 结论：**PASS（仅 service/HTTP 平面）**。Handles 在 16–48 min 持平后出现 +8 阶跃，不能据此判定泄漏，也不能据此判定无泄漏；更长 soak 与句柄分类留到 Final Release。RSS 末次下降是 GC 回收，非持续增长。
+---
+
+## 12. SQLite 接管实验（8 步，真实 Python v5 业务数据）
+
+测试：`history/takeover_test.go`；夹具：`history/testdata/seed_takeover.py`（用 oracle 自己的 schema builder，再写入真实业务行）。
+
+| 步 | 实际内容 |
+|---|---|
+| 1 | Python 建 v5 schema，写入 3 条 samples、1 条 probe row（闭集 CHECK 内）、2 条 markers、1 条 **closed** incident window、3 个 journal run + 3 条 events，并把 continuity 推进到 seq 3 |
+| 2 | seeder 子进程退出（Python 服务停止），无进程持有文件 |
+| 3 | 字节级备份，sha256 与 seeder 报告一致 |
+| 4 | Go `Open` 同一目录，`Health().Enabled=true` |
+| 5 | Go 读取：markers=2、incidents=1（id=1, closed/vps_outbound）、detail、evidence samples=3、timeline samples=3/probe_rows=1 |
+| 6 | Go 写入：marker（id=3）、probe cycle（真实 global egress 1.1.1.1，`unchanged`）、完整 incident open+close（id=2） |
+| 7 | `Close` 后进程释放文件 |
+| 8 | **真实 IncidentHistory** 重新打开：enabled、无 error、incidents=2、markers=3、samples=3、probe_rows=2、evidence=3、journal terminal=3 |
+
+附加断言：
+
+- `sqlite_master` 对象集 digest 接管前后**完全一致**（Go 未新增表/索引）；
+- schema_version 仍为 `5`；
+- 未知 schema（bump 到 6）被 **fail-closed 拒绝**，且文件 sha256 前后一致（拒绝不改原文件）；
+- 种子 probe 初版使用 TEST-NET，被 store 按"egress 必须是 global unicast"正确拒绝；改用真实 global 基线后通过——该拒绝是产品按设计工作的证据。
+
+限制：本实验是**停止写入后的接管**，不是并发在线切换；并发交接与更长回滚链留到 staged cutover / Final Release。
