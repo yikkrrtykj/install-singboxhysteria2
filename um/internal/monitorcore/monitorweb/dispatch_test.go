@@ -89,24 +89,31 @@ func TestStaticRoutesAreServedOnGet(t *testing.T) {
 // file the dispatcher can serve that nobody reviewed as a public asset, which is how
 // a served directory listing or a stray backup file becomes reachable.
 func TestStaticSetIsExactlyTheShell(t *testing.T) {
-	if len(StaticRoutes) != 4 {
-		t.Fatalf("static routes = %d, want exactly 4", len(StaticRoutes))
+	// The expected mapping is explicit: comparing to a computed value (an
+	// extension suffix) would pass for a route mapped to an unreviewed file name
+	// with the same suffix, and the looping assertion this replaced asserted
+	// nothing at all.
+	expected := map[string]string{
+		"/":                 "index.html",
+		"/static/style.css": "style.css",
+		"/static/app.js":    "app.js",
+		"/favicon.svg":      "favicon.svg",
 	}
-	for path, name := range StaticRoutes {
-		if !strings.HasSuffix(name, pathExt(path)) && name != "favicon.svg" {
-			// The mapping is a whitelist of NAMES, not a path join: the served
-			// name never comes from the request. This assertion is about the two
-			// staying in step, not about safety -- safety is the whitelist.
-			continue
+	if len(StaticRoutes) != len(expected) {
+		t.Fatalf("static routes = %d, want exactly %d", len(StaticRoutes),
+			len(expected))
+	}
+	for path, name := range expected {
+		if actual, present := StaticRoutes[path]; !present || actual != name {
+			t.Fatalf("StaticRoutes[%q] = %q (present=%v), want %q",
+				path, actual, present, name)
 		}
 	}
-}
-
-func pathExt(path string) string {
-	if index := strings.LastIndex(path, "."); index >= 0 {
-		return path[index:]
+	for path := range StaticRoutes {
+		if _, reviewed := expected[path]; !reviewed {
+			t.Fatalf("unreviewed static route served: %q", path)
+		}
 	}
-	return ""
 }
 
 // TestSessionProbeNeedsNoSession pins the one API route that is deliberately

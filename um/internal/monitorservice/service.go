@@ -50,6 +50,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -368,6 +369,23 @@ func Start(ctx context.Context, cfg Config) (*Components, StartReport, error) {
 	components.Remote = ingest.New(cfg.DataDir, ingest.Options{Clock: clock})
 
 	return components, report, nil
+}
+
+// RegisterStreamDrain makes http.Server.Shutdown able to FINISH while dashboard
+// SSE streams are open.
+//
+// Go's Shutdown waits for active handlers but does not cancel their request
+// contexts, and the stream handler deliberately exits only when its client
+// leaves or when the broker closes the subscription. Without this hook, an open
+// dashboard tab holds the drain for the whole 15s budget and the process then
+// reports a clean exit for a teardown it did not complete. Stopping the broker
+// is the one action that unblocks every stream; the later Components.Stop is
+// idempotent and remains the single owner of the rest of the ordering.
+func RegisterStreamDrain(server *http.Server, components *Components) {
+	if server == nil || components == nil || components.Broker == nil {
+		return
+	}
+	server.RegisterOnShutdown(func() { components.Broker.Stop() })
 }
 
 // acquireP6Slot takes the one sensitive-delivery slot without blocking.

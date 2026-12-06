@@ -228,6 +228,16 @@ class StageFailure(AssertionError):
     """An evidence-backed assertion failed."""
 
 
+def _git_head() -> str:
+    """The commit actually checked out, so the evidence names the tested tree."""
+    try:
+        return subprocess.check_output(
+            ["git", "-C", REPO_ROOT, "rev-parse", "HEAD"],
+            text=True, stderr=subprocess.DEVNULL).strip()
+    except Exception:  # noqa: BLE001 - evidence field, never a stage result
+        return ""
+
+
 def require(condition, message: str) -> None:
     if not condition:
         raise StageFailure(message)
@@ -3382,6 +3392,9 @@ def main(argv=None) -> int:
             pass
         report = {
             "lab": "um-g2b-service-protocol",
+            "head": _git_head(),
+            "git_head": _git_head(),
+            "head_env": os.environ.get("G2B_HEAD", "").strip(),
             "generated_at": int(time.time()),
             "generated_at_iso": utc_stamp(),
             "lane": args.lane or ("stages" if args.stages else "all"),

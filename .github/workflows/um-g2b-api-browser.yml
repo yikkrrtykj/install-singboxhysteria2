@@ -1,23 +1,37 @@
 name: UM-G2-B API and Browser Qualification
 
 # Real qualification of the FORMAL Go Monitor service against the platform it
-# targets, in four parallel lanes. Nothing here is a unit-test rerun: every job
-# builds the release binary, creates state with the REAL Python oracle modules,
-# and drives the running process over a real TCP socket.
+# targets, in four parallel lanes. The three service lanes are not unit-test
+# reruns: they build the release binary, create state with the REAL Python oracle
+# modules, and drive the running process over a real TCP socket. The fourth
+# (cpython-differential) is a genuine interpreter-differential Go test, not a
+# service socket lane, and is scoped as such.
 #
-#   api-parity            real successful operations for every mounted
-#                         read/write route family + a route/method/gate parity
-#                         matrix mechanically extracted from monitor-v2/web/server.py
+#   api-parity            real successful operations for the mounted read/write
+#                         route families that this lane can drive without
+#                         destructive side effects, plus a route/method/gate
+#                         parity matrix mechanically extracted from
+#                         monitor-v2/web/server.py (extractor self-test runs in
+#                         CI). client.add/delete and the seven non-list P6 routes
+#                         are gate-parity only here; their real success paths are
+#                         the Checkpoint A lane.
 #   persistence-takeover  Python->Go->Python round trips for the history SQLite,
 #                         remote-probe store+registry, host evidence and
 #                         auth/access planes; the history v1..v5 migration ladder
 #                         is produced by CPython and opened by the real service
+#                         (schema migration proven; row preservation for v1-v4 is
+#                         recorded as a documented boundary, §22 of the B2
+#                         checkpoint)
 #   cpython-differential  the probe address-safety differential against REAL
 #                         CPython 3.10, 3.12 and 3.13; a missing interpreter or a
-#                         skipped test FAILS the lane
+#                         skipped test FAILS the lane (this job runs the Go test,
+#                         it does not start the service)
 #   browser               Playwright Chromium against the real service and the
-#                         EXISTING static shell: UI login, rendered dashboard,
-#                         zero console errors, a real client-export download
+#                         EXISTING unmodified static shell: UI login, rendered
+#                         dashboard, a real client-export download, zero
+#                         UNEXPECTED console errors (the shell's one registered
+#                         inline-style CSP finding is pinned to exactly one
+#                         occurrence, so a second or a disappeared finding fails)
 #
 # Constraints honoured here: loopback only, synthetic credentials, no repository
 # secrets, no paid resources, no production hosts, no UI modification. Every
@@ -65,6 +79,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # Test the REVIEWED head, not the synthetic PR merge commit, so the
+          # evidence artifact names the tree that was actually executed.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.4'
@@ -84,6 +101,9 @@ jobs:
             --home-dir /nonexistent --shell /usr/sbin/nologin sboxweb
           getent group sboxweb
           id sboxweb
+          # Root runs the service-lane drivers; without this, the in-driver
+          # `git rev-parse HEAD` evidence binding refuses the checkout.
+          sudo git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Build the formal service and the config engine
         working-directory: um
         shell: bash
@@ -95,6 +115,16 @@ jobs:
           go build -trimpath -o "$RUNNER_TEMP/g2b-bin/um-config-txn" \
             ./cmd/um-config-txn
           "$RUNNER_TEMP/g2b-bin/um-monitor-service" --version || true
+      - name: Driver extractor self-test (no service needed)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          # The parity matrix is derived from an AST extraction of the Python
+          # oracle dispatch. Its own guard (client.add = session+csrf, NOT
+          # step-up; probe.list = csrf only; recovery exemption; ...) must run in
+          # CI, otherwise a refactor could silently weaken every gate expectation
+          # and the lane would stay green with a smaller matrix.
+          python3 um/deploy/lab/g2b_api_browser_lab.py self-test
       - name: Run the API parity and real-operations lane
         shell: bash
         run: |
@@ -141,6 +171,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # Test the REVIEWED head, not the synthetic PR merge commit, so the
+          # evidence artifact names the tree that was actually executed.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.4'
@@ -164,36 +197,46 @@ jobs:
           set -euxo pipefail
           REPORT="$RUNNER_TEMP/g2b-persistence/go-tests"
           mkdir -p "$REPORT"
-          # Each group must: exit 0, contain at least one PASS, and contain no
-          # SKIP. The interop fixtures invoke the REAL CPython modules; a skip
-          # here would mean the oracle half never ran.
+          # Each group must: exit 0, contain one PASS line FOR EVERY named test,
+          # and contain no SKIP. Checking only "some PASS exists" let a removed
+          # or renamed test silently shrink the oracle half (go test exits 0
+          # when a -run name matches nothing, as long as another name matches).
           groups=(
-            "history|./internal/monitorcore/history|^(TestFreshSchemaMatchesPython|TestGoMigratesEveryHistoricalShape|TestPythonAdoptsGoDatabase|TestPythonDatabaseTakeoverIsContinuous|TestUnknownSchemaIsRefusedWithoutTouchingTheFile)$"
-            "remote-probe|./internal/monitorcore/remoteprobe|^(TestPythonOracleInterop)$"
-            "host-evidence|./internal/monitorcore/resource|^(TestStoreFreshSchemaMatchesOracle|TestStoreReadsPythonDatabase|TestStoreWritesPythonReadableDatabase)$"
-            "auth|./internal/monitorcore/monitorauth|^(TestPythonHashIsAccepted|TestGoHashIsAcceptedByPython|TestDocumentLayoutMatchesTheOracle)$"
-            "access|./internal/monitorservice|^(TestPythonAccessDocumentLoads|TestGoAccessDocumentLoadsInPython)$"
+            "history|./internal/monitorcore/history|^(TestFreshSchemaMatchesPython|TestGoMigratesEveryHistoricalShape|TestPythonAdoptsGoDatabase|TestPythonDatabaseTakeoverIsContinuous|TestUnknownSchemaIsRefusedWithoutTouchingTheFile)$|TestFreshSchemaMatchesPython TestGoMigratesEveryHistoricalShape TestPythonAdoptsGoDatabase TestPythonDatabaseTakeoverIsContinuous TestUnknownSchemaIsRefusedWithoutTouchingTheFile"
+            "remote-probe|./internal/monitorcore/remoteprobe|^(TestPythonOracleInterop)$|TestPythonOracleInterop"
+            "host-evidence|./internal/monitorcore/resource|^(TestStoreFreshSchemaMatchesOracle|TestStoreReadsPythonDatabase|TestStoreWritesPythonReadableDatabase)$|TestStoreFreshSchemaMatchesOracle TestStoreReadsPythonDatabase TestStoreWritesPythonReadableDatabase"
+            "auth|./internal/monitorcore/monitorauth|^(TestPythonHashIsAccepted|TestGoHashIsAcceptedByPython|TestDocumentLayoutMatchesTheOracle)$|TestPythonHashIsAccepted TestGoHashIsAcceptedByPython TestDocumentLayoutMatchesTheOracle"
+            "access|./internal/monitorservice|^(TestPythonAccessDocumentLoads|TestGoAccessDocumentLoadsInPython)$|TestPythonAccessDocumentLoads TestGoAccessDocumentLoadsInPython"
           )
           for spec in "${groups[@]}"; do
             name="${spec%%|*}"
             rest="${spec#*|}"
             pkg="${rest%%|*}"
-            regex="${rest#*|}"
+            rest="${rest#*|}"
+            regex="${rest%%|*}"
+            names="${rest#*|}"
             log="$REPORT/$name.log"
             echo "== $name ($pkg)"
             go test -v -count=1 "$pkg" -run "$regex" >"$log" 2>&1 || {
               cat "$log"; echo "FAILED: $name"; exit 1;
             }
             cat "$log"
-            if grep -Eq -- '--- (SKIP|FAIL)|^SKIP' "$log"; then
-              echo "A skipped or failed oracle-backed test is a lane failure: $name"
+            if grep -Eq -- '--- (SKIP|FAIL)|^SKIP|no tests to run|no test files' "$log"; then
+              echo "A skipped/failed/absent oracle-backed test is a lane failure: $name"
               exit 1
             fi
-            grep -q -- '--- PASS' "$log" || {
-              echo "No PASS line in $name: the named tests did not run."
-              exit 1
-            }
+            for test_name in $names; do
+              grep -q -- "--- PASS: $test_name " "$log" || {
+                echo "Expected test did not run or did not pass: $test_name ($name)"
+                exit 1
+              }
+            done
           done
+      - name: Driver extractor self-test (no service needed)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 um/deploy/lab/g2b_api_browser_lab.py self-test
       - name: Run the history ladder and the auth/access round trip
         shell: bash
         run: |
@@ -238,6 +281,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # Test the REVIEWED head, not the synthetic PR merge commit, so the
+          # evidence artifact names the tree that was actually executed.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.4'
@@ -378,6 +424,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # Test the REVIEWED head, not the synthetic PR merge commit, so the
+          # evidence artifact names the tree that was actually executed.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: '24'

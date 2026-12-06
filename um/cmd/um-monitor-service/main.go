@@ -218,6 +218,10 @@ func run(argv []string) int {
 		IdleTimeout:       75 * time.Second,
 		MaxHeaderBytes:    16 * 1024,
 	}
+	// An open dashboard SSE stream exits only when its client leaves or the
+	// broker closes the subscription. Without this hook, Shutdown waits the whole
+	// drain budget for a connection that will never leave on its own.
+	monitorservice.RegisterStreamDrain(server, components)
 
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- server.Serve(listener) }()

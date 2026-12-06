@@ -1478,6 +1478,15 @@ def run_soak(args, ev, plan):
     required_minutes = float(args.smoke) if smoke else float(args.minutes)
     if required_minutes <= 0:
         raise PreconditionError("--minutes/--smoke must be positive")
+    # A non-smoke run is the QUALIFICATION SOAK. Its whole claim is ">= 60
+    # minutes"; taking the duration from an operator input without a floor let a
+    # 5-minute dispatch produce verdict PASS under the >=60-minute job name. The
+    # floor is enforced here so the artifact itself cannot represent a short run
+    # as the qualification.
+    if not smoke and required_minutes < 60.0:
+        raise PreconditionError(
+            "a non-smoke soak requires --minutes >= 60 (got %.2f); use "
+            "--smoke N for a wiring check" % (required_minutes,))
     sample_seconds = SMOKE_SAMPLE_SECONDS if smoke else SAMPLE_SECONDS
     required_seconds = required_minutes * 60.0
     warmup_seconds = min(90.0, required_seconds / 4.0)

@@ -249,6 +249,18 @@ jobs:
           verdict = report.get("verdict")
           allowed = {"SMOKE PASS"} if smoke else {"PASS"}
           if verdict in allowed:
+              # A verdict is not enough: the QUALIFICATION claim is ">= 60
+              # minutes". Reject a PASS whose own report says it measured less,
+              # so an undersized dispatch can never stand as the soak.
+              if not smoke:
+                  required = float(report.get("required_minutes") or 0)
+                  measured = float(report.get("measured_minutes") or 0)
+                  if required < 60.0 or measured < 60.0:
+                      print("REFUSED: verdict %r but required=%.2f and "
+                            "measured=%.2f minutes; the qualification soak "
+                            "requires both >= 60" %
+                            (verdict, required, measured))
+                      raise SystemExit(1)
               print("verdict %r accepted for smoke=%s" % (verdict, smoke))
               raise SystemExit(0)
           print("REFUSED verdict %r (allowed: %s). SKIP and preconditions are "

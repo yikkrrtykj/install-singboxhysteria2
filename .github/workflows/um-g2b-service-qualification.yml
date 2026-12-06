@@ -172,6 +172,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # Name the reviewed head in the evidence, not the synthetic PR merge.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.4'
@@ -191,6 +193,10 @@ jobs:
             --home-dir /nonexistent --shell /usr/sbin/nologin sboxweb
           getent group sboxweb
           id sboxweb
+          # The lane runs as root; without this, `git rev-parse HEAD` (used to
+          # bind the evidence to the tested tree) refuses the runner-owned
+          # checkout as "dubious ownership".
+          sudo git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Build the formal service and the config engine
         working-directory: um
         shell: bash

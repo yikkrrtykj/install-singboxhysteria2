@@ -211,6 +211,7 @@ func TestConfiguredIngestRouteReachesItsHandler(t *testing.T) {
 		strings.NewReader("{}"))
 	request.RemoteAddr = "127.0.0.1:5000"
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Content-Length", "2")
 	recorder := httptest.NewRecorder()
 	server.ServeHTTP(recorder, request)
 
@@ -220,14 +221,13 @@ func TestConfiguredIngestRouteReachesItsHandler(t *testing.T) {
 			"the dispatcher and the mount disagree on the handler key: %s",
 			recorder.Body.String())
 	}
-	// The request now reaches the route's OWN gate. A body with no probe headers
-	// is the ingest route's closed framing/authentication refusal, never the
-	// pipeline's "not available".
-	switch recorder.Code {
-	case 400, 401, 413:
-	default:
-		t.Fatalf("status = %d (%s), want an ingest route refusal",
-			recorder.Code, recorder.Body.String())
+	// Framing is valid here, so the request reaches the route's OWN closed
+	// authentication refusal. Asserting the exact token (not a status band)
+	// means a handler mounted under any other wrong key cannot pass.
+	if recorder.Code != 401 ||
+		!strings.Contains(recorder.Body.String(), `"error":"unauthorized"`) {
+		t.Fatalf("status = %d body = %s, want the ingest route's closed 401 "+
+			"unauthorized", recorder.Code, recorder.Body.String())
 	}
 }
 

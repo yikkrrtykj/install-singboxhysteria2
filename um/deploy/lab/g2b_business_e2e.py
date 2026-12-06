@@ -154,6 +154,8 @@ class Qualification:
         self._current = None
 
     def check(self, condition, message):
+        if self._current is not None:
+            self._current['checks'] += 1
         if not condition:
             raise StageError(message)
 
@@ -865,6 +867,9 @@ class Lane:
                                         signature))
             print('== live-proof answer: status=%r body=%r headers=%r' % (
                 status, raw[:400], headers), flush=True)
+            q.check(status == 400 and raw == b'{"error":"invalid_body"}',
+                    'the provisioning live proof expected 400 invalid_body from '
+                    'the configured ingest route; got %r/%r' % (status, raw[:200]))
             print('== registry config: %r' % (
                 (MONITOR_CONFIG / 'remote-probes.json').read_bytes()[:400]
                 if (MONITOR_CONFIG / 'remote-probes.json').exists()
@@ -1735,16 +1740,21 @@ class Lane:
         self.finish()
 
     def finish(self):
-        head = os.environ.get('G2B_HEAD', '').strip()
-        if not head:
-            head = run(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'],
+        git_head = run(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'],
                        check=False).stdout.decode().strip()
+        env_head = os.environ.get('G2B_HEAD', '').strip()
+        head = git_head or env_head
+        mismatch = bool(git_head and env_head and git_head != env_head)
         report = {
             'lane': 'g2b-business-e2e',
             'head': head,
+            'git_head': git_head,
+            'head_env': env_head,
+            'head_mismatch': mismatch,
             'started_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
             'stages': self.qualification.results,
-            'overall': 'PASS' if self.qualification.ok() else 'FAIL',
+            'overall': 'PASS' if self.qualification.ok() and not mismatch
+                       else 'FAIL',
         }
         path = self.artifacts / 'g2b-business-e2e-report.json'
         path.write_text(json.dumps(report, indent=2) + '\n')

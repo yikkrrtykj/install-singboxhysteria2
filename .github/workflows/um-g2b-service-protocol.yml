@@ -115,6 +115,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # Test the REVIEWED head, not the synthetic PR merge commit, so the
+          # report's head field names the tree that actually ran.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.4'
@@ -205,6 +208,7 @@ jobs:
         shell: bash
         env:
           UM_G2B_PG_ADMIN_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/um_ci?sslmode=disable
+          G2B_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euxo pipefail
           python3 um/deploy/lab/g2b_service_protocol_lab.py \
@@ -288,6 +292,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # Test the REVIEWED head, not the synthetic PR merge commit, so the
+          # report's head field names the tree that actually ran.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-go@v5
         with:
           go-version: '1.27.4'
@@ -325,6 +332,8 @@ jobs:
             ./cmd/um-monitor-service
       - name: Run the shutdown-acceptance lane
         shell: bash
+        env:
+          G2B_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euxo pipefail
           python3 um/deploy/lab/g2b_service_protocol_lab.py \
