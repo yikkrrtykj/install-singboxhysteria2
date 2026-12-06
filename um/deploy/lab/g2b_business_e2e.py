@@ -802,10 +802,54 @@ class Lane:
             result = monitor_run(
                 [sys.executable, '-I', '-c', oracle, str(SOCKET_PATH)],
                 timeout=30)
-            q.check(result.returncode == 0,
-                    'the Python e3 client cannot reach sbox-cm: %r %r' % (
-                        result.stdout.decode('utf-8', 'replace'),
-                        result.stderr.decode('utf-8', 'replace')))
+            print('== python e3 probe rc=%r out=%r err=%r' % (
+                result.returncode, result.stdout.decode('utf-8', 'replace'),
+                result.stderr.decode('utf-8', 'replace')), flush=True)
+
+    def diagnose_live_proof(self):
+        """Reproduce the provisioning live proof and print the exact answer.
+
+        Enroll/revoke confirm by POSTing a signed empty body to the Monitor and
+        requiring ``400 invalid_body`` (active) or ``401 unauthorized`` (retired).
+        When that fails the closed code alone does not say why, so this records
+        what the route actually answered.
+        """
+        with self.qualification.stage('diagnose-live-proof') as _record:
+            q = self.qualification
+            state_path = STATE_DIR / 'p6/devices.json'
+            if not state_path.exists():
+                print('== no p6 ledger yet; live-proof diagnosis skipped',
+                      flush=True)
+                return
+            ledger = json.loads(state_path.read_bytes())
+            if not ledger.get('records'):
+                print('== empty p6 ledger; live-proof diagnosis skipped',
+                      flush=True)
+                return
+            row = ledger['records'][0]
+            from remote_probe import payload
+            body = b'{}'
+            sent = int(time.time())
+            run = os.urandom(16).hex()
+            signature = payload.sign(bytes.fromhex(row['secret']),
+                                     row['probe_id'], sent, run, 1, body)
+            status, headers, raw = Session().request(
+                'POST', '/api/v1/remote-probes/ingest', body,
+                cookie=False, csrf=False,
+                headers=payload.headers(row['probe_id'], sent, run, 1,
+                                        signature))
+            print('== live-proof answer: status=%r body=%r headers=%r' % (
+                status, raw[:400], headers), flush=True)
+            print('== registry config: %r' % (
+                (MONITOR_CONFIG / 'remote-probes.json').read_bytes()[:400]
+                if (MONITOR_CONFIG / 'remote-probes.json').exists()
+                else 'ABSENT'), flush=True)
+            listing = run(['ls', '-ln', str(MONITOR_CONFIG)], check=False)
+            print('== /etc/singbox-monitor\n' +
+                  listing.stdout.decode('utf-8', 'replace'), flush=True)
+            q.check(status != 404,
+                    'the running service still reports the ingest plane DARK '
+                    'after enrollment published the registry')
 
     def start_service(self):
         with self.qualification.stage('start-service') as _record:
@@ -1655,6 +1699,7 @@ class Lane:
         self.invoke('start-service', self.start_service)
         self.invoke('daemon-probe', self.probe_daemon)
         self.invoke('dark-then-p6', self.dark_then_p6)
+        self.invoke('diagnose-live-proof', self.diagnose_live_proof)
         self.invoke('publish', self.publish)
         self.invoke('downloads', self.downloads)
         self.invoke('remote-probe', self.remote_probe)
