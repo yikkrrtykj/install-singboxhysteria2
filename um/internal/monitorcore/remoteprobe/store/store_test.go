@@ -592,17 +592,28 @@ func TestReadOnlyDatabaseOpensAndRefusesWithoutMutation(t *testing.T) {
 		t.Fatalf("stat: %v", err)
 	}
 	store.Close()
-	if runtime.GOOS != "windows" {
-		_ = os.Chmod(dbPath, 0o400)
-		defer os.Chmod(dbPath, 0o600)
+	if runtime.GOOS == "windows" {
+		// Windows has no POSIX mode bits to strip; the identity/authority gate is
+		// exercised by the POSIX-only cases.
+		reopened, err := New(root, func() float64 { return testNow }).Open()
+		if err != nil {
+			t.Fatalf("reopen: %v", err)
+		}
+		reopened.Close()
+		return
 	}
-	reopened, err := New(root, func() float64 { return testNow }).Open()
-	if err != nil {
-		t.Fatalf("read-only reopen: %v", err)
+	// POSIX authority requires exactly 0600. A 0400 database is REFUSED by the
+	// store's own gate (the oracle's unsafe-DB rule), and the refusal must not
+	// touch the file: this is the read-only reopen path's real contract.
+	if err := os.Chmod(dbPath, 0o400); err != nil {
+		t.Fatalf("chmod: %v", err)
 	}
-	reopened.Close()
+	defer os.Chmod(dbPath, 0o600)
+	if _, err := New(root, func() float64 { return testNow }).Open(); err == nil {
+		t.Fatal("a 0400 database must be refused as unsafe DB")
+	}
 	after, err := os.Stat(dbPath)
 	if err != nil || after.Size() != info.Size() {
-		t.Fatalf("read-only open changed size: %v", err)
+		t.Fatalf("refused open changed size: %v", err)
 	}
 }

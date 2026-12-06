@@ -31,6 +31,7 @@ import (
 
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/collector"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/e3rpc"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/p6"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorservice"
 )
 
@@ -83,6 +84,12 @@ func run(argv []string) int {
 		"opt-in probe target document; empty leaves the probe plane DARK")
 	managementSocket := flags.String("management-socket", e3rpc.DefaultSocketPath,
 		"sbox-cm privileged-plane socket; empty leaves the management reads unmounted")
+	p6ArtifactDir := flags.String("p6-artifact-dir", p6.ArtifactDir,
+		"root-published generic Agent artifact directory reported by p6_artifact")
+	p6DistributionRoot := flags.String("p6-distribution-root", p6.DistributionDir,
+		"root-published p6-windows-distribution/1 publication root")
+	p6QualityRoot := flags.String("p6-quality-root", p6.QualityRoot,
+		"root-published per-device quality publication root")
 	journalDir := flags.String("journal-exchange-dir", "",
 		"journal reader exchange directory; empty disables journal ingest")
 	staticDir := flags.String("static-dir", "",
@@ -117,6 +124,9 @@ func run(argv []string) int {
 		TrafficExportSpecs: exportInbounds,
 		JournalExchangeDir: *journalDir,
 		ManagementSocket:   *managementSocket,
+		P6ArtifactDir:      *p6ArtifactDir,
+		P6DistributionRoot: *p6DistributionRoot,
+		P6QualityRoot:      *p6QualityRoot,
 		ProbeTargetFile:    *probeTargets,
 		MonitorVersion:     *monitorVersion,
 		RemoteMode:         !monitorservice.LoopbackListen(*listen),

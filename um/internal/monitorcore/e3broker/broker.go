@@ -363,6 +363,11 @@ func (b *Broker) P6Request(ctx context.Context, op string, payload map[string]an
 	return b.client.Call(ctx, op, payload, actor)
 }
 
+// RequireExportReady is the exported form of the fresh management gate. Handlers
+// that read an artifact or a publication BEFORE dispatching must call it first, so
+// a stale/degraded management plane refuses without any credential-side I/O.
+func (b *Broker) RequireExportReady() error { return b.requireExportReady() }
+
 // requireExportReady is the stricter gate for anything that hands material out.
 func (b *Broker) requireExportReady() error {
 	b.mu.Lock()

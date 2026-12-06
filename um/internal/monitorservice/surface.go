@@ -138,6 +138,7 @@ func BuildSurface(components *Components, options SurfaceOptions) *monitorweb.Se
 	}
 	if components != nil {
 		mountRemotePlanes(&deps, components)
+		mountP6(&deps, components)
 	}
 	if components != nil {
 		deps.Stream = func(writer http.ResponseWriter, request *http.Request,

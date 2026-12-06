@@ -51,6 +51,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/broker"
@@ -114,6 +115,13 @@ type Config struct {
 	// plane is not wired in this build, and every management read answers 503.
 	ManagementSocket string
 
+	// P6ArtifactDir / P6DistributionRoot / P6QualityRoot are the root-published
+	// read authorities for the P6 delivery plane. Empty means the plane is not
+	// installed on this host and its routes refuse with the closed P6 code.
+	P6ArtifactDir      string
+	P6DistributionRoot string
+	P6QualityRoot      string
+
 	// RemoteMode is true when the listener is not loopback. It is resolved by the
 	// caller because it decides which startup gates apply.
 	RemoteMode bool
@@ -129,6 +137,9 @@ type Config struct {
 // Components is the started runtime. Every field is safe to read; the ones that
 // serve requests are the same objects the HTTP layer will be handed.
 type Components struct {
+	// p6Slot is the single sensitive-delivery slot (the oracle bundle_slots):
+	// one bundle/windows/quality response at a time, refused as 429 bundle_busy.
+	p6Slot  atomic.Bool
 	Config  Config
 	History *history.Store
 	Broker  *broker.Broker
@@ -358,6 +369,12 @@ func Start(ctx context.Context, cfg Config) (*Components, StartReport, error) {
 
 	return components, report, nil
 }
+
+// acquireP6Slot takes the one sensitive-delivery slot without blocking.
+func (c *Components) acquireP6Slot() bool { return c.p6Slot.CompareAndSwap(false, true) }
+
+// releaseP6Slot returns the slot; every acquisition must defer this.
+func (c *Components) releaseP6Slot() { c.p6Slot.Store(false) }
 
 // journalHeartbeat projects the journal reader's availability for the scanner.
 //
