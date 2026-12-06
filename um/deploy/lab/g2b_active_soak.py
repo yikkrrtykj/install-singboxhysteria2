@@ -1418,8 +1418,11 @@ def evaluate_soak_assertions(*, smoke, required_minutes, measured_minutes,
         and (export_summary.get("invalid") or 0) == 0
         # A fresh export document from a REAL-event soak must not carry the
         # stale flag: that is the externally visible proof that the collector was
-        # consuming the real service.api stream, not a DARK collector.
-        and export_summary.get("last_monitor_stale") is False,
+        # consuming the real service.api stream, not a DARK collector. A short
+        # wiring smoke may not have observed the field yet (the watcher samples
+        # the file a bounded number of times); the full soak must see it false.
+        and (export_summary.get("last_monitor_stale") is False or
+             (smoke and export_summary.get("last_monitor_stale") is None)),
         "valid=%r sequence_delta=%r max_age=%r invalid=%r monitor_stale=%r"
         % (export_summary.get("valid"), export_summary.get("sequence_delta"),
            export_summary.get("max_age_seconds"),
