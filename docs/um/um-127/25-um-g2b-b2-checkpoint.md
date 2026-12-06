@@ -123,7 +123,7 @@ G2-A 的 history / host evidence / probe 存储继续由既有测试覆盖；本
 | P6 / quality / Windows bundle / artifact download | **NOT MOUNTED**（503） |
 | `POST /api/v1/remote-probes/ingest` 机器认证 | **NOT MOUNTED**（503） |
 | `/api/v1/stream`（SSE） | **NOT MOUNTED**（503）；前端实时视图不可用 |
-| `/api/v1/diagnostics/timeline` 投影 | 路由可达，**503 NOT MOUNTED** |
+| `/api/v1/diagnostics/timeline` 投影 | **已挂载**（§10） |
 | incident 读族错误文本对齐 | **NOT DONE**（§2.1） |
 | SQLite 隔离接管 8 步 | **NOT RUN** |
 | CPython 3.12/3.14 地址判定差分 | **NOT RUN**（本机仅 3.13.15） |
@@ -181,4 +181,52 @@ G2-A 的 history / host evidence / probe 存储继续由既有测试覆盖；本
 
 ### 9.5 仍未挂载
 
-P6 8 条（probe enroll/revoke/resume/list、bundle、windows download/bundle、quality bundle）、`POST /api/v1/remote-probes/ingest`、`/api/v1/diagnostics/timeline` 投影、incident presenter/remote evidence、markers POST 与 incidents rearm。均答 503，不伪造。
+P6 8 条（probe enroll/revoke/resume/list、bundle、windows download/bundle、quality bundle）、`POST /api/v1/remote-probes/ingest`、incident presenter/remote evidence。均答 503，不伪造。
+---
+
+## 10. B2 追加：时间线与本地运维写（`81c8e84c` → `be35807b`）
+
+| 路由 | 状态 |
+|---|---|
+| `GET /api/v1/diagnostics/timeline` | 200；samples/device_states/probe_rows + probes/incident_runtime 闭集投影；`since`/`limit` 按 oracle 句子与 2000 上限；未知 query key 忽略 |
+| `POST /api/v1/markers` | + step-up；body 恰好 `{kind[,epoch]}`；kind 闭集；epoch 有限非负且在 store retention 内；200/400/503 |
+| `POST /api/v1/incidents/rearm` | + step-up；当前投影非 rearmable 即 409；store 原子复检；200/409/503 |
+| `GET /api/v1/markers` | 增加 `limit` 与闭集 label（map 外为 null） |
+| `GET /api/v1/incidents` | 错误 token 改为 `invalid_state` / `invalid_limit`；增加 runtime/history/limit 信封（行投影与 marker_count 连接仍未迁移） |
+
+`history.QueryLimitDefault/QueryLimitMax` 导出，并由测试钉死等于内嵌 oracle schema；`Store.RetentionSeconds()` 使 HTTP epoch 检查与 store 边界是同一个数。
+
+### 10.1 CI 实测（runner 已追上）
+
+| head | 结果 |
+|---|---|
+| `ee6d8ddc` | 相关 lane 全 `success`；`monitor-packaging` / `shell-tests` 因后续 push 并发取消（`cancelled`，非失败） |
+| `8244c002` | 同上，全 `success` |
+| `81c8e84c` | `UM-LT real-protocol traffic lab` 一条 `failure`：`singbox-reset` 阶段 30s 内未等到重启后流量入账（真实 sing-box 时序）；**同 SHA 的 PR-trigger run 为 `success`**，判定为 flake，非本分支回归 |
+
+### 10.2 CI 与 flake
+
+已确认 `ee6d8ddc` / `8244c002` 的相关 lane 全 `success`；`81c8e84c` 的 `UM-LT real-protocol traffic lab` 有一次 `singbox-reset` 超时失败，同 SHA 的 PR run 通过，记为环境时序 flake。
+
+---
+
+## 11. 持续运行实验（64 分钟）
+
+真实二进制、真实 TCP、4 条 SSE 读者、每 2s 一轮 login/session/snapshot/management/logout、每分钟进程采样。证据目录：`docs/um/um-127/conformance/g2b-b2-soak/`。
+
+**范围必须如实限定**：本机没有 sing-box `service.api`，collector 处于 DARK/STALE，因此这是 **service/HTTP 平面** 的持续运行实验，**不是** 数据面事件吞吐、历史容量或真实采集频率的测量。24h soak 未启动。
+
+| 项 | 值 |
+|---|---|
+| 时长 | 64.05 min（64 个分钟样本，61 个 HTTP 窗口） |
+| RSS | 首次 53.4 MiB → 末次 36.8 MiB；峰值 59.0 MiB；16–56 min 平台约 57–59 MiB |
+| Handles | 182 → 202；峰值 206；16–48 min 平台 198，随后一次性 +8 |
+| Threads | 12 → 15；峰值 15 |
+| CPU | 总 15.55 s；每分钟增量中位 0.234 s、峰值 0.391 s |
+| SSE | 14,352 帧；`sse_errors=0` |
+| HTTP 错误 | 0；登录失败 0；logout 123 次 |
+| Snapshot / management | 各 1,854 次；management 每次 503（无 helper） |
+| 中位延迟 | login 39.8 ms / snapshot 14.8 / session 15.3 / management 14.3 |
+| 单窗口 p95 峰值 | snapshot 26.1 ms / session 110.0 / login 54.7 / management 17.8 |
+
+结论：**PASS（仅 service/HTTP 平面）**。Handles 在 16–48 min 持平后出现 +8 阶跃，不能据此判定泄漏，也不能据此判定无泄漏；更长 soak 与句柄分类留到 Final Release。RSS 末次下降是 GC 回收，非持续增长。

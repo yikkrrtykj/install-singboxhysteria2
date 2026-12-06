@@ -1,0 +1,50 @@
+{
+    "experiment":  "UM-G2-B B2 sustained operation",
+    "duration_minutes":  64.05,
+    "process_samples":  64,
+    "scope":  "service/HTTP plane; collector DARK (no sing-box service.api): snapshots are STALE",
+    "rss_bytes":  {
+                      "first":  53354496,
+                      "last":  36823040,
+                      "min":  36823040,
+                      "max":  58978304
+                  },
+    "handles":  {
+                    "first":  182,
+                    "last":  202,
+                    "max":  206
+                },
+    "threads":  {
+                    "first":  12,
+                    "last":  15,
+                    "max":  15
+                },
+    "cpu_total_seconds":  15.547,
+    "cpu_delta_seconds":  {
+                              "median":  0.234,
+                              "max":  0.391
+                          },
+    "http":  {
+                 "windows":  61,
+                 "sse_frames":  14352,
+                 "sse_errors":  0,
+                 "errors":  0,
+                 "login_fail":  0,
+                 "snapshots":  1854,
+                 "management_503":  1854,
+                 "logout":  123,
+                 "latency_median_ms":  {
+                                           "login":  39.846,
+                                           "snapshot":  14.805,
+                                           "session":  15.293,
+                                           "management":  14.299
+                                       },
+                 "latency_p95_ms_max":  {
+                                            "login":  54.657,
+                                            "snapshot":  26.114,
+                                            "session":  109.984,
+                                            "management":  17.791
+                                        }
+             },
+    "verdict":  "PASS (service plane only; collector events not exercised)"
+}
