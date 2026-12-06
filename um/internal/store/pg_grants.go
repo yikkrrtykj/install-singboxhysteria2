@@ -205,14 +205,19 @@ var grantMatrix = []grantTable{
 	{Table: "report_dedupe", Runtime: readWrite, Security: crud,
 		Note: "appended by ingest, pruned by retention"},
 
-	// ---- telemetry (partitioned parents; leaves need no grant of their own) --------------
-	{Table: "snapshots", Runtime: []string{pSelect, pInsert, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
-	{Table: "report_events", Runtime: []string{pSelect, pInsert, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
-	{Table: "report_metrics", Runtime: []string{pSelect, pInsert, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
-	{Table: "report_event_reports", Runtime: []string{pSelect, pInsert, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
-	{Table: "traffic_observations", Runtime: []string{pSelect, pInsert, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
-	{Table: "traffic_observation_reports", Runtime: []string{pSelect, pInsert, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
-	{Table: "traffic_observation_buckets", Runtime: []string{pSelect, pInsert, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
+	// ---- telemetry (partitioned parents) -----------------------------------------------
+	// The serving path UPSERTS these rows: `INSERT ... ON CONFLICT DO UPDATE` needs
+	// UPDATE as well as INSERT on the named table, and a fresh PG matrix without it
+	// refused the Center's rev-7 ingest with `permission denied` (found by the
+	// Checkpoint C qualification on real PostgreSQL; SQLite ignores the distinction).
+	// DELETE stays because retention prunes them.
+	{Table: "snapshots", Runtime: []string{pSelect, pInsert, pUpdate, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
+	{Table: "report_events", Runtime: []string{pSelect, pInsert, pUpdate, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
+	{Table: "report_metrics", Runtime: []string{pSelect, pInsert, pUpdate, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
+	{Table: "report_event_reports", Runtime: []string{pSelect, pInsert, pUpdate, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
+	{Table: "traffic_observations", Runtime: []string{pSelect, pInsert, pUpdate, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
+	{Table: "traffic_observation_reports", Runtime: []string{pSelect, pInsert, pUpdate, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
+	{Table: "traffic_observation_buckets", Runtime: []string{pSelect, pInsert, pUpdate, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
 
 	// ---- maintenance state --------------------------------------------------------------
 	{Table: "capacity_state", Runtime: []string{pSelect, pUpdate}, Security: []string{pSelect, pUpdate}},
