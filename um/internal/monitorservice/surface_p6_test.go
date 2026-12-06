@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/e3rpc"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/monitorweb"
 )
 
@@ -220,5 +221,91 @@ func TestP6BundleRefusesWithoutTheArtifact(t *testing.T) {
 	}
 	if plane.countOf("client.bundle") > 0 {
 		t.Fatal("client.bundle RPC must not run before the artifact read")
+	}
+}
+
+// TestP6SlotContentionIs429 pins the one sensitive-delivery slot: a second bundle
+// refuses BEFORE any artifact read or RPC.
+func TestP6SlotContentionIs429(t *testing.T) {
+	f, plane := mutationFixture(t, func(op string) (map[string]any, error) {
+		if op == "management.status" {
+			return healthyStatus()
+		}
+		return nil, fmt.Errorf("unexpected op %s", op)
+	})
+	if !f.components.acquireP6Slot() {
+		t.Fatal("slot must be free")
+	}
+	defer f.components.releaseP6Slot()
+	recorder := f.do(t, mutationRequest(f, "/api/v1/clients/bundle",
+		`{"name": "alice", "device": "laptop"}`, ""))
+	if recorder.Code != 429 {
+		t.Fatalf("status = %d (%s)", recorder.Code, recorder.Body.String())
+	}
+	var payload map[string]any
+	_ = json.Unmarshal(recorder.Body.Bytes(), &payload)
+	if payload["code"] != "bundle_busy" {
+		t.Fatalf("code = %v", payload["code"])
+	}
+	if plane.countOf("client.bundle") > 0 {
+		t.Fatal("a busy slot must not dispatch")
+	}
+}
+
+// TestP6PostDispatchTransportFailureIsResultUnknown pins the 504 contract: once the
+// helper may have acted, the answer is uncertain and retriable, never a 503.
+func TestP6PostDispatchTransportFailureIsResultUnknown(t *testing.T) {
+	f, _ := mutationFixture(t, func(op string) (map[string]any, error) {
+		if op == "management.status" {
+			return healthyStatus()
+		}
+		return nil, &e3rpc.TransportError{Stage: "read", Detail: "connection reset"}
+	})
+	recorder := f.do(t, mutationRequest(f, "/api/v1/clients/probes/list",
+		`{"name": "alice"}`, ""))
+	if recorder.Code != 504 {
+		t.Fatalf("status = %d (%s)", recorder.Code, recorder.Body.String())
+	}
+	var payload map[string]any
+	_ = json.Unmarshal(recorder.Body.Bytes(), &payload)
+	if payload["code"] != "result_unknown" || payload["uncertain"] != true {
+		t.Fatalf("payload = %v", payload)
+	}
+}
+
+// TestQualityWithoutAuthorityIsClosed pins the missing-authority answer: the fresh
+// gate passes, the recipient cannot be opened, and no credential RPC runs.
+func TestQualityWithoutAuthorityIsClosed(t *testing.T) {
+	f, plane := mutationFixture(t, func(op string) (map[string]any, error) {
+		if op == "management.status" {
+			return healthyStatus()
+		}
+		return nil, fmt.Errorf("unexpected op %s", op)
+	})
+	recorder := f.do(t, mutationRequest(f, "/api/v1/clients/quality-bundle",
+		`{"name": "alice", "device": "laptop"}`, ""))
+	if recorder.Code != 503 {
+		t.Fatalf("status = %d (%s)", recorder.Code, recorder.Body.String())
+	}
+	var payload map[string]any
+	_ = json.Unmarshal(recorder.Body.Bytes(), &payload)
+	if payload["code"] != "E_QUALITY_UNAVAILABLE" {
+		t.Fatalf("code = %v", payload["code"])
+	}
+	if plane.countOf("client.bundle") > 0 {
+		t.Fatal("quality must not dispatch before holding the recipient")
+	}
+}
+
+// TestWindowsDownloadRejectsANonEmptyBody pins the empty-body contract of the
+// software download.
+func TestWindowsDownloadRejectsANonEmptyBody(t *testing.T) {
+	f, _ := mutationFixture(t, func(op string) (map[string]any, error) {
+		return healthyStatus()
+	})
+	recorder := f.do(t, mutationRequest(f, "/api/v1/clients/windows",
+		`{"name": "alice"}`, ""))
+	if recorder.Code != 400 {
+		t.Fatalf("status = %d (%s)", recorder.Code, recorder.Body.String())
 	}
 }
