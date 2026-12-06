@@ -89,8 +89,13 @@ type incidentPlane struct {
 	rejectedTotal  int64
 }
 
-// incidentTail is one window's six mutable columns plus its lifecycle stamps.
-type incidentTail struct {
+// IncidentTail is one window's six mutable columns plus its lifecycle stamps.
+//
+// It is exported because the scanner composes it: the analysis state machine owns the
+// decision and this boundary owns only the durable facts, so the two have to agree on
+// one shape. Nothing here is validated on construction -- validateIncidentTail runs on
+// every write, which is the only place the check cannot be skipped.
+type IncidentTail struct {
 	Category      string
 	LastSignal    float64
 	ClassifiedEnd float64
@@ -208,7 +213,7 @@ func (s *Store) IncidentActivate(floorEpoch float64) bool {
 // IncidentOpenWindow opens ONE window and points the runtime at it, in one
 // transaction. It returns the new id, or 0 on any refusal.
 func (s *Store) IncidentOpenWindow(analysisStart, firstSignal float64,
-	tail incidentTail) (int64, bool) {
+	tail IncidentTail) (int64, bool) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -286,7 +291,7 @@ func (s *Store) IncidentOpenWindow(analysisStart, firstSignal float64,
 // The six written columns are ONE snapshot of ONE classification. This boundary does
 // not know or care which category is "more specific" -- it enforces only the durable
 // facts, so no cross-generation stitching can happen here.
-func (s *Store) IncidentUpdateWindow(incidentID int64, tail incidentTail) bool {
+func (s *Store) IncidentUpdateWindow(incidentID int64, tail IncidentTail) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.enabled || s.db == nil {
@@ -333,7 +338,7 @@ func (s *Store) IncidentUpdateWindow(incidentID int64, tail incidentTail) bool {
 
 // IncidentCloseWindow closes the open row and moves the runtime gate, in one
 // transaction.
-func (s *Store) IncidentCloseWindow(incidentID int64, tail incidentTail,
+func (s *Store) IncidentCloseWindow(incidentID int64, tail IncidentTail,
 	closureReason string) bool {
 
 	s.mu.Lock()
@@ -622,24 +627,24 @@ func (s *Store) incidentRuntimeRowLocked() error {
 
 // validateIncidentTail applies the shared closed-shape validation for every window
 // write. The raw candidate never reaches SQL.
-func validateIncidentTail(tail incidentTail) (incidentTail, bool) {
+func validateIncidentTail(tail IncidentTail) (IncidentTail, bool) {
 	if !incident.IsWindowCategory(tail.Category) {
-		return incidentTail{}, false
+		return IncidentTail{}, false
 	}
 	if !validEpoch(tail.LastSignal) || !validEpoch(tail.ClassifiedEnd) {
-		return incidentTail{}, false
+		return IncidentTail{}, false
 	}
 	if tail.ClassifiedEnd < tail.LastSignal {
-		return incidentTail{}, false
+		return IncidentTail{}, false
 	}
 	if tail.Buckets < 1 || tail.Buckets > IncidentBudgetMax {
-		return incidentTail{}, false
+		return IncidentTail{}, false
 	}
 	if tail.EvidenceBits < 0 || tail.EvidenceBits > IncidentEvidenceBitsMax {
-		return incidentTail{}, false
+		return IncidentTail{}, false
 	}
 	if tail.UnknownBits < 0 || tail.UnknownBits > IncidentUnknownBitsMax {
-		return incidentTail{}, false
+		return IncidentTail{}, false
 	}
 	return tail, true
 }

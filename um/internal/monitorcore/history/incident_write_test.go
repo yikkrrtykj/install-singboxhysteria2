@@ -31,8 +31,8 @@ func seedActivated(t *testing.T, store *Store, floor float64) {
 }
 
 // openTail is a complete, valid set of window columns.
-func openTail(category string, lastSignal float64) incidentTail {
-	return incidentTail{
+func openTail(category string, lastSignal float64) IncidentTail {
+	return IncidentTail{
 		Category:      category,
 		LastSignal:    lastSignal,
 		ClassifiedEnd: lastSignal + 60,
@@ -192,15 +192,15 @@ func TestIncidentOpenWindowRefusesCategoriesTheSchemaCannotStore(t *testing.T) {
 func TestIncidentOpenWindowRefusesShapesTheSchemaCannotStore(t *testing.T) {
 	cases := []struct {
 		name string
-		tail incidentTail
+		tail IncidentTail
 	}{
-		{"zero buckets", incidentTail{Category: "vps_outbound", LastSignal: 1757000060, ClassifiedEnd: 1757000120, Buckets: 0, EvidenceBits: 1}},
-		{"over-budget buckets", incidentTail{Category: "vps_outbound", LastSignal: 1757000060, ClassifiedEnd: 1757000120, Buckets: IncidentBudgetMax + 1, EvidenceBits: 1}},
-		{"classified end before signal", incidentTail{Category: "vps_outbound", LastSignal: 1757000120, ClassifiedEnd: 1757000060, Buckets: 3, EvidenceBits: 1}},
-		{"negative signal", incidentTail{Category: "vps_outbound", LastSignal: -1, ClassifiedEnd: 1757000120, Buckets: 3, EvidenceBits: 1}},
-		{"evidence bits too wide", incidentTail{Category: "vps_outbound", LastSignal: 1757000060, ClassifiedEnd: 1757000120, Buckets: 3, EvidenceBits: IncidentEvidenceBitsMax + 1}},
-		{"unknown bits too wide", incidentTail{Category: "vps_outbound", LastSignal: 1757000060, ClassifiedEnd: 1757000120, Buckets: 3, EvidenceBits: 1, UnknownBits: IncidentUnknownBitsMax + 1}},
-		{"negative evidence bits", incidentTail{Category: "vps_outbound", LastSignal: 1757000060, ClassifiedEnd: 1757000120, Buckets: 3, EvidenceBits: -1}},
+		{"zero buckets", IncidentTail{Category: "vps_outbound", LastSignal: 1757000060, ClassifiedEnd: 1757000120, Buckets: 0, EvidenceBits: 1}},
+		{"over-budget buckets", IncidentTail{Category: "vps_outbound", LastSignal: 1757000060, ClassifiedEnd: 1757000120, Buckets: IncidentBudgetMax + 1, EvidenceBits: 1}},
+		{"classified end before signal", IncidentTail{Category: "vps_outbound", LastSignal: 1757000120, ClassifiedEnd: 1757000060, Buckets: 3, EvidenceBits: 1}},
+		{"negative signal", IncidentTail{Category: "vps_outbound", LastSignal: -1, ClassifiedEnd: 1757000120, Buckets: 3, EvidenceBits: 1}},
+		{"evidence bits too wide", IncidentTail{Category: "vps_outbound", LastSignal: 1757000060, ClassifiedEnd: 1757000120, Buckets: 3, EvidenceBits: IncidentEvidenceBitsMax + 1}},
+		{"unknown bits too wide", IncidentTail{Category: "vps_outbound", LastSignal: 1757000060, ClassifiedEnd: 1757000120, Buckets: 3, EvidenceBits: 1, UnknownBits: IncidentUnknownBitsMax + 1}},
+		{"negative evidence bits", IncidentTail{Category: "vps_outbound", LastSignal: 1757000060, ClassifiedEnd: 1757000120, Buckets: 3, EvidenceBits: -1}},
 	}
 	for _, testCase := range cases {
 		store := openPublishStore(t, &testClock{now: 1757000200})
@@ -275,7 +275,7 @@ func TestIncidentUpdateWindowRefreshesTheOpenRow(t *testing.T) {
 	if !ok {
 		t.Fatal("open refused")
 	}
-	refined := incidentTail{
+	refined := IncidentTail{
 		Category:      "vps_outbound",
 		LastSignal:    1757000120,
 		ClassifiedEnd: 1757000180,
