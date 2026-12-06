@@ -1407,6 +1407,16 @@ def error_text_checks(lane, oracle, auth):
     route/method pairs; any other token difference is a FAIL.
     """
     oracle_strings = oracle['oracle_strings']
+    # `oracle_strings` only holds the literals the clause extractor needed (dicts,
+    # route names). The closed error vocabulary is emitted as plain string
+    # literals inside handler helpers, so search the oracle SOURCE for the exact
+    # quoted token as well. A token that exists in neither place is a Go-invented
+    # token and must go through REGISTERED_DEVIATIONS.
+    try:
+        oracle_source_text = SERVER_PY.read_text(encoding='utf-8',
+                                                 errors='replace')
+    except OSError:
+        oracle_source_text = ''
     probes = [
         ('GET', '/api/v1/evidence', None, 'invalid_section'),
         ('GET', '/api/v1/evidence?section=samples', None, 'invalid_subject'),
@@ -1424,7 +1434,9 @@ def error_text_checks(lane, oracle, auth):
     for method, path, body, expected in probes:
         status, _headers, payload, raw = auth.json_request(method, path, body)
         observed = token_of(payload)
-        in_oracle = expected in oracle_strings
+        in_oracle = expected in oracle_strings or \
+            ('"%s"' % expected) in oracle_source_text or \
+            ("'%s'" % expected) in oracle_source_text
         registration = REGISTERED_DEVIATIONS.get((method, _bare_path(path)))
         if observed == expected:
             verdict = 'PASS'
@@ -2119,8 +2131,10 @@ def mode_browser(lane, args):
         lane.check('exactly one registered CSP inline-style finding (the '
                    'unmodified shell\'s known inline style)',
                    len(known) == 1 and
-                   'Refused to apply inline style' in
-                   ((known[0] or {}).get('text') or ''),
+                   'inline style' in
+                   ((known[0] or {}).get('text') or '').lower() and
+                   'content security policy' in
+                   ((known[0] or {}).get('text') or '').lower(),
                    known)
         (artifacts / 'known-console-findings.json').write_text(
             json.dumps(known, indent=2) + '\n', encoding='utf-8')

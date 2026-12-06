@@ -67,7 +67,12 @@ const report = {
 // therefore reports exactly that pre-existing violation as a console error. The
 // lane may not modify the UI (`No UI changes`), so the finding is recorded as a
 // registered, known defect and only UNEXPECTED console errors fail the lane.
-const KNOWN_CSP_INLINE = /Refused to apply inline style/i;
+// Chromium worded this refusal differently across versions: current builds say
+// "Applying inline style violates the following Content Security Policy ...",
+// older ones said "Refused to apply inline style". Both name the SAME reviewed
+// shell defect (one inline style attribute in index.html blocked by the CSP);
+// nothing else may be diverted into the known bucket.
+const KNOWN_CSP_INLINE = /(Refused to apply inline style|Applying inline style violates the following Content Security Policy)/i;
 
 function assert(name, condition, detail) {
   report.assertions.push({
