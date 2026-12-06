@@ -1745,21 +1745,13 @@ def stage_stream_fresh(run: ServiceLab) -> dict:
     require(snapshot.get("api_status") == "CONNECTED",
             "a fresh snapshot reported api_status=%r"
             % (snapshot.get("api_status"),))
-    # An idle service.api stream may deliver only heartbeat frames (the tracker
-    # deliberately does not count an empty non-reset heartbeat as a batch), so a
-    # batch is not the right health signal on a traffic-free fresh stream. What
-    # this stage proves is that the REAL stream is connected and has completed a
-    # successful read; batch consumption with real traffic is proven by the
-    # protocol-attribution and connection-lifecycle stages.
-    require(int(snapshot.get("batch_count") or 0) >= 1 or
-            (snapshot.get("api_status") == "CONNECTED"
-             and bool(snapshot.get("last_success_at"))),
-            "the real service.api stream never connected/succeeded "
-            "(batch_count=%r api_status=%r last_success_at=%r)"
-            % (snapshot.get("batch_count"), snapshot.get("api_status"),
-               snapshot.get("last_success_at")))
-    require(snapshot.get("last_success_at"),
-            "a fresh snapshot carried no last_success_at")
+    # An idle service.api stream can be CONNECTED with no message at all (nothing
+    # to report), so batch/last_success are NOT available before real traffic.
+    # Connection health is asserted here; actual event consumption is proven below
+    # by driving one real request per inbound and waiting for the batch.
+    require(snapshot.get("api_status") == "CONNECTED",
+            "a fresh snapshot reported api_status=%r"
+            % (snapshot.get("api_status"),))
     require(isinstance(snapshot.get("connections"), list),
             "the snapshot carries no flat connection list")
     require(int(snapshot.get("snapshot_version") or 0) >= 1,
@@ -1810,12 +1802,26 @@ def stage_stream_fresh(run: ServiceLab) -> dict:
                    EXPORT_DIR_MODE))
     findings = run.assert_privacy(normalized)
 
+    # Now prove the REAL stream delivers events: one real download through each
+    # inbound, then wait for a consumed batch and a successful read.
+    run.start_clients()
+    for protocol, tag in (("reality", lab.REALITY_TAG),
+                          ("hysteria2", lab.HYSTERIA2_TAG)):
+        size = run.fetch(protocol, 64 * 1024)
+        run.ledger.record(tag, "downlink", size, "stream-fresh")
+    consumed = web.wait_snapshot(
+        lambda document: int(document.get("batch_count") or 0) >= 1
+        and bool(document.get("last_success_at")),
+        90, "the real stream to deliver a connection-event batch")
+    require(consumed.get("api_status") == "CONNECTED",
+            "the stream stopped being CONNECTED while consuming events")
+
     return {
         "session": {key: session.get(key) for key in (
             "authenticated", "password_configured", "monitor_running",
             "history_enabled", "remote_mode", "version")},
-        "snapshot_version": snapshot.get("snapshot_version"),
-        "batch_count": snapshot.get("batch_count"),
+        "snapshot_version": consumed.get("snapshot_version"),
+        "batch_count": consumed.get("batch_count"),
         "auth_json_by_python_oracle": run.auth_evidence,
         "export": run.copy_export("stream-fresh", normalized),
         "privacy_findings": findings,
