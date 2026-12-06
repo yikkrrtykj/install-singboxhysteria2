@@ -340,6 +340,15 @@ func (s *Store) JournalStatus(exchangeDir string, clock func() float64) JournalS
 // without echoing a path. The parent is what matters, because a root-owned parent
 // that this identity can stat is exactly the production shape where out/ itself is
 // unreachable.
+// ExchangeProvisioned reports whether a reader data root exists for this
+// exchange directory.
+//
+// It is exported because the publication gate needs the same fact the status
+// surface reports: a host that never activated the journal reader must not
+// consume a cadence stamp, and must not perform the "clean pass" that would
+// clear a real journal degradation.
+func ExchangeProvisioned(exchangeDir string) bool { return exchangeProvisioned(exchangeDir) }
+
 func exchangeProvisioned(exchangeDir string) bool {
 	if exchangeDir == "" {
 		return false

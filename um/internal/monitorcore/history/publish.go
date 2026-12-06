@@ -34,11 +34,35 @@ import (
 // health projection.
 func (s *Store) OnPublish(snapshot *pyval.Value, version int64) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if !s.enabled || s.db == nil {
+		s.mu.Unlock()
 		return
 	}
 	now := s.clock()
+
+	// Journal ingest rides the SAME publication cadence and runs BEFORE the
+	// write-nothing early return below: a quiet publish must still drain the
+	// exchange directory.
+	//
+	// The decision is made under the lock and the pass runs OUTSIDE it.
+	// JournalIngest takes s.mu itself, so calling it here would self-deadlock --
+	// Go mutexes are not reentrant, and the failure mode is a permanently wedged
+	// publisher that no health projection can distinguish from a slow disk.
+	ingestDir, ingestDue := s.journalIngestDecisionLocked(now)
+	s.mu.Unlock()
+
+	if ingestDue {
+		s.JournalIngest(ingestDir, now)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.enabled || s.db == nil {
+		// Close raced the ingest pass. Nothing below may touch a closed store,
+		// and losing one publication is correct: the next tick carries the same
+		// snapshot.
+		return
+	}
 
 	rows := ProjectDeviceRows(snapshot, s.opts.RunID, now)
 	changed := make([]DeviceStateRow, 0, len(rows))
@@ -204,4 +228,34 @@ func renderScalar(value any) string {
 	default:
 		return ""
 	}
+}
+
+// journalIngestDecisionLocked decides whether this publish drains the journal.
+//
+// It returns the directory to ingest and whether a pass is due, and it has NO
+// side effect beyond spending the cadence stamp. The caller must run the pass
+// after releasing s.mu: JournalIngest takes the lock itself.
+//
+// Two properties are transcribed from the oracle:
+//
+//  1. A host that never activated the journal reader consumes NO cadence stamp
+//     and runs no pass. Consuming the stamp would delay the first real pass, and
+//     running the pass over an absent directory would report a "clean pass" that
+//     clears a real journal degradation the operator has not fixed.
+//
+//  2. The cadence is one pass per JournalIngestIntervalSeconds, because the
+//     reader writes at most one file per poll window.
+func (s *Store) journalIngestDecisionLocked(now float64) (string, bool) {
+	if s.opts.JournalExchangeDir == "" {
+		return "", false
+	}
+	if !ExchangeProvisioned(s.opts.JournalExchangeDir) {
+		return "", false
+	}
+	if s.lastJournalIngestAt != 0 &&
+		now-s.lastJournalIngestAt < s.journalIngestInterval {
+		return "", false
+	}
+	s.lastJournalIngestAt = now
+	return s.opts.JournalExchangeDir, true
 }

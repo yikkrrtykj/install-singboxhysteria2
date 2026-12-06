@@ -15,6 +15,8 @@ package history
 // countable afterwards.
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -349,5 +351,61 @@ func TestOnPublishRefusedWriteIsContained(t *testing.T) {
 	}
 	if health.FailureCount == 0 {
 		t.Fatal("failure_count did not move")
+	}
+}
+
+// TestOnPublishDrainsJournalEvenWhenNothingIsDue pins the ordering property that
+// is easy to lose in a port: journal ingest runs BEFORE the write-nothing early
+// return, so a quiet publish still drains the exchange directory. Moving the gate
+// after the return would make journal events wait for the next 5-second sample,
+// and would stop them entirely on a monitor whose devices never change.
+func TestOnPublishDrainsJournalEvenWhenNothingIsDue(t *testing.T) {
+	store := openPublishStore(t, &testClock{now: 1757000000})
+	root := t.TempDir()
+	outDir := filepath.Join(root, "out")
+	if err := os.MkdirAll(outDir, 0o700); err != nil {
+		t.Fatalf("mkdir out: %v", err)
+	}
+	store.opts.JournalExchangeDir = outDir
+
+	writeExchange(t, outDir, 1, exchangeEvent("dial_timeout", "Reality", 443, "https443", nil, 3))
+
+	// First publish writes the sample AND drains the journal.
+	store.OnPublish(snapshotWithDevices(1, "active"), 1)
+	if got := countRows(t, store, "journal_runs"); got != 1 {
+		t.Fatalf("journal_runs = %d after the first publish, want 1", got)
+	}
+
+	// Second publish on the same tick: nothing is due (no interval elapsed, no
+	// device changed), so no sample is written -- but a NEW exchange file must
+	// still be consumed.
+	writeExchange(t, outDir, 2, exchangeEvent("dns", "OTHER", nil, nil, nil, 1))
+	store.lastJournalIngestAt = 0 // pretend the ingest cadence has elapsed
+	before := countRows(t, store, "timeline_samples")
+	store.OnPublish(snapshotWithDevices(1, "active"), 2)
+	if got := countRows(t, store, "timeline_samples"); got != before {
+		t.Fatalf("timeline_samples grew from %d to %d on a no-due publish", before, got)
+	}
+	if got := countRows(t, store, "journal_runs"); got != 2 {
+		t.Fatalf("journal_runs = %d, want 2: a no-due publish did not drain", got)
+	}
+}
+
+// TestOnPublishNeverConsumesTheJournalCadenceWhenUnprovisioned pins the other half:
+// a host that never activated the journal reader must not spend the ingest stamp.
+//
+// Spending it would delay the first real pass by a full interval, and running a
+// pass over an absent directory would report the "clean pass" that clears a real
+// journal degradation the operator has not fixed.
+func TestOnPublishNeverConsumesTheJournalCadenceWhenUnprovisioned(t *testing.T) {
+	store := openPublishStore(t, &testClock{now: 1757000000})
+	// The parent of this path does not exist, which is exactly the "reader never
+	// activated here" shape.
+	store.opts.JournalExchangeDir = filepath.Join(t.TempDir(), "absent-root", "out")
+
+	store.OnPublish(snapshotWithDevices(1, "active"), 1)
+	if store.lastJournalIngestAt != 0 {
+		t.Fatalf("ingest cadence was consumed (%v) for an unprovisioned host",
+			store.lastJournalIngestAt)
 	}
 }

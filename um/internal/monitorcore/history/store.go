@@ -99,6 +99,10 @@ type Options struct {
 	TargetBytes      int64
 	CeilingBytes     int64
 	CleanupInterval  float64
+	// JournalExchangeDir, when set, makes the publication path drain the reader
+	// exchange directory on its own cadence. Empty disables ingest exactly as an
+	// absent directory does in the oracle.
+	JournalExchangeDir string
 }
 
 // Store is the bounded history database.
@@ -127,6 +131,12 @@ type Store struct {
 	lastSampleAt      float64
 	lastCleanupAt     float64
 	deviceState       map[DeviceKey]deviceState
+
+	// Journal ingest cadence, owned by the publication gate (see
+	// publish.go). It lives here for the same reason the throttles above
+	// do: a fresh value per publish would run a directory scan per tick.
+	journalIngestInterval float64
+	lastJournalIngestAt   float64
 
 	// Probe-plane state (see probe.go). It is deliberately separate from the
 	// fields above: the probe plane degrades independently of the publication
@@ -164,6 +174,7 @@ func Open(opts Options) (*Store, error) {
 	s.heartbeatInterval = DeviceHeartbeatSeconds
 	s.cleanupInterval = opts.CleanupInterval
 	s.deviceState = map[DeviceKey]deviceState{}
+	s.journalIngestInterval = JournalIngestIntervalSeconds
 	if err := s.openLocked(); err != nil {
 		return s, err
 	}
