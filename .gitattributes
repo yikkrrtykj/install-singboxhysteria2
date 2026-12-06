@@ -5,3 +5,7 @@ monitor-v2/deploy/*.in text eol=lf
 monitor-v2/VERSION text eol=lf
 # Unified Monitor frozen contract artifacts need byte-stable LF for signed test vectors
 docs/um/contracts/v1/** text eol=lf
+# The Go monitor-core corpora are byte-exact fixtures: the Python generators emit LF
+# on every platform and the Go tests compare bytes, so a CRLF checkout would fail on
+# the developer's machine while passing on CI. Pin the checkout to LF.
+um/internal/monitorcore/*/testdata/*.json text eol=lf

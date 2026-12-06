@@ -1,0 +1,425 @@
+{
+  "cases": [
+    {
+      "decoded": {
+        "events": [
+          {
+            "closed_at": 0,
+            "connection": {
+              "closed_at": 0,
+              "created_at": 1757000000000,
+              "destination": "example.com:443",
+              "downlink_total": 2000,
+              "id": "r1",
+              "inbound": "vless-in",
+              "inbound_type": "vless",
+              "network": "tcp",
+              "source": "203.0.113.9:51000",
+              "uplink_total": 1000,
+              "user": "vmix-01"
+            },
+            "downlink_delta": 0,
+            "id": "r1",
+            "type": "NEW",
+            "uplink_delta": 0
+          },
+          {
+            "closed_at": 0,
+            "connection": {
+              "closed_at": 0,
+              "created_at": 1757000001000,
+              "destination": "example.com:443",
+              "downlink_total": 10,
+              "id": "h1",
+              "inbound": "hy2-in",
+              "inbound_type": "hysteria2",
+              "network": "udp",
+              "source": "203.0.113.9:51001",
+              "uplink_total": 5,
+              "user": "vmix-01"
+            },
+            "downlink_delta": 0,
+            "id": "h1",
+            "type": "NEW",
+            "uplink_delta": 0
+          },
+          {
+            "closed_at": 0,
+            "connection": {
+              "closed_at": 1757000000500,
+              "created_at": 1756999000000,
+              "destination": "",
+              "downlink_total": 700,
+              "id": "c9",
+              "inbound": "hy2-in",
+              "inbound_type": "",
+              "network": "",
+              "source": "",
+              "uplink_total": 500,
+              "user": "legacy"
+            },
+            "downlink_delta": 0,
+            "id": "c9",
+            "type": "NEW",
+            "uplink_delta": 0
+          }
+        ],
+        "reset": true
+      },
+      "hex": "0a5e0800120272311a560a0272311208766c6573732d696e1a05766c6573732a0374637032113230332e302e3131332e393a35313030303a0f6578616d706c652e636f6d3a3434335207766d69782d30316080c4f1aa91338001e8078801d00f0a5e0800120268311a560a02683112066879322d696e1a096879737465726961322a0375647032113230332e302e3131332e393a35313030313a0f6578616d706c652e636f6d3a3434335207766d69782d303160e8cbf1aa913380010588010a0a320800120263391a2a0a02633912066879322d696e52066c656761637960c0bfb4aa913368f4c7f1aa91338001f4038801bc051001",
+      "name": "reset-two-actives-and-a-closed",
+      "note": "the first message of every subscription"
+    },
+    {
+      "decoded": {
+        "events": [
+          {
+            "closed_at": 0,
+            "connection": null,
+            "downlink_delta": 700,
+            "id": "r1",
+            "type": "UPDATE",
+            "uplink_delta": 300
+          }
+        ],
+        "reset": false
+      },
+      "hex": "0a0c08011202723120ac0228bc05",
+      "name": "update-deltas-only",
+      "note": "the normal UPDATE ticker carries no Connection object"
+    },
+    {
+      "decoded": {
+        "events": [
+          {
+            "closed_at": 0,
+            "connection": null,
+            "downlink_delta": 0,
+            "id": "r1",
+            "type": "UPDATE",
+            "uplink_delta": 0
+          }
+        ],
+        "reset": false
+      },
+      "hex": "0a0a08011202723120002800",
+      "name": "update-zero-deltas",
+      "note": "UPDATE(0,0) means traffic stopped; it is still a sample"
+    },
+    {
+      "decoded": {
+        "events": [
+          {
+            "closed_at": 0,
+            "connection": {
+              "closed_at": 0,
+              "created_at": 1757000000000,
+              "destination": "",
+              "downlink_total": 9000,
+              "id": "r1",
+              "inbound": "vless-in",
+              "inbound_type": "",
+              "network": "",
+              "source": "",
+              "uplink_total": 5000,
+              "user": "vmix-01"
+            },
+            "downlink_delta": 0,
+            "id": "r1",
+            "type": "UPDATE",
+            "uplink_delta": 0
+          }
+        ],
+        "reset": false
+      },
+      "hex": "0a2e0801120272311a260a0272311208766c6573732d696e5207766d69782d30316080c4f1aa9133800188278801a846",
+      "name": "update-with-authoritative-totals",
+      "note": "a Connection inside an UPDATE REPLACES the totals"
+    },
+    {
+      "decoded": {
+        "events": [
+          {
+            "closed_at": 0,
+            "connection": {
+              "closed_at": 0,
+              "created_at": 0,
+              "destination": "",
+              "id": "h1",
+              "inbound": "hy2-in",
+              "inbound_type": "",
+              "network": "",
+              "source": "",
+              "uplink_total": 777,
+              "user": "vmix-01"
+            },
+            "downlink_delta": 0,
+            "id": "h1",
+            "type": "UPDATE",
+            "uplink_delta": 0
+          }
+        ],
+        "reset": false
+      },
+      "hex": "0a210801120268311a190a02683112066879322d696e5207766d69782d303180018906",
+      "name": "update-with-uplink-total-only",
+      "note": "only the direction that was carried may be replaced"
+    },
+    {
+      "decoded": {
+        "events": [
+          {
+            "closed_at": 0,
+            "connection": {
+              "closed_at": 0,
+              "created_at": 0,
+              "destination": "",
+              "downlink_total": 0,
+              "id": "h1",
+              "inbound": "hy2-in",
+              "inbound_type": "",
+              "network": "",
+              "source": "",
+              "uplink_total": 0,
+              "user": "vmix-01"
+            },
+            "downlink_delta": 0,
+            "id": "h1",
+            "type": "UPDATE",
+            "uplink_delta": 0
+          }
+        ],
+        "reset": false
+      },
+      "hex": "0a230801120268311a1b0a02683112066879322d696e5207766d69782d3031800100880100",
+      "name": "update-with-zero-authoritative-total",
+      "note": "an authoritative 0 is not the same as an absent field"
+    },
+    {
+      "decoded": {
+        "events": [
+          {
+            "closed_at": 1757000026000,
+            "connection": {
+              "closed_at": 0,
+              "created_at": 0,
+              "destination": "",
+              "downlink_total": 10000,
+              "id": "r1",
+              "inbound": "vless-in",
+              "inbound_type": "",
+              "network": "",
+              "source": "",
+              "uplink_total": 6000,
+              "user": "vmix-01"
+            },
+            "downlink_delta": 0,
+            "id": "r1",
+            "type": "CLOSED",
+            "uplink_delta": 0
+          }
+        ],
+        "reset": false
+      },
+      "hex": "0a2e0802120272311a1f0a0272311208766c6573732d696e5207766d69782d30318001f02e8801904e30908ff3aa9133",
+      "name": "closed-with-final-connection",
+      "note": "CLOSED normally carries the final totals"
+    },
+    {
+      "decoded": {
+        "events": [
+          {
+            "closed_at": 1757000026000,
+            "connection": null,
+            "downlink_delta": 0,
+            "id": "r1",
+            "type": "CLOSED",
+            "uplink_delta": 0
+          }
+        ],
+        "reset": false
+      },
+      "hex": "0a0d08021202723130908ff3aa9133",
+      "name": "closed-without-connection",
+      "note": "CLOSED may carry only id + closedAt"
+    },
+    {
+      "decoded": {
+        "events": [
+          {
+            "closed_at": 0,
+            "connection": null,
+            "downlink_delta": 2,
+            "id": "x",
+            "type": "UNKNOWN_5",
+            "uplink_delta": 1
+          }
+        ],
+        "reset": false
+      },
+      "hex": "0a09080512017820012802",
+      "name": "unknown-event-type",
+      "note": "an enum this build does not know must be named, not coerced to NEW"
+    },
+    {
+      "decoded": {
+        "events": [],
+        "reset": false
+      },
+      "hex": "",
+      "name": "empty-message",
+      "note": "an empty batch is a heartbeat, not an error"
+    },
+    {
+      "decoded": {
+        "events": [
+          {
+            "closed_at": 0,
+            "connection": {
+              "closed_at": 0,
+              "created_at": 0,
+              "destination": "",
+              "id": "r1",
+              "inbound": "vless-in",
+              "inbound_type": "",
+              "network": "",
+              "source": "",
+              "user": "vmix-01"
+            },
+            "downlink_delta": 0,
+            "id": "r1",
+            "type": "NEW",
+            "uplink_delta": 0
+          }
+        ],
+        "reset": false
+      },
+      "hex": "0a230800120272311a170a0272311208766c6573732d696e5207766d69782d30319806d2093a0769676e6f726564",
+      "name": "unknown-fields-are-skipped",
+      "note": "a newer sing-box may add fields"
+    },
+    {
+      "decoded": {
+        "events": [
+          {
+            "closed_at": 0,
+            "connection": {
+              "closed_at": 0,
+              "created_at": 0,
+              "destination": "",
+              "id": "r1",
+              "inbound": "vless-in",
+              "inbound_type": "",
+              "network": "",
+              "source": "",
+              "user": "vmix-01"
+            },
+            "downlink_delta": 0,
+            "id": "r1",
+            "type": "NEW",
+            "uplink_delta": 0
+          }
+        ],
+        "reset": false
+      },
+      "hex": "0a400800120272311a380a0272311208766c6573732d696e5207766d69782d30312004420b6578616d706c652e636f6d4a03746c735a06646972656374706f78de01",
+      "name": "unmodelled-connection-fields",
+      "note": "the model keeps totals, not the per-tick fields"
+    },
+    {
+      "decoded": {
+        "events": [
+          {
+            "closed_at": 0,
+            "connection": {
+              "closed_at": 0,
+              "created_at": 0,
+              "destination": "",
+              "id": "r1",
+              "inbound": "vless-\ufffd-in",
+              "inbound_type": "",
+              "network": "",
+              "source": "",
+              "user": "vmix-01"
+            },
+            "downlink_delta": 0,
+            "id": "r1",
+            "type": "NEW",
+            "uplink_delta": 0
+          }
+        ],
+        "reset": false
+      },
+      "hex": "0a210800120272311a190a027231120a766c6573732dff2d696e5207766d69782d3031",
+      "name": "invalid-utf8-in-string",
+      "note": "invalid UTF-8 is replaced per byte, as the oracle does"
+    },
+    {
+      "decoded": {
+        "events": [
+          {
+            "closed_at": 0,
+            "connection": {
+              "closed_at": 0,
+              "created_at": 0,
+              "destination": "",
+              "downlink_total": 9223372036854775807,
+              "id": "r1",
+              "inbound": "vless-in",
+              "inbound_type": "",
+              "network": "",
+              "source": "",
+              "uplink_total": 9007199254740991,
+              "user": "vmix-01"
+            },
+            "downlink_delta": 0,
+            "id": "r1",
+            "type": "NEW",
+            "uplink_delta": 0
+          }
+        ],
+        "reset": false
+      },
+      "hex": "0a340800120272311a2c0a0272311208766c6573732d696e5207766d69782d30318001ffffffffffffff0f8801ffffffffffffffff7f",
+      "name": "multi-byte-varint-totals",
+      "note": "counters are int64; the export is what bounds them, not the decoder"
+    },
+    {
+      "error": "ProtoDecodeError: truncated varint",
+      "hex": "08",
+      "name": "truncated-varint",
+      "note": "a varint that never terminates"
+    },
+    {
+      "error": "ProtoDecodeError: varint too long",
+      "hex": "088080808080808080808080",
+      "name": "varint-too-long",
+      "note": "more than ten groups"
+    },
+    {
+      "error": "ProtoDecodeError: length-delimited field overruns buffer",
+      "hex": "0aff0100",
+      "name": "length-overrun",
+      "note": "a length-delimited field past the end"
+    },
+    {
+      "error": "ProtoDecodeError: truncated fixed64",
+      "hex": "090000",
+      "name": "truncated-fixed64",
+      "note": "fixed64 with two bytes present"
+    },
+    {
+      "error": "ProtoDecodeError: truncated fixed32",
+      "hex": "0d00",
+      "name": "truncated-fixed32",
+      "note": "fixed32 with one byte present"
+    },
+    {
+      "error": "ProtoDecodeError: unsupported wire type 3",
+      "hex": "0b",
+      "name": "unsupported-wire-type",
+      "note": "wire type 3 (group start) is not supported"
+    }
+  ],
+  "generator": "monitor-v2/api_bridge/proto_wire.py"
+}
