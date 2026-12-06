@@ -67,10 +67,10 @@ jobs:
           PYTHONPATH="$PWD/monitor-v2" python3 - "$DATA" <<'PY'
           import sys
           from web.auth import AuthStore
-          from web.access import AccessStore
+          from web.access import AccessPolicy
           data = sys.argv[1]
           AuthStore(data).set_password("qualification-password-2026")
-          AccessStore(data).add("127.0.0.1")
+          AccessPolicy(data).add("127.0.0.1")
           print("auth.json and access.json written by the Python oracle")
           PY
           ls -la "$DATA"
