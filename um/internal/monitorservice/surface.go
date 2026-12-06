@@ -372,13 +372,40 @@ func incidentsResponse(components *Components, inbound *monitorweb.Inbound) moni
 		return monitorweb.Response{Status: 503,
 			Payload: map[string]string{"error": "incident history unavailable"}}
 	}
+	rows := make([]map[string]any, 0, len(list.Incidents))
+	for _, row := range list.Incidents {
+		start, _ := row["analysis_start_epoch"].(float64)
+		end, _ := row["last_classified_end_epoch"].(float64)
+		countOutcome, count := components.History.MarkerCount(start, end)
+		if countOutcome != history.OutcomeOK || count == nil {
+			// Zero MEANS "no joined markers": an unreadable marker table must never
+			// masquerade as a fabricated zero on a 200 list.
+			return monitorweb.Response{Status: 503,
+				Payload: map[string]string{"error": "incident history unavailable"}}
+		}
+		item := map[string]any{}
+		for _, key := range incidentListRowKeys {
+			if value, present := row[key]; present {
+				item[key] = value
+			}
+		}
+		item["marker_count"] = *count
+		rows = append(rows, item)
+	}
 	return monitorweb.Response{Status: 200, Payload: map[string]any{
-		"incidents": list.Incidents,
+		"incidents": rows,
 		"runtime":   incidentRuntimeMap(components.Incidents),
 		"history":   historyHealthMap(components.History.Health()),
 		"truncated": list.Truncated,
 		"limit":     list.Limit,
 	}}
+}
+
+// incidentListRowKeys is the oracle's closed 12-key list projection.
+var incidentListRowKeys = []string{
+	"incident_id", "classifier_version", "state", "category",
+	"analysis_start_epoch", "first_signal_epoch", "last_signal_epoch",
+	"last_classified_end_epoch", "closed_epoch", "closure_reason", "buckets",
 }
 
 // incidentDetailResponse is one incident.

@@ -8,8 +8,11 @@ package monitorservice
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/history"
 )
 
 // markerPost builds a POST for one marker body through the fixture's step-up session.
@@ -167,5 +170,79 @@ func TestIncidentListUsesTheFrozenErrorTokens(t *testing.T) {
 		if _, present := payload[key]; !present {
 			t.Fatalf("missing %q: %v", key, payload)
 		}
+	}
+}
+
+// TestIncidentListProjectsTheClosedRowAndMarkerCount pins the oracle's row shape: only
+// the frozen keys reach the browser, and marker_count is the in-window join (a zero
+// from an unreadable marker table would be a 503, never a fabricated zero).
+func TestIncidentListProjectsTheClosedRowAndMarkerCount(t *testing.T) {
+	f := newAuthFixture(t)
+	now := float64(time.Now().UnixNano()) / 1e9
+	// A dedicated store with a fixed clock: this test exercises the HTTP row
+	// projection, while the fixture's own store is shared with the publisher and an
+	// activated scanner whose floor would reject a hand-built window.
+	store, err := history.Open(history.Options{Dir: t.TempDir(),
+		RunID: strings.Repeat("a", 32), Clock: func() float64 { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalHistory := f.components.History
+	f.components.History = store
+	// Restore before the fixture stops: components.Stop closes whatever the field
+	// points at, and leaving it on the temporary store would leak the original.
+	defer func() { f.components.History = originalHistory; store.Close() }()
+	if !store.IncidentActivate(now - 1000) {
+		t.Fatal("incident activate refused")
+	}
+	tail := history.IncidentTail{Category: "vps_outbound",
+		LastSignal: now - 30, ClassifiedEnd: now - 20, Buckets: 2,
+		EvidenceBits: 0, UnknownBits: 0}
+	incidentID, opened := store.IncidentOpenWindow(now-100, now-90, tail)
+	if !opened {
+		t.Fatal("incident open refused")
+	}
+	if !store.IncidentCloseWindow(incidentID, tail,
+		history.ClosureCleanBuckets) {
+		t.Fatalf("incident close refused: %+v", store.IncidentStatus())
+	}
+	epoch := now - 80
+	if outcome, _ := store.RecordMarker("operator_event", &epoch); outcome != history.OutcomeRecorded {
+		t.Fatalf("marker = %v", outcome)
+	}
+
+	recorder := f.do(t, f.authed("/api/v1/incidents?state=closed"))
+	var payload map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if recorder.Code != 200 {
+		t.Fatalf("status = %d (%s)", recorder.Code, recorder.Body.String())
+	}
+	rows, _ := payload["incidents"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("incidents = %v", payload["incidents"])
+	}
+	row, _ := rows[0].(map[string]any)
+	frozen := map[string]bool{"incident_id": true, "classifier_version": true,
+		"state": true, "category": true, "analysis_start_epoch": true,
+		"first_signal_epoch": true, "last_signal_epoch": true,
+		"last_classified_end_epoch": true, "closed_epoch": true,
+		"closure_reason": true, "buckets": true, "marker_count": true}
+	for key := range row {
+		if !frozen[key] {
+			t.Fatalf("an unreviewed row key crossed the boundary: %q", key)
+		}
+	}
+	for key := range frozen {
+		if _, present := row[key]; !present {
+			t.Fatalf("missing row key %q: %v", key, row)
+		}
+	}
+	if row["marker_count"] != float64(1) {
+		t.Fatalf("marker_count = %v, want the in-window join", row["marker_count"])
+	}
+	if row["state"] != "closed" || row["category"] != "vps_outbound" {
+		t.Fatalf("row = %v", row)
 	}
 }
