@@ -57,6 +57,7 @@ import (
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/collector"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/export"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/history"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/incidentruntime"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/probe"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/resource"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/tracker"
@@ -124,9 +125,13 @@ type Components struct {
 	History *history.Store
 	Broker  *broker.Broker
 	Probes  *probe.Scheduler
-	Host    *resource.Sampler
-	Export  *export.Writer
-	RunID   string
+	// Incidents is the classifier's only runtime consumer. It is non-nil whenever
+	// the history store exists, because its dark state is a STATUS (enabled false)
+	// rather than an absence -- the web layer reports it either way.
+	Incidents *incidentruntime.Scanner
+	Host      *resource.Sampler
+	Export    *export.Writer
+	RunID     string
 
 	closeOnce sync.Once
 }
@@ -139,6 +144,7 @@ type StartReport struct {
 	HistoryCode       string
 	ProbesEnabled     bool
 	ProbeStartup      string
+	IncidentsEnabled  bool
 	ExecuteExport     bool
 	ExportInbounds    int
 	JournalConfigured bool
@@ -278,12 +284,50 @@ func Start(ctx context.Context, cfg Config) (*Components, StartReport, error) {
 	report.ProbesEnabled = probeStatus.Enabled
 	report.ProbeStartup = probeStatus.StartupError
 
-	// Step 8: host evidence, on its own store and goroutine. It reports
+	// Step 8: the incident scanner, on its own goroutine. It is the classifier's
+	// ONLY runtime consumer, and it is DARK -- no goroutine, zero cycles, enabled
+	// false -- whenever the store refused to open, because its activation and its
+	// first continuity mark are store writes. A refused activation is not fatal:
+	// the rest of the runtime serves, and the status endpoint reports the dark
+	// plane instead of a process that failed to start.
+	components.Incidents = incidentruntime.New(incidentruntime.Options{
+		History:         store,
+		Clock:           clock,
+		ReaderHeartbeat: journalHeartbeat(store, clock, cfg.JournalExchangeDir),
+	})
+	if components.Incidents.Start() {
+		report.IncidentsEnabled = true
+	}
+
+	// Step 9: host evidence, on its own store and goroutine. It reports
 	// disabled/recording/unavailable and never fails the process.
 	components.Host = resource.NewSampler(cfg.DataDir, clock)
 	components.Host.Start()
 
 	return components, report, nil
+}
+
+// journalHeartbeat projects the journal reader's availability for the scanner.
+//
+// A nil function is the honest answer when no exchange directory is configured:
+// the scanner then treats the reader as unseen, which is NOT freshness, and clears
+// continuity rather than borrowing a stamp from a process that could actually
+// read the journal. Returning a token unconditionally would let a configured-away
+// reader certify journal negatives it never witnessed.
+//
+// The status is recomputed per call rather than cached: the scanner asks once per
+// cycle, and a cached token would keep reporting "fresh" after the heartbeat file
+// went stale -- exactly the transition this projection exists to notice.
+func journalHeartbeat(store *history.Store, clock func() float64,
+	exchangeDir string) func() *string {
+
+	if store == nil || exchangeDir == "" {
+		return nil
+	}
+	return func() *string {
+		status := store.JournalStatus(exchangeDir, clock).Reader.Status
+		return &status
+	}
 }
 
 // Stop tears the runtime down in reverse start order.
@@ -308,6 +352,13 @@ func (c *Components) Stop() {
 		// a write against a closed store is a fail-closed error, not a retry.
 		if c.Probes != nil {
 			c.Probes.Stop(0)
+		}
+		// The scanner also reads and writes the store (the runtime-state row, the
+		// window rows, the evidence bundle). It stops BEFORE the store closes for
+		// the same reason, and BEFORE the broker so an in-flight cycle cannot be
+		// waiting on a publication that is already shutting down.
+		if c.Incidents != nil {
+			c.Incidents.Stop()
 		}
 		// The broker next: it is the only thing that submits to the export writer
 		// and calls OnPublish, so both must still be alive while it stops.
@@ -368,8 +419,15 @@ type Health struct {
 	HistoryCode    string
 	ProbeEnabled   bool
 	ProbeRunning   bool
-	HostStatus     string
-	ExportRunning  bool
+	// IncidentsEnabled / IncidentsRunning / IncidentsPhase report the scanner's own
+	// closed vocabulary. They are separate fields rather than one bool because a
+	// DARK scanner and a RUNNING one that is warming up are different operator
+	// facts, and a supervisor that could only see "false" would page for both.
+	IncidentsEnabled bool
+	IncidentsRunning bool
+	IncidentsPhase   string
+	HostStatus       string
+	ExportRunning    bool
 }
 
 // HealthSnapshot reads every plane once.
@@ -392,6 +450,12 @@ func (c *Components) HealthSnapshot() Health {
 		status := c.Probes.Status()
 		out.ProbeEnabled = status.Enabled
 		out.ProbeRunning = status.Running
+	}
+	if c.Incidents != nil {
+		status := c.Incidents.Status()
+		out.IncidentsEnabled = status.Enabled
+		out.IncidentsRunning = status.Running
+		out.IncidentsPhase = status.Phase
 	}
 	if c.Host != nil {
 		out.HostStatus = c.Host.Status()

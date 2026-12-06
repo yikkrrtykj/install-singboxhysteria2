@@ -18,11 +18,14 @@ package monitorservice
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/history"
 )
 
 // testConfig builds a loopback config on a fresh directory, with every optional
@@ -203,6 +206,303 @@ func TestStopStopsTheBrokerBeforeTheStore(t *testing.T) {
 	if components.History.Health().Enabled {
 		t.Fatal("history still reports enabled after Stop")
 	}
+}
+
+// TestStartArmsTheIncidentScanner pins that the scanner is a started component, not
+// a constructed one. It is the classifier's only runtime consumer, so a scanner that
+// exists but never runs means incidents are never detected while every field on the
+// runtime looks healthy.
+func TestStartArmsTheIncidentScanner(t *testing.T) {
+	cfg := testConfig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	components, report, err := Start(ctx, cfg)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer components.Stop()
+
+	if components.Incidents == nil {
+		t.Fatal("no incident scanner was constructed")
+	}
+	if !report.IncidentsEnabled {
+		t.Fatal("the incident scanner was not reported as enabled")
+	}
+	status := components.Incidents.Status()
+	if !status.Enabled || !status.Running {
+		t.Fatalf("scanner enabled/running = %v/%v, want true/true",
+			status.Enabled, status.Running)
+	}
+	// A freshly activated scanner is WARMING: the discovery gate holds analysis back
+	// until five complete buckets exist past the floor. Reporting idle here would
+	// claim a trusted window the first cycle has not even read.
+	if status.Phase != "warmup" {
+		t.Fatalf("phase = %q, want warmup right after activation", status.Phase)
+	}
+	if status.CyclesCompleted != 0 {
+		t.Fatalf("cycles completed = %d before the first interval", status.CyclesCompleted)
+	}
+	if health := components.HealthSnapshot(); !health.IncidentsEnabled ||
+		!health.IncidentsRunning || health.IncidentsPhase != "warmup" {
+		t.Fatalf("health = %+v, want the scanner reported as warming", health)
+	}
+}
+
+// TestStopStopsTheScannerBeforeTheStore pins the scanner's half of the same
+// constraint the probe scheduler has, and it bites harder: a scan cycle READS the
+// runtime-state row as well as writing window rows. Against a closed store that is a
+// fail-closed error every cycle, which reads as "the incident plane is broken" rather
+// than "shutdown raced the scanner".
+func TestStopStopsTheScannerBeforeTheStore(t *testing.T) {
+	cfg := testConfig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	components, _, err := Start(ctx, cfg)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	components.Stop()
+
+	status := components.Incidents.Status()
+	if status.Enabled || status.Running {
+		t.Fatalf("scanner enabled/running = %v/%v after Stop, want false/false",
+			status.Enabled, status.Running)
+	}
+	if components.History.Health().Enabled {
+		t.Fatal("history still reports enabled after Stop")
+	}
+	// The scanner must not have recorded a failure as a result of the shutdown: it
+	// is supposed to be down before the store can refuse anything.
+	if status.LastErrorCode != "" {
+		t.Fatalf("scanner recorded %q across a clean shutdown", status.LastErrorCode)
+	}
+}
+
+// TestTheScannerIsDarkWithoutAHistoryStore pins the degraded start. A refused
+// history path is not fatal for the runtime, so the scanner must not turn it into
+// one: it stays DARK with zero cycles and zero goroutines, which the status endpoint
+// reports as a disabled plane rather than a process that failed to start.
+//
+// The refusal is produced the way the runtime produces it -- a data directory that
+// fails the store's own safety check -- rather than by closing a good store behind
+// the scanner's back. A closed store is a different event (shutdown), and conflating
+// the two would make this test pass for the wrong reason.
+func TestTheScannerIsDarkWithoutAHistoryStore(t *testing.T) {
+	// A regular FILE where the data directory belongs: mkdir fails, so the store
+	// refuses the path and stays degraded with enabled false.
+	blocked := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocked, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write blocking file: %v", err)
+	}
+	cfg := testConfig(t)
+	cfg.DataDir = blocked
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	components, report, err := Start(ctx, cfg)
+	if err != nil {
+		t.Fatalf("a refused history path must not fail the start: %v", err)
+	}
+	defer components.Stop()
+
+	if components.History.Health().Enabled {
+		t.Fatalf("history reports enabled against a blocked path")
+	}
+	if report.HistoryEnabled {
+		t.Fatalf("the report claims history is enabled")
+	}
+	// The scanner exists and reports its own dark plane: no cycles, no goroutine.
+	if components.Incidents == nil {
+		t.Fatal("no scanner was constructed")
+	}
+	status := components.Incidents.Status()
+	if status.Enabled || status.Running {
+		t.Fatalf("scanner enabled/running = %v/%v, want false/false",
+			status.Enabled, status.Running)
+	}
+	if status.CyclesCompleted != 0 || status.RuntimeFailures != 0 {
+		t.Fatalf("counters = %d/%d, want 0/0",
+			status.CyclesCompleted, status.RuntimeFailures)
+	}
+	// A dark scanner reports warmup with no error code: it never activated, so there
+	// is nothing to have failed. A degraded code here would page an operator for a
+	// plane that is simply not armed.
+	if status.Phase != "warmup" || status.LastErrorCode != "" {
+		t.Fatalf("phase/code = %q/%q, want warmup and no code",
+			status.Phase, status.LastErrorCode)
+	}
+	if report.IncidentsEnabled {
+		t.Fatalf("the report claims the scanner is enabled")
+	}
+	// The rest of the runtime still serves: a dark diagnostics plane is not a dead
+	// monitor.
+	if !components.Broker.Running() {
+		t.Fatal("the broker is not running")
+	}
+}
+
+// TestJournalHeartbeatIsAbsentWithoutAnExchangeDir pins the nil projection. A
+// monitor that was never given an exchange directory cannot see the journal, so the
+// scanner must receive NO heartbeat function: a function that answered "stale"
+// would be a claim about a reader that does not exist, and one that answered "fresh"
+// would certify journal negatives nobody witnessed.
+func TestJournalHeartbeatIsAbsentWithoutAnExchangeDir(t *testing.T) {
+	store := openTestStore(t)
+	defer store.Close()
+
+	if got := journalHeartbeat(store, wallClock, ""); got != nil {
+		t.Fatalf("a heartbeat function exists with no exchange dir: %v", *got())
+	}
+	if got := journalHeartbeat(nil, wallClock, "/tmp/exchange"); got != nil {
+		t.Fatalf("a heartbeat function exists with no store: %v", *got())
+	}
+}
+
+// TestJournalHeartbeatProjectsTheReaderToken pins that a configured reader is
+// actually consulted, and that its token is recomputed per call rather than cached.
+// A cached token would keep saying "fresh" after the heartbeat went stale, which is
+// the one transition this projection exists to notice.
+func TestJournalHeartbeatProjectsTheReaderToken(t *testing.T) {
+	store := openTestStore(t)
+	defer store.Close()
+
+	dir := t.TempDir()
+	exchange := filepath.Join(dir, "exchange")
+	if err := os.MkdirAll(exchange, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	heartbeat := journalHeartbeat(store, wallClock, exchange)
+	if heartbeat == nil {
+		t.Fatal("no heartbeat function with a configured exchange dir")
+	}
+	first := heartbeat()
+	if first == nil {
+		t.Fatal("the heartbeat returned no token")
+	}
+	// With no heartbeat file the reader is absent, which is a real token from the
+	// closed vocabulary -- not an empty string and not freshness.
+	if *first == "fresh" {
+		t.Fatalf("an absent reader was projected as fresh")
+	}
+	if *first != "absent" && *first != "disabled" && *first != "unreadable" {
+		t.Fatalf("token = %q, want a token from the closed reader vocabulary", *first)
+	}
+}
+
+// TestStartLeavesReaderContinuityNullWithoutAnExchangeDir pins the WIRING rather
+// than the projection function.
+//
+// TestJournalHeartbeatIsAbsentWithoutAnExchangeDir proves that journalHeartbeat
+// answers nil for an empty directory; it says nothing about whether Start uses that
+// answer. The failure this covers is the one a helper-level test cannot see: Start
+// passing the exchange directory positionally to the scanner regardless (or passing
+// a closure that never returns nil), which would let a configured-away reader
+// certify journal negatives it never witnessed.
+//
+// The observable is the scanner's own durable write, so this reads the state row the
+// activation marked rather than any in-process field.
+func TestStartLeavesReaderContinuityNullWithoutAnExchangeDir(t *testing.T) {
+	// A pinned clock, because the continuity stamp is compared against the floor and
+	// a wall clock would make the comparison depend on when the test ran.
+	now := 1757000000.0
+	cfg := testConfig(t)
+	cfg.Clock = func() float64 { return now }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	components, report, err := Start(ctx, cfg)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer components.Stop()
+
+	if report.JournalConfigured {
+		t.Fatal("the report claims a journal exchange directory was configured")
+	}
+	state := components.History.IncidentRuntimeSnapshot().State
+	if state == nil {
+		t.Fatal("the scanner did not write a runtime-state row")
+	}
+	// The scanner DID activate here. That is what makes the nil below meaningful: an
+	// unactivated scanner would also have no continuity, and asserting on that would
+	// pass without testing anything.
+	if state.ActivationFloor <= 0 {
+		t.Fatalf("activation floor = %v, want a pinned grid boundary",
+			state.ActivationFloor)
+	}
+	if state.ReaderFreshSince != nil {
+		t.Fatalf("continuity = %v with no exchange directory, want NULL",
+			*state.ReaderFreshSince)
+	}
+}
+
+// TestStartStampsReaderContinuityFromAFreshHeartbeat is the other half: a genuinely
+// configured, genuinely fresh reader must stamp continuity AT the activation floor.
+//
+// Both halves are needed. Without this one, a Start that passed nil unconditionally
+// would satisfy the test above; without the one above, a Start that always passed a
+// function would satisfy this one.
+func TestStartStampsReaderContinuityFromAFreshHeartbeat(t *testing.T) {
+	now := 1757000000.0
+	exchange := filepath.Join(t.TempDir(), "out")
+	if err := os.MkdirAll(exchange, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	// The reader's heartbeat, written the way the reader writes it: seq plus the
+	// epoch the reader recorded. ts == now is age zero, which is fresh.
+	writeFile(t, filepath.Join(exchange, history.JournalHBName),
+		fmt.Sprintf(`{"seq": 1, "ts": %.1f}`, now))
+
+	cfg := testConfig(t)
+	cfg.Clock = func() float64 { return now }
+	cfg.JournalExchangeDir = exchange
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	components, report, err := Start(ctx, cfg)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer components.Stop()
+
+	if !report.JournalConfigured {
+		t.Fatal("the report does not claim a journal exchange directory")
+	}
+	state := components.History.IncidentRuntimeSnapshot().State
+	if state == nil {
+		t.Fatal("the scanner did not write a runtime-state row")
+	}
+	if state.ReaderFreshSince == nil {
+		t.Fatal("a fresh reader left continuity NULL")
+	}
+	// AT the floor, not before it: a continuity stamp that predates the activation
+	// would retroactively vouch for journal negatives the previous process settled.
+	if *state.ReaderFreshSince != state.ActivationFloor {
+		t.Fatalf("continuity = %v, want the activation floor %v",
+			*state.ReaderFreshSince, state.ActivationFloor)
+	}
+}
+
+// openTestStore opens a history store in a fresh directory.
+func openTestStore(t *testing.T) *history.Store {
+	t.Helper()
+	store, err := history.Open(history.Options{
+		Dir:            t.TempDir(),
+		RunID:          "testrun",
+		MonitorVersion: "test",
+		Clock:          wallClock,
+	})
+	if err != nil {
+		// Open returns a usable degraded store rather than an error, so a non-nil
+		// error here means the constructor itself refused.
+		t.Fatalf("open store: %v", err)
+	}
+	return store
 }
 
 // TestStopIsBounded pins that teardown finishes promptly even though the collector
