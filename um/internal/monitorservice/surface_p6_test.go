@@ -6,7 +6,9 @@ package monitorservice
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/monitorweb"
@@ -122,3 +124,101 @@ func TestP6WithoutBrokerAnswersE3Unavailable(t *testing.T) {
 type recorderStub struct{}
 
 var _ = testing.Short
+
+// TestP6ProbeLifecycleSucceedsThroughTheHelper pins the four probe routes' success
+// path: closed schema -> fresh gate -> helper verdict -> PUBLIC projection.
+func TestP6ProbeLifecycleSucceedsThroughTheHelper(t *testing.T) {
+	public := map[string]any{
+		"name": "alice", "device": "laptop", "probe_id": "p-1",
+		"server_id":          "0123456789abcdef0123456789abcdef",
+		"certificate_sha256": strings.Repeat("ab", 32),
+		"desired":            "active", "verified": "active",
+		"verified_epoch": float64(1700000000),
+		"ingest_url":     "https://203.0.113.7:9191/api/v1/remote-probes/ingest",
+		"site_label":     "home", "path_label": "ct",
+	}
+	f, plane := mutationFixture(t, func(op string) (map[string]any, error) {
+		switch op {
+		case "management.status":
+			return healthyStatus()
+		case "probe.list":
+			return map[string]any{"ok": true, "data": map[string]any{
+				"devices": []any{public}, "next_cursor": nil}}, nil
+		case "probe.enroll", "probe.resume":
+			return map[string]any{"ok": true, "data": public}, nil
+		case "probe.revoke":
+			return map[string]any{"ok": true, "data": map[string]any{
+				"revoked": true, "count": float64(1)}}, nil
+		}
+		return nil, fmt.Errorf("unexpected op %s", op)
+	})
+	list := f.do(t, mutationRequest(f, "/api/v1/clients/probes/list",
+		`{"name": "alice"}`, ""))
+	if list.Code != 200 {
+		t.Fatalf("list status = %d (%s)", list.Code, list.Body.String())
+	}
+	var listBody map[string]any
+	if err := json.Unmarshal(list.Body.Bytes(), &listBody); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := listBody["data"].(map[string]any)
+	devices, _ := data["devices"].([]any)
+	if len(devices) != 1 {
+		t.Fatalf("devices = %v", data["devices"])
+	}
+	if _, leaked := listBody["debug"]; leaked {
+		t.Fatal("helper debug material leaked")
+	}
+
+	enroll := f.do(t, mutationRequest(f, "/api/v1/clients/probes/enroll",
+		`{"name": "alice", "device": "laptop", "site_label": "home", "path_label": "ct"}`,
+		"0123456789abcdef"))
+	if enroll.Code != 200 {
+		t.Fatalf("enroll status = %d (%s)", enroll.Code, enroll.Body.String())
+	}
+	if plane.countOf("probe.enroll") == 0 {
+		t.Fatal("probe.enroll was not dispatched")
+	}
+
+	revoke := f.do(t, mutationRequest(f, "/api/v1/clients/probes/revoke",
+		`{"name": "alice", "device": "laptop", "probe_id": "p-1"}`, ""))
+	if revoke.Code != 200 {
+		t.Fatalf("revoke status = %d (%s)", revoke.Code, revoke.Body.String())
+	}
+	var revokeBody map[string]any
+	_ = json.Unmarshal(revoke.Body.Bytes(), &revokeBody)
+	if data, _ := revokeBody["data"].(map[string]any); data["revoked"] != true {
+		t.Fatalf("revoke data = %v", revokeBody["data"])
+	}
+
+	resume := f.do(t, mutationRequest(f, "/api/v1/clients/probes/resume",
+		`{"name": "alice", "device": "laptop"}`, ""))
+	if resume.Code != 200 {
+		t.Fatalf("resume status = %d (%s)", resume.Code, resume.Body.String())
+	}
+}
+
+// TestP6BundleRefusesWithoutTheArtifact pins the read ORDER: with the fresh gate
+// satisfied but no artifact installed, the bundle answers the closed artifact code
+// and never reaches the credential RPC.
+func TestP6BundleRefusesWithoutTheArtifact(t *testing.T) {
+	f, plane := mutationFixture(t, func(op string) (map[string]any, error) {
+		if op == "management.status" {
+			return healthyStatus()
+		}
+		return nil, fmt.Errorf("unexpected op %s", op)
+	})
+	recorder := f.do(t, mutationRequest(f, "/api/v1/clients/bundle",
+		`{"name": "alice", "device": "laptop"}`, ""))
+	if recorder.Code != 503 {
+		t.Fatalf("status = %d (%s)", recorder.Code, recorder.Body.String())
+	}
+	var payload map[string]any
+	_ = json.Unmarshal(recorder.Body.Bytes(), &payload)
+	if payload["code"] != "E_P6_ARTIFACT" {
+		t.Fatalf("code = %v", payload["code"])
+	}
+	if plane.countOf("client.bundle") > 0 {
+		t.Fatal("client.bundle RPC must not run before the artifact read")
+	}
+}
