@@ -1,0 +1,165 @@
+{
+  "lane": "g2b-business-e2e",
+  "head": "f899128cee3bb04afaeb1a938d2c998c4201d858",
+  "git_head": "f899128cee3bb04afaeb1a938d2c998c4201d858",
+  "head_env": "f899128cee3bb04afaeb1a938d2c998c4201d858",
+  "head_mismatch": false,
+  "started_utc": "2026-12-06T17:11:14Z",
+  "stages": [
+    {
+      "name": "preflight",
+      "status": "PASS",
+      "checks": 9,
+      "detail": [],
+      "seconds": 0.0
+    },
+    {
+      "name": "prepare-authorities",
+      "status": "PASS",
+      "checks": 2,
+      "detail": [],
+      "seconds": 1.547
+    },
+    {
+      "name": "start-privileged",
+      "status": "PASS",
+      "checks": 3,
+      "detail": [],
+      "seconds": 1.102
+    },
+    {
+      "name": "start-service",
+      "status": "PASS",
+      "checks": 1,
+      "detail": [],
+      "seconds": 0.106
+    },
+    {
+      "name": "daemon-socket-probe",
+      "status": "PASS",
+      "checks": 2,
+      "detail": [],
+      "seconds": 0.124
+    },
+    {
+      "name": "p6-dark-and-login",
+      "status": "PASS",
+      "checks": 5,
+      "detail": [],
+      "seconds": 0.046
+    },
+    {
+      "name": "p6-management-activate",
+      "status": "PASS",
+      "checks": 3,
+      "detail": [],
+      "seconds": 0.152
+    },
+    {
+      "name": "p6-enroll-list-resume",
+      "status": "PASS",
+      "checks": 10,
+      "detail": [],
+      "seconds": 0.484
+    },
+    {
+      "name": "diagnose-live-proof",
+      "status": "PASS",
+      "checks": 2,
+      "detail": [],
+      "seconds": 0.004
+    },
+    {
+      "name": "publish-authorities",
+      "status": "PASS",
+      "checks": 1,
+      "detail": [],
+      "seconds": 0.408
+    },
+    {
+      "name": "p6-client-bundle",
+      "status": "PASS",
+      "checks": 14,
+      "detail": [],
+      "seconds": 0.287
+    },
+    {
+      "name": "p6-windows-download",
+      "status": "PASS",
+      "checks": 5,
+      "detail": [],
+      "seconds": 0.002
+    },
+    {
+      "name": "p6-windows-bundle",
+      "status": "PASS",
+      "checks": 26,
+      "detail": [],
+      "seconds": 0.175
+    },
+    {
+      "name": "p6-quality-bundle",
+      "status": "PASS",
+      "checks": 8,
+      "detail": [],
+      "seconds": 0.173
+    },
+    {
+      "name": "remote-ingest-accepted-duplicate",
+      "status": "PASS",
+      "checks": 5,
+      "detail": [],
+      "seconds": 0.015
+    },
+    {
+      "name": "remote-oracle-store-verify",
+      "status": "PASS",
+      "checks": 4,
+      "detail": [],
+      "seconds": 0.066
+    },
+    {
+      "name": "remote-restart-persistence",
+      "status": "PASS",
+      "checks": 5,
+      "detail": [],
+      "seconds": 0.228
+    },
+    {
+      "name": "remote-ingest-negatives",
+      "status": "PASS",
+      "checks": 13,
+      "detail": [],
+      "seconds": 0.02
+    },
+    {
+      "name": "p6-revoke-refuse-resume",
+      "status": "PASS",
+      "checks": 11,
+      "detail": [],
+      "seconds": 0.732
+    },
+    {
+      "name": "negative-auth-csrf-recipient-artifact",
+      "status": "PASS",
+      "checks": 23,
+      "detail": [],
+      "seconds": 0.364
+    },
+    {
+      "name": "negative-bundle-busy-and-result-unknown",
+      "status": "PASS",
+      "checks": 5,
+      "detail": [],
+      "seconds": 3.202
+    },
+    {
+      "name": "remote-tls-pinning",
+      "status": "PASS",
+      "checks": 5,
+      "detail": [],
+      "seconds": 0.162
+    }
+  ],
+  "overall": "PASS"
+}
