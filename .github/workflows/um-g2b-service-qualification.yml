@@ -5,12 +5,17 @@ name: UM-G2-B Service Qualification
 # credential/whitelist state with the REAL Python oracle modules, runs the Go binary as
 # a non-root user, and exercises the same HTTP surface a browser uses.
 #
-# What it proves: the service starts on Linux, authenticates against Python-written
+# What this proves: the service starts on Linux, authenticates against Python-written
 # auth.json/access.json, serves session + a JSON snapshot (DARK), answers DARK ingest
 # with a plain 404, and shuts down cleanly on SIGTERM with a zero exit status.
-# What it does NOT prove: SSE frames, P6 success paths (need a root-published artifact
-# authority and a real worker), real protocol traffic, or the data-plane soak. Those
-# stay separate gates and are not implied by this job.
+#
+# The `business-e2e` job is the Checkpoint A closure: it installs the REAL sbox-cm
+# daemon/worker at the product paths, manufactures the root-owned artifact authority,
+# the immutable Windows release and the quality recipient publication with the REAL
+# Python publisher code, starts the formal service as the non-root `sboxweb` user, and
+# drives the eight P6 delivery routes plus the full Remote Probe ingest lifecycle.
+# It does NOT claim Authenticode signing (Linux never verifies it) or real protocol
+# traffic (that stays the separate G2-A/G2-B protocol lane).
 
 on:
   workflow_dispatch:
@@ -19,12 +24,26 @@ on:
       - 'um/**'
       - 'monitor-v2/web/auth.py'
       - 'monitor-v2/web/access.py'
+      - 'monitor-v2/p6_artifact.py'
+      - 'monitor-v2/p6_distribution.py'
+      - 'monitor-v2/web/quality_distribution.py'
+      - 'monitor-v2/remote_probe/**'
+      - 'sbox-cm/**'
+      - 'lib/**'
+      - 'tests/remote-production/**'
       - '.github/workflows/um-g2b-service-qualification.yml'
   pull_request:
     paths:
       - 'um/**'
       - 'monitor-v2/web/auth.py'
       - 'monitor-v2/web/access.py'
+      - 'monitor-v2/p6_artifact.py'
+      - 'monitor-v2/p6_distribution.py'
+      - 'monitor-v2/web/quality_distribution.py'
+      - 'monitor-v2/remote_probe/**'
+      - 'sbox-cm/**'
+      - 'lib/**'
+      - 'tests/remote-production/**'
       - '.github/workflows/um-g2b-service-qualification.yml'
 
 permissions:
@@ -139,3 +158,79 @@ jobs:
           name: g2b-service-log
           path: ${{ runner.temp }}/service.log
           if-no-files-found: ignore
+
+  # Checkpoint A: the real business closure. Root prepares the authorities and runs
+  # the real sbox-cm worker; the Monitor runtime itself is the unprivileged `sboxweb`
+  # user, exactly like the production unit. Nothing here is satisfied by 503s.
+  business-e2e:
+    name: P6 authority + Remote Probe E2E (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: true
+          cache-dependency-path: um/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Worker dependencies and the privileged plane's group/user
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -y
+          sudo apt-get install -y jq openssl curl
+          getent group sboxweb >/dev/null || sudo groupadd --system sboxweb
+          id -u sboxweb >/dev/null 2>&1 || sudo useradd --system --gid sboxweb \
+            --home-dir /nonexistent --shell /usr/sbin/nologin sboxweb
+          getent group sboxweb
+          id sboxweb
+      - name: Build the formal service and the config engine
+        working-directory: um
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/g2b-bin"
+          go build -trimpath -o "$RUNNER_TEMP/g2b-bin/um-monitor-service" \
+            ./cmd/um-monitor-service
+          go build -trimpath -o "$RUNNER_TEMP/g2b-bin/um-config-txn" \
+            ./cmd/um-config-txn
+          "$RUNNER_TEMP/g2b-bin/um-monitor-service" --version || true
+      - name: Run the P6 authority and Remote Probe business lane
+        shell: bash
+        env:
+          G2B_HEAD: ${{ github.sha }}
+        run: |
+          set -euxo pipefail
+          sudo env "G2B_HEAD=$G2B_HEAD" python3 \
+            um/deploy/lab/g2b_business_e2e.py \
+            --monitor-bin "$RUNNER_TEMP/g2b-bin/um-monitor-service" \
+            --engine-bin "$RUNNER_TEMP/g2b-bin/um-config-txn" \
+            --artifacts "$RUNNER_TEMP/g2b-business"
+      - name: Upload business-lane evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: g2b-business-e2e-evidence
+          path: ${{ runner.temp }}/g2b-business
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Print the lane report on failure
+        if: failure()
+        shell: bash
+        run: |
+          set -euxo pipefail
+          if [ -f "$RUNNER_TEMP/g2b-business/g2b-business-e2e-report.json" ]; then
+            python3 -m json.tool \
+              "$RUNNER_TEMP/g2b-business/g2b-business-e2e-report.json" || true
+          fi
+          for log in "$RUNNER_TEMP"/g2b-business/*.log; do
+            echo "== $log"
+            tail -n 120 "$log" || true
+          done
