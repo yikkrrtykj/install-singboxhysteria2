@@ -1,0 +1,389 @@
+name: UM-G2-B Service Protocol (Checkpoint C)
+
+# The FORMAL Go Monitor service on the REAL protocol path.
+#
+# What this workflow proves, and why the existing lanes do not already prove it:
+#
+#   * `um-go-monitor-core.yml` `real-protocol` drives the G2-A *core lab binary*,
+#     not the process the deployment starts (`cmd/um-monitor-service`). It cannot
+#     say anything about the service's HTTP/SSE surface, its lifecycle ordering,
+#     or its restart/epoch behaviour.
+#   * `um-g2b-service-qualification.yml` proves the service starts/serves/shuts
+#     down, and Checkpoint A proves the P6 + Remote-Probe business closure, but
+#     neither touches a real sing-box stream.
+#
+# This lane closes that gap: a pinned, SHA-256 verified official sing-box release
+# with a REAL Reality VLESS inbound, a REAL Hysteria2 inbound and the official
+# `services: [{type: api}]` stream feeds `um-monitor-service`; real traffic is
+# pushed through both proxies; and the assertions are made through the service's
+# REAL HTTP/SSE surface, the restricted rev-7 export consumed by the EXISTING
+# `um-agent`, and the EXISTING `um-center` on a disposable PostgreSQL 17.8
+# service container (the documented `umc_runtime` + `umc_security` least-privilege
+# split, provisioned by `um/deploy/postgres/roles.sql`).
+#
+# Isolation: loopback only, synthetic credentials generated per run, a
+# disposable CI-only PostgreSQL container, no repository secrets, no production
+# host or paid resource. The single external network fetch is the pinned,
+# SHA-256 verified sing-box release (performed by `um_lt_lab_lib.py`, the same
+# helper G2-A uses) plus the pinned PGDG client install.
+#
+# Every stage reports PASS/FAIL/SKIP with a reason and the driver FAILS the lane
+# on an unexplained SKIP. Evidence (stage report JSON, service/sing-box logs,
+# export file copies, history DB copy, SSE sample, PostgreSQL query output) is
+# uploaded with `if: always()`.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'um/cmd/um-monitor-service/**'
+      - 'um/internal/monitorservice/**'
+      - 'um/internal/monitorcore/**'
+      - 'um/internal/center/**'
+      - 'um/internal/linuxobs/**'
+      - 'um/internal/store/**'
+      - 'um/deploy/postgres/roles.sql'
+      - 'um/deploy/lab/g2b_service_protocol_lab.py'
+      - 'um/deploy/lab/um_lt_lab_lib.py'
+      - 'um/deploy/lab/go_monitor_core_lab.py'
+      - 'um/go.mod'
+      - 'um/go.sum'
+      - 'monitor-v2/web/auth.py'
+      - 'monitor-v2/web/incident_history.py'
+      - 'docs/um/contracts/v1/**'
+      - '.github/workflows/um-g2b-service-protocol.yml'
+  pull_request:
+    paths:
+      - 'um/cmd/um-monitor-service/**'
+      - 'um/internal/monitorservice/**'
+      - 'um/internal/monitorcore/**'
+      - 'um/internal/center/**'
+      - 'um/internal/linuxobs/**'
+      - 'um/internal/store/**'
+      - 'um/deploy/postgres/roles.sql'
+      - 'um/deploy/lab/g2b_service_protocol_lab.py'
+      - 'um/deploy/lab/um_lt_lab_lib.py'
+      - 'um/deploy/lab/go_monitor_core_lab.py'
+      - 'um/go.mod'
+      - 'um/go.sum'
+      - 'monitor-v2/web/auth.py'
+      - 'monitor-v2/web/incident_history.py'
+      - 'docs/um/contracts/v1/**'
+      - '.github/workflows/um-g2b-service-protocol.yml'
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+  GOPROXY: 'https://proxy.golang.org,direct'
+  GOSUMDB: 'sum.golang.org'
+  # The oracle material this lane reuses (auth.json writer, history DB re-open)
+  # is CPython; the corpora/contracts were generated with 3.13 (see
+  # um-go-monitor-core.yml for the pinned-oracle rationale).
+  ORACLE_PYTHON: '3.13'
+  UM_G2B_PG_DATABASE: um_g2b_center
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Job 1: real sing-box -> FORMAL service -> HTTP/SSE/history/export/agent/PG.
+  # ---------------------------------------------------------------------------
+  real-protocol-service:
+    name: real protocol -> formal service -> agent -> center PostgreSQL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    services:
+      # UM-E's Center database is PostgreSQL. The container is ephemeral and
+      # isolated; no production database is reachable from CI. The image
+      # defaults (fsync/synchronous_commit/full_page_writes ON) satisfy the
+      # Center's durability gate, and the driver PROVES that rather than
+      # assuming it before starting the Center.
+      postgres:
+        image: postgres:17.8
+        env:
+          POSTGRES_USER: um_ci
+          POSTGRES_PASSWORD: um_ci_password
+          POSTGRES_DB: um_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U um_ci -d um_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: true
+          cache-dependency-path: um/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.ORACLE_PYTHON }}
+      - name: Verify toolchain
+        shell: bash
+        run: |
+          set -euxo pipefail
+          go version
+          python3 --version
+          python3 -c 'import sqlite3; print("sqlite", sqlite3.sqlite_version)'
+          curl --version | head -n 2
+          openssl version
+      # Static contract drift, no sing-box and no network: the cheap gate that
+      # catches a rename before a 10-minute real-protocol run does.
+      - name: Driver self-check (contract drift, no network)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 um/deploy/lab/g2b_service_protocol_lab.py --self-check
+      - name: Install the pinned PostgreSQL 17 client
+        shell: bash
+        run: |
+          set -euxo pipefail
+          # The runner ships an older psql. Pin the client major to the 17.8
+          # service container, retrying the key fetch in a LOOP (a transport
+          # blip must not red the whole lane; see um-go.yml).
+          sudo install -d /usr/share/postgresql-common/pgdg
+          key_ok=0
+          for attempt in 1 2 3 4 5 6; do
+            if sudo curl -fsSL --connect-timeout 20 --max-time 120 \
+                -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+                https://www.postgresql.org/media/keys/ACCC4CF8.asc; then
+              key_ok=1; break
+            fi
+            echo "key fetch attempt ${attempt} failed; sleeping"
+            sleep 10
+          done
+          if [ "$key_ok" -ne 1 ]; then
+            echo '::warning::PGDG key unreachable; using the runner-provided client'
+            if [ -x /usr/lib/postgresql/17/bin/psql ]; then
+              echo "UM_PG_BIN_DIR=/usr/lib/postgresql/17/bin" >> "$GITHUB_ENV"
+              /usr/lib/postgresql/17/bin/psql --version
+              exit 0
+            fi
+            echo "no PostgreSQL 17 client available and the PGDG repo is unreachable"
+            exit 1
+          fi
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
+            https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo $VERSION_CODENAME)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq -o Acquire::Retries=5
+          sudo apt-get install -y -qq -o Acquire::Retries=5 postgresql-client-17
+          echo "UM_PG_BIN_DIR=/usr/lib/postgresql/17/bin" >> "$GITHUB_ENV"
+          /usr/lib/postgresql/17/bin/psql --version
+          /usr/lib/postgresql/17/bin/psql --version | grep -qE ' 17\.'
+      - name: Download and SHA-256 verify the pinned sing-box release
+        shell: bash
+        run: |
+          set -euxo pipefail
+          # The ONLY external network fetch in the lane, using the G2-A helper:
+          # pinned version, pinned archive, pinned SHA-256, no substitution.
+          python3 - <<'PY' > "$RUNNER_TEMP/singbox-path.txt"
+          import os, sys
+          sys.path.insert(0, "um/deploy/lab")
+          import um_lt_lab_lib as lab
+          path = lab.download_pinned_singbox(
+              os.path.join(os.environ["RUNNER_TEMP"], "um-g2b-singbox"))
+          print(path)
+          PY
+          cat "$RUNNER_TEMP/singbox-path.txt"
+          "$(cat "$RUNNER_TEMP/singbox-path.txt")" version
+      - name: Build the formal service and the two EXISTING consumers
+        shell: bash
+        working-directory: um
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/um-g2b-bin"
+          for target in um-monitor-service um-agent um-center; do
+            go build -trimpath -o "$RUNNER_TEMP/um-g2b-bin/$target" "./cmd/$target"
+          done
+          "$RUNNER_TEMP/um-g2b-bin/um-agent" version
+      - name: Run the real-protocol-service lane
+        shell: bash
+        env:
+          UM_G2B_PG_ADMIN_DSN: postgres://um_ci:um_ci_password@127.0.0.1:5432/um_ci?sslmode=disable
+        run: |
+          set -euxo pipefail
+          python3 um/deploy/lab/g2b_service_protocol_lab.py \
+            --lane real-protocol \
+            --workdir "$RUNNER_TEMP/um-g2b-protocol-work" \
+            --artifacts "$RUNNER_TEMP/um-g2b-protocol-artifacts" \
+            --singbox-bin "$(cat "$RUNNER_TEMP/singbox-path.txt")" \
+            --service-bin "$RUNNER_TEMP/um-g2b-bin/um-monitor-service" \
+            --agent-bin "$RUNNER_TEMP/um-g2b-bin/um-agent" \
+            --center-bin "$RUNNER_TEMP/um-g2b-bin/um-center" \
+            --pg-admin-dsn "$UM_G2B_PG_ADMIN_DSN" \
+            --pg-database "$UM_G2B_PG_DATABASE"
+      # A second, independent gate on the driver's own verdict: exit 0 is not
+      # enough if a stage silently reported SKIP or FAIL (the driver treats an
+      # unexplained SKIP as a failure, and this makes that impossible to miss).
+      - name: Require PASS with no skips (stage-report gate)
+        if: always()
+        shell: bash
+        run: |
+          set -euxo pipefail
+          REPORT="$RUNNER_TEMP/um-g2b-protocol-artifacts/g2b-service-protocol-report.json"
+          if [ ! -f "$REPORT" ]; then
+            echo "no stage report was produced"
+            exit 1
+          fi
+          python3 - "$REPORT" <<'PY'
+          import json, sys
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          print(json.dumps(report, indent=2, sort_keys=True))
+          stages = report.get("stages") or []
+          if report.get("outcome") != "PASS":
+              raise SystemExit("lane outcome is %r" % (report.get("outcome"),))
+          if report.get("skips"):
+              raise SystemExit("lane reported %r skip(s); a skip is a failure "
+                               "unless the whole run is platform-gated"
+                               % (report.get("skips"),))
+          bad = [s.get("stage") for s in stages
+                 if s.get("outcome") != "PASS"]
+          if bad:
+              raise SystemExit("stage(s) not PASS: %r" % (bad,))
+          if not stages:
+              raise SystemExit("the report contains no stages")
+          print("stage-report gate: %d stage(s) PASS, 0 skips" % len(stages))
+          PY
+      - name: Print the stage report and log tails
+        if: always()
+        shell: bash
+        run: |
+          set -euxo pipefail
+          REPORT="$RUNNER_TEMP/um-g2b-protocol-artifacts/g2b-service-protocol-report.json"
+          if [ -f "$REPORT" ]; then
+            python3 -m json.tool "$REPORT" || true
+          else
+            echo "no stage report produced"
+          fi
+          for log in "$RUNNER_TEMP"/um-g2b-protocol-artifacts/logs/*.log; do
+            [ -f "$log" ] || continue
+            echo "== $log"
+            tail -n 60 "$log" || true
+          done
+      - name: Upload real-protocol evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: um-g2b-service-protocol-evidence
+          # Stage report JSON, service/sing-box logs (synthetic secrets
+          # redacted), export file copies, history DB copy + Python-oracle
+          # re-open, SSE sample, PostgreSQL query/config output.
+          path: ${{ runner.temp }}/um-g2b-protocol-artifacts
+          if-no-files-found: warn
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  # Job 2: SIGTERM acceptance with the collector ACTIVE and SSE attached.
+  # ---------------------------------------------------------------------------
+  shutdown-acceptance:
+    name: SIGTERM ordering (SSE drained, collector cancelled, SQLite closed)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: true
+          cache-dependency-path: um/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.ORACLE_PYTHON }}
+      - name: Driver self-check (contract drift, no network)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 um/deploy/lab/g2b_service_protocol_lab.py --self-check
+      - name: Download and SHA-256 verify the pinned sing-box release
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 - <<'PY' > "$RUNNER_TEMP/singbox-path.txt"
+          import os, sys
+          sys.path.insert(0, "um/deploy/lab")
+          import um_lt_lab_lib as lab
+          path = lab.download_pinned_singbox(
+              os.path.join(os.environ["RUNNER_TEMP"], "um-g2b-singbox-shutdown"))
+          print(path)
+          PY
+          cat "$RUNNER_TEMP/singbox-path.txt"
+          "$(cat "$RUNNER_TEMP/singbox-path.txt")" version
+      - name: Build the formal service
+        shell: bash
+        working-directory: um
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/um-g2b-bin"
+          go build -trimpath -o "$RUNNER_TEMP/um-g2b-bin/um-monitor-service" \
+            ./cmd/um-monitor-service
+      - name: Run the shutdown-acceptance lane
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 um/deploy/lab/g2b_service_protocol_lab.py \
+            --lane shutdown \
+            --workdir "$RUNNER_TEMP/um-g2b-shutdown-work" \
+            --artifacts "$RUNNER_TEMP/um-g2b-shutdown-artifacts" \
+            --singbox-bin "$(cat "$RUNNER_TEMP/singbox-path.txt")" \
+            --service-bin "$RUNNER_TEMP/um-g2b-bin/um-monitor-service"
+      - name: Require PASS with no skips (stage-report gate)
+        if: always()
+        shell: bash
+        run: |
+          set -euxo pipefail
+          REPORT="$RUNNER_TEMP/um-g2b-shutdown-artifacts/g2b-service-protocol-report.json"
+          if [ ! -f "$REPORT" ]; then
+            echo "no stage report was produced"
+            exit 1
+          fi
+          python3 - "$REPORT" <<'PY'
+          import json, sys
+          report = json.load(open(sys.argv[1], encoding="utf-8"))
+          print(json.dumps(report, indent=2, sort_keys=True))
+          stages = report.get("stages") or []
+          if report.get("outcome") != "PASS":
+              raise SystemExit("lane outcome is %r" % (report.get("outcome"),))
+          if report.get("skips"):
+              raise SystemExit("lane reported %r skip(s)" % (report.get("skips"),))
+          bad = [s.get("stage") for s in stages if s.get("outcome") != "PASS"]
+          if bad:
+              raise SystemExit("stage(s) not PASS: %r" % (bad,))
+          if not stages:
+              raise SystemExit("the report contains no stages")
+          print("stage-report gate: %d stage(s) PASS, 0 skips" % len(stages))
+          PY
+      - name: Print the shutdown evidence
+        if: always()
+        shell: bash
+        run: |
+          set -euxo pipefail
+          for file in \
+            "$RUNNER_TEMP/um-g2b-shutdown-artifacts/shutdown/shutdown-report.json" \
+            "$RUNNER_TEMP/um-g2b-shutdown-artifacts/history/python-oracle-shutdown.json"; do
+            if [ -f "$file" ]; then
+              echo "== $file"
+              python3 -m json.tool "$file" || true
+            fi
+          done
+          for log in "$RUNNER_TEMP"/um-g2b-shutdown-artifacts/logs/*.log; do
+            [ -f "$log" ] || continue
+            echo "== $log"
+            tail -n 60 "$log" || true
+          done
+      - name: Upload shutdown evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: um-g2b-shutdown-acceptance-evidence
+          # Shutdown report, drained SSE sample, final export copy, history DB
+          # copy + Python-oracle re-open, service/sing-box logs.
+          path: ${{ runner.temp }}/um-g2b-shutdown-artifacts
+          if-no-files-found: warn
+          retention-days: 14
