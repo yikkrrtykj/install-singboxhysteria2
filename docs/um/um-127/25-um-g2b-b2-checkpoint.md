@@ -313,3 +313,13 @@ P6 接线（8 条路由的附件/错误/registry/RPC 语义）是下一步 Check
 验证：monitorservice + monitorweb 全绿；P6 成功路径已通过真实 broker/pipeline 测试（probe 四路由）；`client.bundle` 在无 artifact 时返回 `E_P6_ARTIFACT` 且不派发 RPC。bundle/windows/quality 的 root-owned artifact 成功路径未在本机执行（Windows 无 POSIX authority fixture）。
 
 仍未执行：完整 API parity 矩阵、CPython 3.10/3.12、浏览器、真实协议、数据面 ≥60min、Linux shutdown、独立审查。exact-head CI 对 `19eab7f6`/`d3289f79` 仍在排队。
+
+---
+
+## 17. Linux 资格入口与 core 门禁修复（`cc9125fb`）
+
+- `19eab7f6` 的 `UM-G2-A Go Monitor Core` 失败原因是 **p6 native DAC 测试以非 root 运行被 SKIP**，而该门禁把任何 SKIP 视为 oracle 未执行。修复：core 作业内以 `sudo` 重跑两个 root-only 测试（独立 GOCACHE/GOMODCACHE），要求 PASS 且无 SKIP；其余 SKIP 仍然失败（Windows-only 的 `TestDefaultBackendRefusesWithoutPosixAuthority` 明确记录为平台门控）。
+- 新增 `UM-G2-B Service Qualification`：ubuntu-24.04 上构建正式 `um-monitor-service`，用真实 Python oracle 写 auth.json/access.json，非 root 运行，验证 401 → 登录 → session → DARK snapshot（200/503 JSON）→ DARK ingest 404 → SIGTERM 退出码 0。
+- 该 job 明确不声称 SSE、P6 成功路径、真实协议或 soak；这些仍是独立门禁。
+
+未完成：P6 真实 authority 成功下载、Remote Probe DARK→enroll→ingest→revoke→resume 正式 E2E、API parity、CPython 3.10/3.12、浏览器、真实协议 lab、active 数据面 ≥60min、满历史库性能、独立审查。
