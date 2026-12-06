@@ -349,15 +349,20 @@ func snapshotResponse(components *Components) monitorweb.Response {
 		return monitorweb.Response{Status: 503,
 			Payload: map[string]string{"error": "not available"}}
 	}
-	snapshot := components.Broker.Snapshot()
-	if snapshot == nil {
+	// The broker publishes an already-encoded document (the exact bytes an SSE
+	// subscriber receives). It must be served RAW: the snapshot is a pyval.Value,
+	// whose fields are an encoder's internals, so passing it as Payload made
+	// encoding/json print {"Kind":...,"O":...} instead of the dashboard document.
+	_, document := components.Broker.SnapshotJSON()
+	if document == nil {
 		// No publication yet. That is not an error: the collector is still on its
 		// first cycle, and a 503 tells the dashboard to retry rather than showing a
 		// fabricated empty document.
 		return monitorweb.Response{Status: 503,
 			Payload: map[string]string{"error": "not available"}}
 	}
-	return monitorweb.Response{Status: 200, Payload: snapshot}
+	return monitorweb.Response{Status: 200, Raw: document,
+		ContentType: "application/json"}
 }
 
 // incidentsResponse is the closed incident list.
