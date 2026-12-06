@@ -137,6 +137,10 @@ func TestReadRoutesAnswerFromTheirOwnPlane(t *testing.T) {
 		"/api/v1/incidents",
 		"/api/v1/markers",
 		"/api/v1/management/status",
+		"/api/v1/clients",
+		"/api/v1/clients/convergence",
+		"/api/v1/diagnostics/timeline",
+		"/api/v1/whitelist",
 	}
 	for _, path := range mounted {
 		recorder := f.do(t, f.authed(path))

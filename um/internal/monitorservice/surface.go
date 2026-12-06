@@ -171,6 +171,8 @@ func mountReadFamily(handlers map[string]monitorweb.Handler, components *Compone
 				return clientsResponse(components)
 			case "/api/v1/clients/convergence":
 				return convergenceResponse(components)
+			case "/api/v1/diagnostics/timeline":
+				return timelineResponse(components, inbound)
 			case "/api/v1/whitelist":
 				return whitelistResponse(policy, inbound)
 			}

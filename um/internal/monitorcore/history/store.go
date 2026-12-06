@@ -709,6 +709,16 @@ func (s *Store) pruneToTarget() error {
 	return nil
 }
 
+// QueryLimitDefault and QueryLimitMax are the wire bounds of every bounded read.
+//
+// They are exported because the HTTP layer must validate and CAP the same numbers the
+// store clamps to: two spellings of the ceiling would let the response report a limit
+// the query did not use.
+const (
+	QueryLimitDefault = 500
+	QueryLimitMax     = 2000
+)
+
 // Timeline is one bounded read of the persisted history.
 type Timeline struct {
 	Samples      []map[string]any
@@ -724,10 +734,10 @@ type Timeline struct {
 // failure returns empty lists and records a code -- reads never raise.
 func (s *Store) QueryTimeline(since *float64, limit int) Timeline {
 	if limit <= 0 {
-		limit = schema.Query.LimitDefault
+		limit = QueryLimitDefault
 	}
-	if limit > schema.Query.LimitMax {
-		limit = schema.Query.LimitMax
+	if limit > QueryLimitMax {
+		limit = QueryLimitMax
 	}
 	out := Timeline{Limit: limit}
 
