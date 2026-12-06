@@ -222,7 +222,7 @@ func (m *managementSurface) clientExport(inbound *monitorweb.Inbound) monitorweb
 		return mutationRefusal("invalid_request_body", "invalid_request_body",
 			`the export body must contain exactly the key "name" and nothing else`)
 	}
-	name, refusal := clientName(body)
+	name, refusal := exportClientName(body)
 	if refusal != nil {
 		return *refusal
 	}
@@ -309,6 +309,21 @@ func clientName(body map[string]any) (string, *monitorweb.Response) {
 	if raw == ReservedName {
 		response := mutationRefusal("E_RESERVED_NAME", "E_RESERVED_NAME",
 			"legacy is a reserved name")
+		return "", &response
+	}
+	return raw, nil
+}
+
+// exportClientName validates a name the export may render.
+//
+// Unlike client.add, the lifecycle name `legacy` IS exportable by design: an operator
+// exports it to inspect the lifecycle-closure client. Reusing clientName here would
+// refuse a request the oracle accepts.
+func exportClientName(body map[string]any) (string, *monitorweb.Response) {
+	raw, ok := body["name"].(string)
+	if !ok || len(raw) > 32 || !clientNamePattern.MatchString(raw) {
+		response := mutationRefusal("invalid_name", "invalid_name",
+			"name missing or invalid (<=32 chars, [A-Za-z0-9][A-Za-z0-9._-]*)")
 		return "", &response
 	}
 	return raw, nil

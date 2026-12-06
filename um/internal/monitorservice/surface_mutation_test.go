@@ -499,3 +499,30 @@ func TestClientExportRejectsOversizedAndUnexpectedPayloads(t *testing.T) {
 		t.Fatalf("unexpected payload status = %d", recorder.Code)
 	}
 }
+
+// TestClientExportAllowsTheLifecycleName pins the one name rule that differs between
+// create and export: `legacy` is RESERVED for creation and EXPORTABLE by design, so an
+// operator can inspect the lifecycle-closure client. Reusing the create validator here
+// would refuse a request the oracle accepts.
+func TestClientExportAllowsTheLifecycleName(t *testing.T) {
+	f, plane := mutationFixture(t, func(op string) (map[string]any, error) {
+		if op == "client.export" {
+			return exportAnswer()
+		}
+		return healthyStatus()
+	})
+	recorder := f.do(t, mutationRequest(f, "/api/v1/clients/export",
+		`{"name": "legacy"}`, ""))
+	if recorder.Code != 200 {
+		t.Fatalf("status = %d (%s)", recorder.Code, recorder.Body.String())
+	}
+	if recorder.Body.String() != "proxies: []\n" {
+		t.Fatalf("body = %q", recorder.Body.String())
+	}
+	if disposition := recorder.Header().Get("Content-Disposition"); disposition != `attachment; filename="legacy-mihomo.yaml"` {
+		t.Fatalf("Content-Disposition = %q", disposition)
+	}
+	if plane.countOf("client.export") != 1 {
+		t.Fatalf("export calls = %d", plane.countOf("client.export"))
+	}
+}
