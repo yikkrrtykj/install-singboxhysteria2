@@ -266,3 +266,16 @@ P6 8 条（probe enroll/revoke/resume/list、bundle、windows download/bundle、
 - detail 仍缺 presenter 的 `evidence`/`unknowns`/`summary`（incident_presenter 未迁移），保持登记为缺口。
 
 测试使用独立 store + 固定时钟：fixture 的 store 同时被 publisher 与**已激活的 scanner** 使用，scanner 的 activation floor 会正确拒绝信号早于它的手工窗口；最初遇到的拒绝是产品在维护该不变式，不是缺陷。
+---
+
+## 14. subject-bound evidence（`56c4f7cb`）
+
+`GET /api/v1/evidence` 改为 oracle 的 subject-bound 读取：
+
+- 恰好一个 subject（`incident_id` 或 `marker_id`）；两者/全无/非规范 id → 400 `invalid_subject`；
+- 窗口由 **SERVER** 派生：incident 的 analysis span，或 marker 的 ±900s（下界截 0）；旧的 `?start=&end=` 现在为 `invalid_subject`，调用方不能自选窗口；
+- section 使用 oracle 的 5 名闭集；store 目前回答 3 个，其余为闭合拒绝而非空 section；
+- 缺失 subject → 404 `incident_not_found` / `marker_not_found`；存储失败 → 503 `evidence unavailable`；
+- 响应含 subject/section/window/rows/truncated/retention_cutoff_epoch。
+
+同时修复真实路由洞：`/incidents/{id}/host-evidence` 与 `/remote-probes` 原先落入 incident detail 处理器（对的状态码、错的文档），现明确 503 `not available`（对应 plane 未挂载）。
