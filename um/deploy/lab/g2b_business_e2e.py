@@ -699,6 +699,20 @@ class Lane:
     def prepare(self):
         with self.qualification.stage('prepare-authorities') as _record:
             q = self.qualification
+            # $RUNNER_TEMP lives under the runner's private home, which the
+            # unprivileged Monitor runtime cannot traverse. Install the binary at
+            # a root-owned 0755 path before anything is spawned as sboxweb.
+            runtime = Path('/usr/local/libexec/g2b-business')
+            runtime.mkdir(parents=True, exist_ok=True)
+            os.chmod(runtime, 0o755)
+            os.chown(runtime, 0, 0)
+            for source in (self.monitor_bin, self.engine_bin):
+                target = runtime / source.name
+                shutil.copyfile(source, target)
+                os.chown(target, 0, 0)
+                os.chmod(target, 0o755)
+            self.monitor_bin = runtime / self.monitor_bin.name
+            self.engine_bin = runtime / self.engine_bin.name
             install_helper(self.engine_bin)
             self.manifest, self.agent = build_and_install_artifact()
             installed, installed_agent = read_artifact_installed()
@@ -1451,6 +1465,8 @@ class Lane:
     def tls_pinning(self):
         with self.qualification.stage('remote-tls-pinning') as _record:
             q = self.qualification
+            if self.service is None:
+                raise StageError('the plain-HTTP service was never started')
             # The P6 live proof is plaintext-only, so this leg runs last: restart
             # the SAME service with TLS and drive one authenticated ingest through
             # the real pinned Python transport.
