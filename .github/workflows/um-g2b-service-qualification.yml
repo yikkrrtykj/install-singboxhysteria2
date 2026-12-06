@@ -94,11 +94,12 @@ jobs:
             sleep 0.1
           done
 
-          # Unauthenticated session -> 401 login required.
+          # The session probe answers for anonymous callers too: 200 with
+          # authenticated=false, exactly like the oracle.
           code=$(curl -s -o "$RUNNER_TEMP/session.json" -w '%{http_code}' \
             "http://127.0.0.1:$PORT/api/v1/session")
-          test "$code" = "401"
-          grep -q 'login required' "$RUNNER_TEMP/session.json"
+          test "$code" = "200"
+          grep -q '"authenticated": *false' "$RUNNER_TEMP/session.json"
 
           # Login with the password the Python oracle wrote.
           code=$(curl -s -c "$JAR" -o "$RUNNER_TEMP/login.json" -w '%{http_code}' \
