@@ -1704,6 +1704,33 @@ def real_operations(lane, client, anon, port, artifacts, oracle):
 
 # ------------------------------------------------------------------ lab setup --
 
+def publish_static(source):
+    """Publish the existing dashboard shell where sboxweb can read it.
+
+    The checked-out `monitor-v2/web/static` tree lives under the runner's private
+    home; the service (uid sboxweb) cannot read it, and the only symptom is a
+    refused start naming one asset. Copy the SAME files unchanged to a root-owned
+    0755 path; the lane still serves the existing shell, it does not rebuild it.
+    """
+    runtime = Path('/usr/local/libexec/g2b-business')
+    runtime.mkdir(parents=True, exist_ok=True)
+    os.chmod(runtime, 0o755)
+    os.chown(runtime, 0, 0)
+    target = runtime / 'static'
+    if target.exists():
+        shutil.rmtree(target)
+    shutil.copytree(Path(source), target)
+    for path in [target, *target.rglob('*')]:
+        meta = os.lstat(path)
+        if stat.S_ISDIR(meta.st_mode):
+            os.chmod(path, 0o755)
+            os.chown(path, 0, 0)
+        elif stat.S_ISREG(meta.st_mode):
+            os.chmod(path, 0o644)
+            os.chown(path, 0, 0)
+    return target
+
+
 def publish_one(source):
     """Copy one binary to the root-owned 0755 runtime directory."""
     runtime = Path('/usr/local/libexec/g2b-business')
@@ -1736,6 +1763,8 @@ def prepare_lab(lane, monitor_bin, engine_bin, artifacts, port,
     require_linux_root()
     ensure_service_user()
     monitor_bin, engine_bin = publish_binaries(monitor_bin, engine_bin)
+    if static_dir is not None:
+        static_dir = publish_static(static_dir)
     data_dir = Path(data_dir) if data_dir else MONITOR_DATA
     if with_helper:
         install_helper(engine_bin)
