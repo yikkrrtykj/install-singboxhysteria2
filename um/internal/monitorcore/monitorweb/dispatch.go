@@ -140,7 +140,7 @@ func resolvePost(path string) Gated {
 	// the only POST with a machine-auth exception, and it is recognised by exact
 	// path so nothing can acquire the exemption by resembling it.
 	if path == RemoteIngestPath {
-		return Gated{Family: FamilyIngest, Operation: "remote.ingest"}
+		return Gated{Family: FamilyIngest, Operation: IngestOperation}
 	}
 
 	switch path {

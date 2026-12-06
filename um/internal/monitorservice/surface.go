@@ -8,24 +8,27 @@ package monitorservice
 // plane. Everything below is therefore a direct mapping with no logic of its own, and
 // the one decision it does make -- which routes are mounted -- is a closed list.
 //
-// What is mounted here is the read family. The mutation, delivery and ingest families
-// are NOT mounted, and they answer 503 "not available" through the pipeline's own
-// unmounted-plane branch. That is deliberate rather than incomplete: each of those
-// families needs a privilege boundary (the config transaction engine, the P6 registry,
-// the remote store) that this milestone does not build, and a handler that pretended
-// otherwise would be the "mock standing in for a real service" the migration forbids.
+// What is mounted here is the read family plus the privileged mutation, delivery and
+// machine-ingest families. Each of those needs a real privilege boundary (the config
+// transaction engine, the P6 registry, the remote store) or a genuinely optional plane;
+// when that plane is absent the route answers the pipeline's own closed 503/404 rather
+// than a fabricated document. A handler that pretended otherwise would be the "mock
+// standing in for a real service" the migration forbids.
 //
 // The mounted set is:
 //
-//	GET /api/v1/session           unauthenticated identity probe
-//	GET /api/v1/snapshot          the dashboard's data plane
-//	GET /api/v1/incidents         the closed incident list
-//	GET /api/v1/incidents/{id}    one incident
-//	GET /api/v1/evidence          one evidence section
-//	GET /api/v1/markers           the operator markers
-//	GET /api/v1/diagnostics/timeline  runtime status
-//	GET /api/v1/management/status     the management plane's state, read-only
-//	GET /api/v1/clients               the client list, read-only
+//	GET  /api/v1/session           unauthenticated identity probe
+//	GET  /api/v1/snapshot          the dashboard's data plane
+//	GET  /api/v1/incidents         the closed incident list
+//	GET  /api/v1/incidents/{id}    one incident
+//	GET  /api/v1/evidence          one evidence section
+//	GET  /api/v1/markers           the operator markers
+//	GET  /api/v1/diagnostics/timeline  runtime status
+//	GET  /api/v1/management/status     the management plane's state, read-only
+//	GET  /api/v1/clients               the client list, read-only
+//	POST /api/v1/remote-probes/ingest  machine ingest (DARK => plain 404)
+//	POST /api/v1/clients/probes/*      the four probe lifecycle operations
+//	POST /api/v1/clients/bundle|windows|windows-bundle|quality-bundle  delivery
 
 import (
 	"crypto/subtle"

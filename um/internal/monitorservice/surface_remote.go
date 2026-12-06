@@ -32,7 +32,8 @@ func mountRemotePlanes(deps *monitorweb.Deps, components *Components) {
 		deps.IngestConfigured = plane.Configured
 		deps.IngestHeaders = append([]string(nil), wire.Headers...)
 		deps.Handlers[monitorweb.HandlerKey(monitorweb.Gated{
-			Family: monitorweb.FamilyIngest})] =
+			Family:    monitorweb.FamilyIngest,
+			Operation: monitorweb.IngestOperation})] =
 			func(inbound *monitorweb.Inbound, _ monitorweb.Gated) monitorweb.Response {
 				if !plane.Configured() {
 					// DARK: the route does not exist for this deployment.

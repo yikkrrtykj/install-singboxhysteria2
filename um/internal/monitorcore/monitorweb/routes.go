@@ -55,6 +55,16 @@ const (
 // definition rather than a literal repeated in the dispatcher and the handler.
 const RemoteIngestPath = "/api/v1/remote-probes/ingest"
 
+// IngestOperation is the dispatcher operation of the machine-ingest route.
+//
+// The handler is stored under HandlerKey(Gated{Family: FamilyIngest, Operation:
+// IngestOperation}), so the dispatcher and the mount MUST use this one constant.
+// They disagreed once: the dispatcher keyed the route as "ingest:remote.ingest"
+// while the surface mounted "ingest", and every CONFIGURED ingest answered 503
+// "not available" (the DARK path hid it behind the pipeline's 404). It is exported
+// so the surface and its tests cannot spell the key independently again.
+const IngestOperation = "remote.ingest"
+
 // RecoveryPath is the recovery API's single route.
 //
 // It is the second half of the SINGLE whitelist exception: a locked-out operator has

@@ -14,6 +14,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/remoteprobe/ingest"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/remoteprobe/registry"
 )
 
 // TestIncidentDetailDecodesThroughThePresenter pins the detail projection.
@@ -165,6 +168,66 @@ func TestIngestGlobalFramingRunsBeforeTheDarkCheck(t *testing.T) {
 	}
 	if recorder.Header().Get("Connection") != "close" {
 		t.Fatal("a framing refusal must close the connection")
+	}
+}
+
+// configuredRegistry is a REGISTRY-CONFIGURED authority with no identities: the
+// machine-ingest plane is live, so its handler must be dispatched. It exists to
+// pin the mount key: the dispatcher keys the route as
+// FamilyIngest+Operation(IngestOperation), and a surface that mounts the handler
+// under any other key answers the pipeline's unmounted 503 to every real probe.
+type configuredRegistry struct{}
+
+func (configuredRegistry) Configured() bool { return true }
+func (configuredRegistry) Lookup(string) *registry.Entry {
+	return nil
+}
+func (configuredRegistry) Health() (string, string) {
+	return registry.StateReady, ""
+}
+func (configuredRegistry) Entries() []*registry.Entry { return nil }
+func (configuredRegistry) IdentityProblems() map[string]string {
+	return map[string]string{}
+}
+func (configuredRegistry) Live(fn func() error) error { return fn() }
+
+// TestConfiguredIngestRouteReachesItsHandler pins the dispatch key of the ONE
+// machine-auth route. The DARK test above cannot catch a wrong mount key (the
+// pipeline answers 404 before handler lookup), so this drives a CONFIGURED plane
+// and requires the request to reach the ingest handler's own authentication
+// answer (401) rather than the unmounted-plane 503.
+func TestConfiguredIngestRouteReachesItsHandler(t *testing.T) {
+	f := newSurfaceFixture(t)
+	// Replace the started DARK plane with a configured one on the same data dir.
+	if f.components.Remote != nil {
+		f.components.Remote.Close()
+	}
+	plane := ingest.New(f.components.Config.DataDir,
+		ingest.Options{Registry: configuredRegistry{}})
+	f.components.Remote = plane
+	server := BuildSurface(f.components, f.options)
+
+	request := httptest.NewRequest("POST", "/api/v1/remote-probes/ingest",
+		strings.NewReader("{}"))
+	request.RemoteAddr = "127.0.0.1:5000"
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	server.ServeHTTP(recorder, request)
+
+	if recorder.Code == 503 && strings.Contains(recorder.Body.String(),
+		"not available") {
+		t.Fatalf("a configured ingest plane answered the unmounted-plane 503; "+
+			"the dispatcher and the mount disagree on the handler key: %s",
+			recorder.Body.String())
+	}
+	// The request now reaches the route's OWN gate. A body with no probe headers
+	// is the ingest route's closed framing/authentication refusal, never the
+	// pipeline's "not available".
+	switch recorder.Code {
+	case 400, 401, 413:
+	default:
+		t.Fatalf("status = %d (%s), want an ingest route refusal",
+			recorder.Code, recorder.Body.String())
 	}
 }
 
