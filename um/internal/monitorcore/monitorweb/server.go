@@ -88,6 +88,10 @@ type Inbound struct {
 	// header could read one the pipeline refused, and this is the only one the
 	// mutation contract takes.
 	IdempotencyKey string
+	// Headers carries ONLY the closed machine-ingest header set, and only for the
+	// ingest family. It is populated from Deps.IngestHeaders so no handler can
+	// widen what it sees.
+	Headers map[string]string
 }
 
 // Session is the minimum a handler needs from an authenticated session. It is an
@@ -133,6 +137,14 @@ type Deps struct {
 	// until its operator is locked out, and pretending otherwise would be worse
 	// than saying so.
 	Recovery Handler
+
+	// IngestConfigured reports whether the machine-ingest plane has an operator
+	// configuration. False is the DARK default: the route answers a plain 404
+	// BEFORE its own framing, exactly like an unknown path.
+	IngestConfigured func() bool
+	// IngestHeaders is the closed header set the ingest plane authenticates. The
+	// pipeline copies exactly these into Inbound.Headers.
+	IngestHeaders []string
 
 	// Stream writes the server-sent-events answer. It exists as a separate shape
 	// because a stream cannot be a Response: the handler owns the connection until
@@ -247,6 +259,31 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		// scheme the browser used must agree: a Secure cookie over plain http is
 		// silently dropped, and a non-Secure one on TLS weakens the transport.
 		Secure: request.TLS != nil || s.deps.RemoteMode}
+
+	// The machine-ingest route leaves the browser spine here. Its order is the
+	// oracle's: DARK (not configured) is 404 BEFORE the route's own framing, exactly
+	// like an unknown path, so an unconfigured Monitor gains no surface; then the
+	// 16 KiB framing vocabulary; then the closed header set the plane authenticates.
+	if gate.Family == FamilyIngest {
+		if s.deps.IngestConfigured == nil || !s.deps.IngestConfigured() {
+			s.writeJSON(writer, 404, map[string]string{"error": "not found"})
+			return
+		}
+		if refusal := IngestFramingError(request.Proto, header); refusal != nil {
+			if refusal.CloseConnection {
+				writer.Header().Set("Connection", "close")
+			}
+			s.writeJSON(writer, refusal.Status,
+				map[string]string{"error": refusal.Message})
+			return
+		}
+		if len(s.deps.IngestHeaders) > 0 {
+			inbound.Headers = make(map[string]string, len(s.deps.IngestHeaders))
+			for _, name := range s.deps.IngestHeaders {
+				inbound.Headers[name] = request.Header.Get(name)
+			}
+		}
+	}
 	session, presented := s.resolveSession(request)
 	inbound.Session = session
 	if gate.Session {
@@ -301,19 +338,8 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		inbound.StepUp = true
 	}
 
-	// The ingest route applies its own narrower framing after the gates it shares
-	// with nothing else: a probe is authenticated by its signature, not by a
-	// session, so it cannot be checked by steps 6-9.
-	if gate.Family == FamilyIngest {
-		if refusal := IngestFramingError(request.Proto, header); refusal != nil {
-			if refusal.CloseConnection {
-				writer.Header().Set("Connection", "close")
-			}
-			s.writeJSON(writer, refusal.Status,
-				map[string]string{"error": refusal.Message})
-			return
-		}
-	}
+	// The ingest framing gate ran before the session spine, so nothing here re-checks
+	// it: a probe is authenticated by its signature, not by a session.
 
 	// The body is read only after every gate that could refuse it has run, and only
 	// up to the length the framing gate authorised.

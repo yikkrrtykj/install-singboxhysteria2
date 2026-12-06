@@ -226,7 +226,6 @@ func TestUnmountedFamiliesAnswer503(t *testing.T) {
 		{"POST", "/api/v1/clients/delete"},
 		{"POST", "/api/v1/management/activate"},
 		{"POST", "/api/v1/clients/probes/list"},
-		{"POST", RemoteIngestPathForTest},
 	}
 	for _, route := range unmounted {
 		request := httptest.NewRequest(route.method, route.path, nil)

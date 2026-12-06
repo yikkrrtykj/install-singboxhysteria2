@@ -44,9 +44,11 @@ func testDeps() Deps {
 		CheckCSRF: func(session *Session, token string) bool {
 			return session != nil && token == session.CSRFToken
 		},
-		CheckStepUp: func(session *Session) bool { return session != nil },
-		Handlers:    map[string]Handler{},
-		Version:     "test",
+		CheckStepUp:      func(session *Session) bool { return session != nil },
+		Handlers:         map[string]Handler{},
+		Version:          "test",
+		IngestConfigured: func() bool { return true },
+		IngestHeaders:    []string{"X-Remote-Probe-Id"},
 	}
 }
 

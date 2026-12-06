@@ -62,6 +62,7 @@ import (
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/incidentruntime"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/monitorauth"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/probe"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/remoteprobe/ingest"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/resource"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/tracker"
 )
@@ -136,6 +137,9 @@ type Components struct {
 	// without auth.json still answers "authentication not configured", and a nil
 	// store would make every session route indistinguishable from a bad password.
 	Auth *monitorauth.Store
+	// Remote is the machine-ingest plane. It is always constructed and reports
+	// DARK through Configured() when no registry config exists.
+	Remote *ingest.Ingest
 	// Management is the privileged plane's read broker. nil means the adapter is
 	// not wired, which is a 503 rather than a fabricated empty document.
 	Management *e3broker.Broker
@@ -346,6 +350,12 @@ func Start(ctx context.Context, cfg Config) (*Components, StartReport, error) {
 	components.Host = resource.NewSampler(cfg.DataDir, clock)
 	components.Host.Start()
 
+	// Step 10: the OPTIONAL machine-ingest plane. It is built LAST so no earlier
+	// fatal validation can leave its store open: it loads the operator's registry
+	// from fixed system paths and stays DARK when that config is absent. A failure
+	// here degrades only this plane.
+	components.Remote = ingest.New(cfg.DataDir, ingest.Options{Clock: clock})
+
 	return components, report, nil
 }
 
@@ -411,6 +421,11 @@ func (c *Components) Stop() {
 		// projection nobody will send.
 		if c.Export != nil {
 			c.Export.Stop(2 * time.Second)
+		}
+		// The machine-ingest plane: its own store and registry authority, independent
+		// of everything above.
+		if c.Remote != nil {
+			c.Remote.Close()
 		}
 		// The store last.
 		if c.History != nil {

@@ -137,6 +137,9 @@ func BuildSurface(components *Components, options SurfaceOptions) *monitorweb.Se
 		}
 	}
 	if components != nil {
+		mountRemotePlanes(&deps, components)
+	}
+	if components != nil {
 		deps.Stream = func(writer http.ResponseWriter, request *http.Request,
 			session *monitorweb.Session) {
 			streamSnapshot(writer, request, components, options.Auth, session)
@@ -193,16 +196,14 @@ func mountReadFamily(handlers map[string]monitorweb.Handler, components *Compone
 			// An incident-id path. The gate carries the parsed id, so nothing here
 			// re-parses the request target.
 			if gate.IncidentID > 0 {
-				// The two supporting-evidence subroutes need the host-evidence
-				// plane and the remote registry, which this milestone does not
-				// mount. Answering the incident detail here would be the wrong
-				// document on the right status.
-				if strings.HasSuffix(inbound.Path, "/host-evidence") ||
-					strings.HasSuffix(inbound.Path, "/remote-probes") {
-					return monitorweb.Response{Status: 503,
-						Payload: map[string]string{"error": "not available"}}
+				switch {
+				case strings.HasSuffix(inbound.Path, "/host-evidence"):
+					return hostEvidenceResponse(components, gate.IncidentID)
+				case strings.HasSuffix(inbound.Path, "/remote-probes"):
+					return remoteEvidenceResponse(components, gate.IncidentID)
+				default:
+					return incidentDetailResponse(components, gate.IncidentID)
 				}
-				return incidentDetailResponse(components, gate.IncidentID)
 			}
 			// A read route this milestone does not project. 503 rather than 404:
 			// the route exists in the reviewed inventory, and answering "not
@@ -417,22 +418,6 @@ var incidentListRowKeys = []string{
 	"incident_id", "classifier_version", "state", "category",
 	"analysis_start_epoch", "first_signal_epoch", "last_signal_epoch",
 	"last_classified_end_epoch", "closed_epoch", "closure_reason", "buckets",
-}
-
-// incidentDetailResponse is one incident.
-func incidentDetailResponse(components *Components, incidentID int64) monitorweb.Response {
-	if components.History == nil {
-		return monitorweb.Response{Status: 503,
-			Payload: map[string]string{"error": "not available"}}
-	}
-	outcome, row := components.History.IncidentDetail(incidentID)
-	if outcome == history.OutcomeMissing {
-		// A missing id and a malformed one share this answer on purpose: the route
-		// must never confirm whether an arbitrary number names a row.
-		return monitorweb.Response{Status: 404,
-			Payload: map[string]string{"error": "incident_not_found"}}
-	}
-	return incidentOutcome(outcome, row)
 }
 
 // markersResponse is the operator marker list.

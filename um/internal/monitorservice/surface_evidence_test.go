@@ -182,17 +182,19 @@ func TestEvidenceMissingSubjectsPinTheTwo404s(t *testing.T) {
 	}
 }
 
-// TestUnmountedSupportingSubroutesAnswer503 pins that the incident host-evidence and
-// remote-probe routes do not fall through to the incident detail document.
-func TestUnmountedSupportingSubroutesAnswer503(t *testing.T) {
+// TestSupportingSubroutesAnswerForTheirOwnPlane pins that the host-evidence and
+// remote-probe routes reach their own handlers: a missing incident is the closed
+// 404 from the history read, never a fall-through to the detail document (which
+// would answer 200 for the wrong subject).
+func TestSupportingSubroutesAnswerForTheirOwnPlane(t *testing.T) {
 	f := newAuthFixture(t)
 	for _, path := range []string{
-		"/api/v1/incidents/1/host-evidence",
-		"/api/v1/incidents/1/remote-probes",
+		"/api/v1/incidents/999999/host-evidence",
+		"/api/v1/incidents/999999/remote-probes",
 	} {
 		recorder := f.do(t, f.authed(path))
-		if recorder.Code != 503 {
-			t.Fatalf("%s status = %d, want 503", path, recorder.Code)
+		if recorder.Code != 404 {
+			t.Fatalf("%s status = %d, want 404 incident_not_found", path, recorder.Code)
 		}
 	}
 }
