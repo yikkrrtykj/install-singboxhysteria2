@@ -128,10 +128,11 @@ func (s *Store) RecordProbeResult(result probe.Result, egressChange string) bool
 
 	s.probe.persistedTotal++
 	// An explicit recovery condition: a probe row that lands clears the plane,
-	// the same discipline a clean journal pass uses.
+	// the same discipline a clean journal pass uses. Only THIS plane: last_success_at
+	// belongs to the ordinary sample path, and moving it from a diagnostics write
+	// would make a broken timeline look recently healthy.
 	s.probe.degraded = false
 	s.probe.lastErrorCode = ""
-	s.lastSuccessTS = now
 	return true
 }
 
@@ -371,6 +372,11 @@ func canonicalGlobalIP(value string) *string {
 }
 
 func (s *Store) recordProbeFailure(code string) {
+	// Same split as the journal and incident planes: the shared failure COUNT moves
+	// (a persistence fault is one), the shared degraded FLAG does not. Probe health
+	// is reported through ProbeStatus and composed into Health(); ordinary network
+	// failures inside a probe CYCLE are data and never reach this function.
+	s.failureCount++
 	s.probe.degraded = true
 	s.probe.lastErrorCode = code
 }

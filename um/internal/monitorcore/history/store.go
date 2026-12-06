@@ -138,11 +138,25 @@ type Store struct {
 	journalIngestInterval float64
 	lastJournalIngestAt   float64
 
+	// Journal-plane state (see journal.go). SEPARATE from the ordinary write
+	// path for a load-bearing reason: a journal failure is reported through
+	// Health() but a successful ordinary sample write must never clear it (and
+	// vice versa). Health() composes the two. Recovery is a later ingest pass
+	// that completes with nothing blocked -- and only that.
+	journal journalPlane
+
 	// Probe-plane state (see probe.go). It is deliberately separate from the
 	// fields above: the probe plane degrades independently of the publication
 	// path, so a diagnostics table that stopped accepting rows must not make the
 	// timeline look broken (or vice versa).
 	probe probePlane
+
+	// Incident-plane state (see incident_write.go), separate from both of the
+	// above for the same reason: an incident window that could not be persisted
+	// is an incident decision the scanner must know about, but it is not a
+	// timeline fault and it is not a probe fault. Folding them together would let
+	// a full disk present as "the classifier is broken".
+	incident incidentPlane
 }
 
 // Open validates storage and creates or migrates the schema.
@@ -474,10 +488,21 @@ func (s *Store) Health() Health {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := Health{
+		// Composed surface: the ordinary write path, the journal ingest path and
+		// the probe ingest path carry INDEPENDENT degraded states; any one of them
+		// makes the whole history degraded. The code precedence is
+		// write > journal > probe (the primary data path wins), but a lower-plane
+		// code is NEVER swallowed by a successful higher-plane write in the same
+		// publication.
+		//
+		// The incident plane is deliberately NOT part of this composition: it is
+		// the classifier's own persistence, so feeding its degradation back into
+		// the evidence would let one refused close poison the next classification's
+		// health judgement. It is reported through IncidentStatus instead.
 		Enabled:       s.enabled,
-		Degraded:      s.degraded,
+		Degraded:      s.degraded || s.journal.degraded || s.probe.degraded,
 		FailureCount:  s.failureCount,
-		LastErrorCode: s.lastErrorCode,
+		LastErrorCode: s.composedErrorCodeLocked(),
 		RunID:         s.opts.RunID,
 	}
 	if s.lastSuccessTS != 0 {
@@ -486,11 +511,36 @@ func (s *Store) Health() Health {
 	return out
 }
 
-// noteSuccess clears the degraded flag after a journal settlement. It is separate
-// from recordFailure so a successful settlement cannot be mistaken for a full
-// health recovery: only an ordinary sample write proves the storage plane healthy.
-func (s *Store) noteSuccess(now float64) {
-	s.lastSuccessTS = now
+// composedErrorCodeLocked applies the documented precedence.
+func (s *Store) composedErrorCodeLocked() string {
+	if s.lastErrorCode != "" {
+		return s.lastErrorCode
+	}
+	if s.journal.degraded {
+		return s.journal.lastErrorCode
+	}
+	if s.probe.degraded {
+		return s.probe.lastErrorCode
+	}
+	if s.degraded {
+		// A degraded flag with no code cannot happen through the writers in this
+		// package, but a reader that reported "degraded, no reason" would be worse
+		// than naming the read it could not perform.
+		return CodeReadFailed
+	}
+	return ""
+}
+
+// evidenceHealthLocked is the composed health of the three planes the CLASSIFIER
+// reads (ordinary samples / journal / probe).
+//
+// It is shared by Health() and by the bundle reader so the two surfaces cannot
+// drift: a classifier that judged evidence health from a different rule than the
+// operator's health page would be answering a different question with the same
+// name.
+func (s *Store) evidenceHealthLocked() (bool, string) {
+	degraded := s.degraded || s.journal.degraded || s.probe.degraded
+	return degraded, s.composedErrorCodeLocked()
 }
 
 func (s *Store) recordFailure(code string) {
