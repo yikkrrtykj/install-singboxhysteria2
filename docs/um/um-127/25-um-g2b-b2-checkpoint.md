@@ -3,8 +3,9 @@
 - 阶段：**UM-G2-B M2 = B2（安全、数据库、实际运行时集成验收）**
 - Issue：**#127（OPEN）**
 - PR：**#146（Draft）**
-- 状态口径：`B2 IN PROGRESS / GO SERVICE SERVES AUTH + READ FAMILIES / MANAGEMENT-P6-INGEST NOT MOUNTED / DRAFT PR`
+- 状态口径：`B2 IN PROGRESS / CHECKPOINT A PASS (P6 + REMOTE PROBE FORMAL-SERVICE E2E) / B2-B/C/D IN FLIGHT / DRAFT PR`
 - 本文件只记录**实际发生过的事**。未执行的测量写 `NOT RUN`。
+- 本轮（2026-12-06 后半段）开始执行时远端 HEAD 实际为 `bfc79985`（不是 `9974ec75`）；本节所有 run/job 均以实际 SHA 为准。
 
 ---
 
@@ -14,7 +15,8 @@
 |---|---|
 | 分支 | `codex/um-g2b-monitor-service` |
 | 上游 main | `e1648f25859d41fd0f4643bf3bbf98e102507684`（#145 合并提交） |
-| 本 checkpoint HEAD | `ff781a85`（管理面读/写/导出切片；提交见下） |
+| 本 checkpoint 起点 HEAD | `bfc79985` |
+| Checkpoint A 代码 HEAD | `0459a4ba`（业务 lane 全绿） |
 | 工作树 | `sinbox-g2b` |
 | 提交身份 | `yikkrrtykj <152189277+yikkrrtykj@users.noreply.github.com>` |
 
@@ -22,14 +24,14 @@
 
 | 提交 | 内容 |
 |---|---|
-| `707b767d` | read family 挂载到已启动 runtime；session probe 修复；白名单单一读取者 |
-| `a37eb731` | `monitorauth`（scrypt / auth.json / 会话 / step-up / 限速）；access.json 真实 schema 与可变白名单；cookie 与拒绝词汇对齐 |
-| `3f136a97` | 真实监听器；auth 家族 8 条路由；静态 shell；真实 socket 验收 |
-| `8f1eda0a` | CI 依赖 allow-list 纳入 `x/crypto/{scrypt,pbkdf2}` |
-| `3f131ee2` | sbox-cm AF_UNIX RPC 客户端、TTL/单飞/熔断 broker、management 读投影 |
-| `c09d0c62` | client.add/delete 与 management activate/deactivate |
-| `3ff9090d` | gofmt 尾行修复（CI 实测） |
-| `ff781a85` | client.export 以真实附件返回；pipeline 支持 raw 响应 |
+| `7c2c8ca3` | Checkpoint A Linux lane 首次落地（P6 authority + Remote Probe 驱动 + workflow job） |
+| `9974ec75` | 记录已通过的 Linux 正式服务基础 smoke（run `47665325079`） |
+| `bfc79985` | P6 负控（bundle_busy / result_unknown / quality recipient 缺失 / windows 非空 body） |
+| `6089ffaf`..`4dee54c6` | 业务 lane 的诊断与身份修正（日志/阶段/主组） |
+| `99f3169e` | **真实缺陷修复**：已配置的 machine-ingest 路由按错 key 挂载（见 §20） |
+| `4e37fd58` | **真实缺陷修复**：`/api/v1/snapshot` 返回 pyval 结构体而不是文档（见 §21） |
+| `0459a4ba` | 业务 lane 全部 22 个 stage PASS 的代码 HEAD |
+
 
 ---
 
@@ -109,7 +111,7 @@ incident 读族的部分错误文本仍是 Go 自造（`invalid request` / `not 
 
 ## 6. 数据库
 
-G2-A 的 history / host evidence / probe 存储继续由既有测试覆盖；本阶段**未**执行隔离环境 8 步接管实验，未运行真实业务数据生成与 Python 回滚读取。**NOT RUN**。
+本节写于本轮之前，已被后续实验取代：SQLite 8 步接管的实际结果见 §12（**PASS**，真实 Python v5 业务数据 → Go 读写 → Python 回读）；history schema v1..v5 阶梯与 host-evidence / remote-probe / auth-access 双向接管的 Linux CI 结果见 §22（Checkpoint B lane）。
 
 `journal_mode=DELETE` / `synchronous=FULL` 未改动。
 
@@ -117,22 +119,24 @@ G2-A 的 history / host evidence / probe 存储继续由既有测试覆盖；本
 
 ## 7. 明确 NOT RUN / NOT MOUNTED
 
-| 项 | 状态 |
+本节原表写于 P6/ingest/SSE 尚未接线的阶段，与 §11–§21 的实际结果矛盾，现按**当前实际状态**重写（过时的 NOT MOUNTED 记录已删除）：
+
+| 项 | 状态（实际） |
 |---|---|
-| management RPC / `um-config-txn` privileged worker | **读取与 add/delete/activate/deactivate/export 已挂载**（§9）；P6 与 remote ingest 仍未挂载 |
-| P6 / quality / Windows bundle / artifact download | **NOT MOUNTED**（503） |
-| `POST /api/v1/remote-probes/ingest` 机器认证 | **NOT MOUNTED**（503） |
-| `/api/v1/stream`（SSE） | **NOT MOUNTED**（503）；前端实时视图不可用 |
+| management RPC / `um-config-txn` privileged worker | **已挂载并经真实 worker 验证**：activate/status/list/add/delete/export + P6 八路由（§16、§20） |
+| P6 / quality / Windows bundle / artifact download | **已挂载且真实成功**：root-owned artifact、不可变 Windows release、quality recipient、真实 sbox-cm worker，Linux CI `PASS`（§20） |
+| `POST /api/v1/remote-probes/ingest` 机器认证 | **已挂载且真实成功**：DARK→enroll→active→ingest→duplicate→revoke→refused→resume + restart persistence（§20）；曾因 dispatcher/mount key 不一致而恒 503，已修复（§20.2） |
+| `/api/v1/stream`（SSE） | **已挂载**：64 分钟 soak 中 14,352 帧 / 0 错误（§11） |
 | `/api/v1/diagnostics/timeline` 投影 | **已挂载**（§10） |
-| incident 读族错误文本对齐 | **NOT DONE**（§2.1） |
-| SQLite 隔离接管 8 步 | **PASS**（§12，真实 Python v5 业务数据 → Go 读写 → Python 回读） |
-| CPython 3.12/3.14 地址判定差分 | **NOT RUN**（本机仅 3.13.15） |
-| ≥60 分钟持续运行与性能 | **NOT RUN** |
-| 真实浏览器验收 | **NOT RUN**（仅有 curl/真实 socket 测试） |
-| 真实协议 Reality/Hysteria2 → 正式服务 | **NOT RUN** |
-| Systemd / installer / 默认切换 / 升级回滚 | **NOT RUN**（B3） |
-| 组件发布 | **NOT RUN**（B3） |
-| 优雅关停（Linux SIGTERM） | **NOT RUN**（Windows 强制终止） |
+| incident 读族错误文本对齐 | **已登记偏差**，见 §2.1 与 Checkpoint B parity 矩阵（§22） |
+| SQLite 隔离接管 8 步 | **PASS**（§12） |
+| CPython 3.10/3.12/3.13 地址判定差分 | 见 §22（Checkpoint B lane；3.13 本地 PASS，3.10/3.12 由 Linux CI 实际解释器执行） |
+| active 数据面 ≥60 分钟持续运行与性能 | 见 §24（Checkpoint D lane；旧的 64 分钟实验只覆盖 service/HTTP 平面，§11） |
+| 真实浏览器验收 | 见 §22（Checkpoint B lane，真实 Chromium） |
+| 真实协议 Reality/Hysteria2 → 正式服务 | 见 §23（Checkpoint C lane） |
+| Systemd / installer / 默认切换 / 升级回滚 | **NOT RUN（B3）** |
+| 组件发布 | **NOT RUN（B3）** |
+| 优雅关停（Linux SIGTERM） | **PASS**：正式服务 SIGTERM exit 0（run `47665325079`、§18；remote-probe restart persistence 再次验证，§20） |
 
 ---
 
@@ -339,3 +343,128 @@ P6 接线（8 条路由的附件/错误/registry/RPC 语义）是下一步 Check
 - SIGTERM 后进程以 0 退出，无残留。
 
 该 job 明确不覆盖：SSE 帧、P6 成功下载、Remote Probe enroll→ingest→revoke、真实协议、数据面 soak、浏览器。core 门禁的 root DAC 重跑修复（`cc9125fb`）尚待 exact-head CI 收敛。
+
+---
+
+## 19. 本轮方法：把剩余实验做成可重复的 Linux CI 任务
+
+本轮不再重复已经通过的基础 smoke（run `47665325079`）、认证初始化、DARK snapshot 或简单 SIGTERM。四条 lane 全部以“真实二进制 + 真实权限边界 + 真实外部组件”为准则，作为独立 Linux CI job 运行，证据（JSON report、日志、附件观察值、DB 副本指标）无条件上传：
+
+| Lane | Workflow | 证明对象 |
+|---|---|---|
+| A | `um-g2b-service-qualification.yml` job `business-e2e` | P6 八路由成功路径 + Remote Probe 正式服务全生命周期 |
+| B | `um-g2b-api-browser.yml` | route/method parity、持久化接管、CPython 3.10/3.12、真实 Chromium |
+| C | `um-g2b-service-protocol.yml` | 真实 Reality/Hysteria2 → 正式服务 → 导出 → Agent → PostgreSQL；关停验收 |
+| D | `um-g2b-active-soak.yml` | active 数据面 ≥60 分钟 soak + Python/Go 同负载对比 + 近容量历史库 |
+
+共同约束：loopback only、合成凭据、无仓库 secret、无生产/付费资源、无静默 SKIP（除显式平台门控）、固定 SHA-256 的 sing-box 下载是唯一外部网络操作。
+
+---
+
+## 20. Checkpoint A — P6 八路由与 Remote Probe 正式服务闭环：**PASS**
+
+### 20.1 实际执行环境（真实边界，非 mock）
+
+Linux CI job 以 root 建立产品真实的文件系统权威，然后以**非 root `sboxweb`** 运行正式 `um-monitor-service`：
+
+| 组件 | 实际实现 |
+|---|---|
+| 特权 worker | 真实 `sbox-cm/sbox-cm`（AF_UNIX RPC core）+ 真实 `sbox-cm-ops`（bash 事务 worker）+ `p6_provision.py`/`p6_bundle.py`，安装到 `/usr/local/lib/sbox-cm`，daemon 以 root 运行、socket `0660 root:sboxweb`，peer 身份经 `SO_PEERCRED` 校验 |
+| artifact authority | `tools/build-p6-artifact.py` 生成的真实 zipapp + `artifact.json`，`0:0 0755` 目录 / `0:0 0644` 单链接文件 |
+| immutable release | 真实 `p6_distribution.publish()`：content-addressed `<archive_sha256>/` 目录 + `current.json` 原子指针 + 全部 SHA-256/成员/STORED 校验；归档内容为格式 fixture（Linux 从不验证 Authenticode，见 `monitor-v2/p6_distribution.py` 模块 docstring） |
+| quality recipient | 真实 `tools/publish-quality-windows.py` + 真实 TLS quality receiver（`quality_failover.persistent`/`fleet`）：per-device pair、token、CA pin、`0:sboxweb 0750/0640` DAC |
+| registry | 真实 `p6_provision.enroll` 发布 `/etc/singbox-monitor/remote-probes.json` + `remote-probes.d/*.key`（`root:sboxweb 0640/0750`）+ `*.lock` flock fence |
+| Monitor runtime | `um-monitor-service` 以 `uid=gid=sboxweb` 运行，`--port 9191`（provisioning live proof 的固定回环端口） |
+| 证书身份 | 真实 openssl 自签 `SAN=IP:192.0.2.10` + `p6-server.json/pem` 绑定；客户端 bundle 内 `server.pem`、`profile.certificate_sha256` 与绑定逐一核对 |
+
+**证据（exact HEAD）**：head `0459a4ba7b9a6596e47b6b43fdb34400f54bc7a1`
+- run `47672315410`（workflow_dispatch），job `146154048778`，ubuntu-24.04，1m19s，**success**
+- artifact `g2b-business-e2e-evidence` → `g2b-business-e2e-report.json`（已归档到 `docs/um/um-127/conformance/g2b-b2-business/`），`overall: PASS`，22/22 stage PASS
+
+### 20.2 由本 lane 发现并修复的真实缺陷（阻塞级）
+
+**缺陷 1：machine-ingest 路由在“已配置”状态下恒 503。**
+`resolvePost` 用 `Gated{Family: FamilyIngest, Operation: "remote.ingest"}` 生成 handler key，而 `mountRemotePlanes` 把 handler 挂在 `Gated{Family: FamilyIngest}`（无 Operation）下，`HandlerKey` 因此是 `ingest:remote.ingest` vs `ingest`。DARK 时 pipeline 在 handler 查找前就用 `IngestConfigured()` 回 404，所有 DARK 测试都通过；一旦 operator 发布 registry，真实探针收到的不是认证结果而是 503 `{"error":"not available"}`（unmounted-plane 回答）。修复：导出 `monitorweb.IngestOperation` 常量，dispatcher 与 mount 共用；并新增 surface 级回归测试 `TestConfiguredIngestRouteReachesItsHandler`，让“已配置 plane”走到 ingest 自己的 framing/认证回答，而不是 DARK 404 掩盖。提交 `99f3169e`。
+
+**缺陷 2：`GET /api/v1/snapshot` 返回 pyval 编码器结构体。**
+`snapshotResponse` 把 broker 的 `*pyval.Value` 放入 `Response.Payload`，`encoding/json` 输出 `{"Kind":...,"O":...}` 而不是 dashboard 文档；route 仍回 200，既有 CI 只做 `json.tool` 校验所以从未发现。SSE 路径编码正确，因此数据面 soak 的计数（走 SSE）不受影响，但任何 HTTP 消费者拿到的是不可用文档。修复：改回 broker 自己编码的字节（与 SSE 订阅者收到的完全一致）以 `application/json` 原始返回；新增 broker-backed 回归测试 `TestSnapshotRouteServesTheDocument`。提交 `4e37fd58`。
+
+两项修复均通过 Go 目标测试与 Linux CI 实证；Checkpoint A 的 22 个 stage 在修复后的 `0459a4ba` 全绿。
+
+### 20.3 22 个 stage（全部 PASS）
+
+preflight；prepare-authorities；start-privileged；start-service；daemon-socket-probe；p6-dark-and-login；p6-management-activate；p6-enroll-list-resume；diagnose-live-proof；publish-authorities；p6-client-bundle；p6-windows-download；p6-windows-bundle；p6-quality-bundle；remote-ingest-accepted-duplicate；remote-oracle-store-verify；remote-restart-persistence；remote-ingest-negatives；p6-revoke-refuse-resume；negative-auth-csrf-recipient-artifact；negative-bundle-busy-and-result-unknown；remote-tls-pinning。
+
+其中断言包含：
+
+- **八路由真实成功**：enroll 返回 active + server/cert/ingest_url 与绑定一致；list 投影且不泄露 secret；resume 保持 probe_id；`client.bundle` 的 8 个 ZIP 成员、YAML 与 `client.export` 逐字节一致、`ingest.key` 等于 ledger secret、`server.pem` 等于发布证书、`agent/p6-agent.pyz` 等于安装 artifact；`windows.download` 等于不可变 release 字节且带 `X-P6-Distribution-Scope: lab`；`windows.bundle` 的 11 个软件成员逐字节一致 + `device-bundle.zip` 与 client bundle 成员一致 + lab 警告 README；`quality.bundle` 的 7 个成员、软件/notices 字节、CA pin、recipient token 经真实 receiver `authorize()` 绑定到设备。
+- **Remote Probe 全生命周期**：真实 Python wire oracle 生成 canonical body/HMAC；accepted → byte-identical duplicate → re-signed duplicate；新 run 的 `sample_epoch_not_increasing`（409）、`sequence_not_increasing`（409）、equivocation（409）、bad signature/unknown identity/stale transport epoch（401）、non-canonical body（400）、window out-of-range（400）、framing 400/413；独立 Python `RemoteStore`（以 sboxweb 身份）核对 receipt digest、run `max_seq`、created_epoch；SIGTERM 后重启同一 data dir，重复帧仍 duplicate、新 seq 仍 accepted、run created_epoch 不变；revoke 后 key 文件删除、旧 secret 401、resume 被 `E_P6_REVOKED` 拒绝（不可复活），第二设备 resume 保持身份并继续 ingest。
+- **负控**：未授权 401、缺 CSRF 403、跨源 403、未准备 recipient 404 `E_P6_NOT_ENROLLED`、篡改 artifact 在凭证 RPC 前被 `E_P6_ARTIFACT` 拒绝、`bundle_busy`（429，单交付槽真并发）与 `result_unknown`（504，post-dispatch 传输丢失，`uncertain:true`）由受控 e3 stub 在独立服务实例上验证、TLS pinning（错误 pin 被拒、正确 pin 成功 ingest）。
+- **step-up**：本 surface 的合同是“密码登录即授予会话级 step-up”（Issue #67），因此公开 HTTP 面无法构造“已登录但无 step-up”的会话；lane 断言真实 session 文档 `step_up_active:true`，step-up 门本身由 dispatcher 单测/真实 socket 测试覆盖（不在 lane 里静默跳过）。
+
+### 20.4 诚实边界
+
+- Windows 归档的软件字节是**格式 fixture**（Linux 从不验证 Authenticode）；“签名/时间戳”属于 publisher/release 门禁（B3），本 lane 不声称已签。
+- 未运行 systemd socket activation 单元沙箱；daemon 以真实生产模式（peer=sboxweb、固定路径、拒绝 SB_* 注入）直接 `run`，覆盖同一 DAC/peer/UDS 合同。
+- 未执行 `client.add`/`delete` 的 reload/health 提交路径（8 条 P6 路由消费的是既有 Client 配置）；该路径由 B 的 API parity lane 与既有 G1 worker 测试覆盖。
+
+---
+
+## 21. 已删除的过时/矛盾记录
+
+- §7 原表关于 P6/quality/windows/artifact、remote ingest、SSE、≥60min、SIGTERM 的 “NOT MOUNTED / NOT RUN” 已按实际结果重写；§6 原“SQLite 接管 NOT RUN”已被 §12 PASS 取代。
+- 旧文档把 `81c8e84c` 的 UM-LT 失败方向写反（实际是 pull_request run 失败、同 SHA 的 push run 成功），以本文 §10.2 的措辞为准：同 SHA 一次失败一次成功，记为环境时序 flake。
+- 旧 64 分钟 soak 的计数器有两个 reducer（doc 14,352 帧 vs artifact 头 14,408 帧）；该实验只作为 service/HTTP 平面证据，数据面容量结论改由 §24 的 active soak 提供，不再用 64 分钟数据声称数据面。
+
+---
+
+## 22–24. Checkpoint B / C / D
+
+见本轮后续提交追加；在各 lane 的 exact-HEAD CI 完成前，这里不写推测性结论。lane 驱动与 workflow 已落地：
+- `um-g2b-api-browser.yml`（parity / persistence / CPython differential / Chromium）
+- `um-g2b-service-protocol.yml`（真实协议正式服务 + 关停验收）
+- `um-g2b-active-soak.yml`（active ≥60min + Python/Go 对比 + 近容量历史库）
+
+---
+
+## 22. Checkpoint B — API / 数据库 / 浏览器（部分 PASS，剩余进行中）
+
+lane：`um-g2b-api-browser.yml`（4 个并行 job）。
+
+| 项 | 状态 | 证据（exact head） |
+|---|---|---|
+| Python→Go→Python 持久化接管（history / remote-probe store+registry / host evidence / auth / access） | **PASS** | head `5b844608`，run `47673207051`，job `146156936006`（"persistence takeover" success） |
+| CPython 3.10 / 3.12 / 3.13 地址安全差分（真实解释器，无 SKIP） | **PASS** | head `5b844608`，run `47673207051`，job `146156935812`；job 记录了 3 个解释器路径并执行 differential |
+| History schema v1..v5 ladder（Python 产出 → Go 迁移到 v5 → Python 再接管） | **PASS（schema）** | persistence job；**边界**：v1–v4 夹具只含 schema 与 journal/incident 状态行，不含业务行，因此证明的是"迁移到 v5 且可被 Python 重新接管"，不是"每个版本的业务行都保留" |
+| API route/method parity（AST 提取 oracle dispatch + 真实 Go surface 观测） | **待定（修复后复跑）** | 首次运行 head `5b844608` 失败于两处**验收实现**问题：静态资源目录对 sboxweb 不可读、错误文本检查只读 `server.py` 的 clause 字面量而没有搜索完整 oracle 源码中的闭集 token。两者已修复（`publish_static`、oracle 源码字面量搜索、extractor self-test 进 CI、checkout 固定到 PR head、每个命名测试逐项断言），复跑在 `b80a13ef` |
+| 真实 Chromium（真实登录/渲染/下载/console） | **待定（修复后复跑）** | 首次运行 head `5b844608` 通过了登录/渲染/下载/请求日志，失败于新 Chromium 的 CSP 文本（"Applying inline style violates ..."）未被 known-finding 正则覆盖；已兼容两种文本并改为**恰好一个**已登记 finding（多一个或消失都 FAIL）。复跑在 `b80a13ef` |
+| 已登记偏差 | **登记** | HEAD 方法闭包：oracle `BaseHTTPRequestHandler` 对 HEAD 回 501，Go 统一 405 `Allow: GET, POST`（设计差异，记录于 parity report）；incident/evidence 错误文本偏差由 §2.1 登记，lane 现在只在 token 同时出现在 oracle 源码与 Go 输出时 PASS |
+
+## 23. Checkpoint C — 正式服务真实协议（部分 PASS）
+
+lane：`um-g2b-service-protocol.yml`（真实 sing-box 1.14.5 Reality/Hysteria2 + 正式 Go 服务 + 真实 um-agent + PostgreSQL 17.8 center + 关停验收）。
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| SIGTERM 关停验收（SSE drain / collector cancel / broker join / SQLite close / export flush / exit 0 / 无残留子进程；Python oracle 重新打开 history DB integrity ok） | **PASS** | head `633a03a5`，run `47672702487`，job `146155281494` |
+| 真实协议 → 正式服务：stream-fresh（真实 service.api 批量、CONNECTED、web HEALTHY）、protocol-attribution（真实 Reality/Hysteria2 上下行，独立 curl ledger 对照、双客户端归属）、connection-lifecycle（open/close/reconnect）、export-agent-compat（rev-7 导出被 shipped um-agent `diagnose-export` 接受）、stale/recovery/rate-null、frozen contracts digest | **PASS（6/10 stage）** | head `e0c57605`，run `47673759979`；report `outcome: FAIL` 但上述 stage 均 PASS |
+| sse-and-history | **FAIL（验收断言过严）** | 该 lane 的 probe plane 是 DARK（无 probe target），timeline 的 `probes.enabled=false`；断言却要求 `probe_rows` 为 list。已改为"probe plane 未配置时允许缺省" |
+| service-restart-epoch | **FAIL（语义边界）** | 重启后新 epoch 仍出现 `vless-in` 计数（92/131229）：sing-box service.api 会重放监控重启时仍存在的连接，新 collector 合法观测到；断言"新 epoch 不得有计数"过强。已改为在关闭客户端后重启，并把"重放连接可被观测"作为边界记录 |
+| center-postgres-compat | **FAIL（唯一未闭合的真实门禁）** | 真实 PG 17.8 + roles.sql + migrator 迁移 + least-privilege pair 均执行；phase B 仍返回 `agent: center error status=503 code=storage_unavailable`。已按 review 把 phase A 改为以 `umc_migrator` 迁移（pg_grants 由 migrator 应用），复跑在 `e0c57605` 仍失败，说明还有一层未证明的授权/写入失败；需要下一轮拿到 center 的服务端错误细节后修复 |
+
+**结论口径**：Checkpoint C 的关停门禁 **PASS**；真实协议驱动与导出/Agent 兼容 **PASS**；`sse-and-history` 与 `restart-epoch` 的失败是 lane 断言过强（已修正，待复跑）；**center PostgreSQL compatibility 仍是未闭合门禁**。
+
+## 24. Checkpoint D — active 数据面 soak（NOT RUN / wiring 验证中）
+
+- 驱动与 workflow 已落地：`um-g2b-active-soak.yml`（`soak` 150 min 超时、`comparison` 90 min 超时），要求真实 collector（`stale=false`、`batch_count>0`、导出非 stale）、真实 curl through 两个 sing-box socks inbound、connection churn、history 写入、HTTP/SSE readers、export writer、incident pipeline，并逐分钟记录 CPU/RSS/FD/thread/事件/DB 增长/错误。
+- **B1（review）已修**：非 smoke 运行现在在 driver 里要求 `--minutes >= 60`，且 workflow gate 拒绝 required/measured 小于 60 的 PASS，避免 5 分钟运行冒充 ≥60 分钟资格。
+- 本轮状态：**NOT RUN**（60 分钟 full soak 尚未启动；仅排队/等待调度）。Python/Go 同负载对比与近容量历史库测量也只有驱动与自检，无实际运行证据。**不得**用旧的 64 分钟 service/HTTP soak（§11）替代数据面结论。
+
+## 25. 本轮结束时的状态汇总（诚实口径）
+
+- **Checkpoint A：PASS**（Linux CI，22/22 stage，真实 P6 authority + 真实 sbox-cm worker + 非 root Monitor + Remote Probe 全生命周期）。
+- **Checkpoint B：部分 PASS**（持久化接管 PASS、CPython 3.10/3.12/3.13 PASS；parity 与 Chromium 修复后复跑中）。
+- **Checkpoint C：部分 PASS**（关停 PASS、真实协议/导出/Agent PASS；center PostgreSQL compatibility FAIL，未闭合）。
+- **Checkpoint D：NOT RUN**（full ≥60min soak 未执行）。
+- 两个真实产品缺陷（ingest dispatch key、snapshot pyval）与一个生命周期缺陷（SSE 阻塞 Shutdown）已修复并各有回归测试。
+- 结论：**UM-G2-B B2 尚未全部通过**；按 §10 停止条件记为 `UM-G2-B B2 INCOMPLETE / REMAINING GATES DOCUMENTED / DRAFT PR`。下一轮继续：center PG compat、B parity/browser 复跑、D full soak、final exact-HEAD 门禁与独立复审。
