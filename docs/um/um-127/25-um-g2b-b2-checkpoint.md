@@ -279,3 +279,18 @@ P6 8 条（probe enroll/revoke/resume/list、bundle、windows download/bundle、
 - 响应含 subject/section/window/rows/truncated/retention_cutoff_epoch。
 
 同时修复真实路由洞：`/incidents/{id}/host-evidence` 与 `/remote-probes` 原先落入 incident detail 处理器（对的状态码、错的文档），现明确 503 `not available`（对应 plane 未挂载）。
+
+---
+
+## 15. B2 剩余读平面与机器 ingest（`b1e044c4`）
+
+| 组件 | 状态 |
+|---|---|
+| `incidentpresenter`（presenter + remote evidence） | 已移植并接线：detail 的 evidence/unknowns/summary/markers、`/incidents/{id}/remote-probes` |
+| `remoteprobe/{wire,store,registry,ingest}` | 已移植；`POST /api/v1/remote-probes/ingest` 已接线（DARK 404 → 16 KiB framing → 五头 HMAC） |
+| host evidence | 复用既有 `monitorcore/resource`；`/incidents/{id}/host-evidence` 已接线 |
+| `p6`（artifact/release/bundle/windows/quality 读取侧） | **已移植，未接线**；8 条 P6 路由仍 503 |
+
+验证：`monitorweb` + `monitorservice` 全绿；三个新包 `go build`/`go vet`/`go test` 通过；Python 差分/oracle 测试在解释器可用时通过（presenter 58/36 bitsets、32 summary、34 remote cases；remoteprobe Python→Go→Python 三进程互操作；p6 canonical JSON/ZIP 差分）。
+
+P6 接线（8 条路由的附件/错误/registry/RPC 语义）是下一步 Checkpoint B 的剩余部分；真实浏览器、真实协议、数据面性能与 Linux shutdown 仍为 NOT RUN。
