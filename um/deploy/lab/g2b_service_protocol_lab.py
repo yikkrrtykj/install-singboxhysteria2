@@ -2724,10 +2724,15 @@ def stage_center_postgres_compat(run: ServiceLab) -> dict:
             >= int(export_before_agent["sequence"]),
             "the center stored sequence %r, older than the export's %r"
             % (report.get("sequence"), export_before_agent["sequence"]))
-    require(int(document.get("report_count") or 0) >= 2,
-            "the center stored %r traffic report(s); expected the rev-5 "
-            "bootstrap and the rev-7 observation"
-            % (document.get("report_count"),))
+    # Exactly ONE stored report is expected to be a DEDUPE result: the rev-5
+    # bootstrap and the rev-7 observation can carry the same
+    # (node_id, report_id, collected_at) when no new observation raised the export
+    # sequence between them, and the Center's insert is ON CONFLICT DO NOTHING by
+    # design. The report fields asserted above prove the rev-7 document landed; a
+    # second row is NOT guaranteed by the wire contract.
+    require(int(document.get("report_count") or 0) >= 1,
+            "the center stored %r traffic report(s); the rev-7 observation was "
+            "not persisted" % (document.get("report_count"),))
     require(len(observations) == len(lab.EXPECTED_TAGS),
             "the center stored %d inbound observation row(s), expected %d"
             % (len(observations), len(lab.EXPECTED_TAGS)))
