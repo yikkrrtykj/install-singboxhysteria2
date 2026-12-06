@@ -320,31 +320,6 @@ func TestIncidentLimitIsBounded(t *testing.T) {
 	}
 }
 
-// TestEvidenceRequiresAWindow pins the parameter contract. A section with no window
-// cannot be answered, and answering "everything" would be an unbounded read.
-func TestEvidenceRequiresAWindow(t *testing.T) {
-	f := newSurfaceFixture(t)
-	cases := []struct {
-		query string
-		want  int
-	}{
-		{"", 400},
-		{"?section=samples", 400},
-		{"?section=samples&start=0", 400},
-		{"?section=samples&start=0&end=1", 200},
-		{"?section=samples&start=-1&end=1", 400},
-		{"?section=samples&start=2&end=1", 400},
-		{"?section=unknown&start=0&end=1", 400},
-	}
-	for _, test := range cases {
-		recorder := f.do(t, f.authed("/api/v1/evidence"+test.query))
-		if recorder.Code != test.want {
-			t.Fatalf("%q status = %d, want %d (%s)",
-				test.query, recorder.Code, test.want, recorder.Body.String())
-		}
-	}
-}
-
 // TestIncidentDetailSharesOneNotFoundForEveryBadID pins the closed answer. A malformed
 // id and a valid-but-missing id must be indistinguishable, or the route becomes an
 // oracle for which numbers exist.

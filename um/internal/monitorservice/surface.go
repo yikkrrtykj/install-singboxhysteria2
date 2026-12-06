@@ -31,8 +31,10 @@ import (
 	"crypto/subtle"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/history"
@@ -191,6 +193,15 @@ func mountReadFamily(handlers map[string]monitorweb.Handler, components *Compone
 			// An incident-id path. The gate carries the parsed id, so nothing here
 			// re-parses the request target.
 			if gate.IncidentID > 0 {
+				// The two supporting-evidence subroutes need the host-evidence
+				// plane and the remote registry, which this milestone does not
+				// mount. Answering the incident detail here would be the wrong
+				// document on the right status.
+				if strings.HasSuffix(inbound.Path, "/host-evidence") ||
+					strings.HasSuffix(inbound.Path, "/remote-probes") {
+					return monitorweb.Response{Status: 503,
+						Payload: map[string]string{"error": "not available"}}
+				}
 				return incidentDetailResponse(components, gate.IncidentID)
 			}
 			// A read route this milestone does not project. 503 rather than 404:
@@ -457,29 +468,112 @@ func markersResponse(components *Components, inbound *monitorweb.Inbound) monito
 	}}
 }
 
-// evidenceResponse is one subject-bound evidence section.
+// evidenceResponse is the subject-bound evidence read.
+//
+// EXACTLY one subject (an incident or a marker) and the window is derived by the
+// SERVER: the incident's analysis window, or the marker's +/-900 s context span.
+// Arbitrary start/end browsing is structurally absent -- a caller cannot choose the
+// window at all.
 func evidenceResponse(components *Components, inbound *monitorweb.Inbound) monitorweb.Response {
 	if components.History == nil {
 		return monitorweb.Response{Status: 503,
-			Payload: map[string]string{"error": "not available"}}
+			Payload: map[string]string{"error": "incident history not enabled"}}
 	}
 	section := queryValue(inbound, "section")
-	if section == "" {
+	if !evidenceSectionKnown(section) {
 		return monitorweb.Response{Status: 400,
-			Payload: map[string]string{"error": "section required"}}
+			Payload: map[string]string{"error": "invalid_section"}}
 	}
-	start, ok := queryFloat(inbound, "start")
-	if !ok {
+	incidentRaw, hasIncident := queryPresent(inbound, "incident_id")
+	markerRaw, hasMarker := queryPresent(inbound, "marker_id")
+	if hasIncident == hasMarker {
+		// Both or neither: the subject must be unambiguous.
 		return monitorweb.Response{Status: 400,
-			Payload: map[string]string{"error": "invalid start"}}
+			Payload: map[string]string{"error": "invalid_subject"}}
 	}
-	end, ok := queryFloat(inbound, "end")
-	if !ok {
+	var start, end float64
+	subjectType := "incident"
+	var subjectID int64
+	if hasIncident {
+		parsed, ok := monitorweb.ParsePositiveID(incidentRaw)
+		if !ok {
+			return monitorweb.Response{Status: 400,
+				Payload: map[string]string{"error": "invalid_subject"}}
+		}
+		subjectID = parsed
+		outcome, detail := components.History.IncidentDetail(subjectID)
+		if outcome == history.OutcomeMissing {
+			return monitorweb.Response{Status: 404,
+				Payload: map[string]string{"error": "incident_not_found"}}
+		}
+		if outcome != history.OutcomeOK {
+			return monitorweb.Response{Status: 503,
+				Payload: map[string]string{"error": "incident history unavailable"}}
+		}
+		start, _ = detail["analysis_start_epoch"].(float64)
+		end, _ = detail["last_classified_end_epoch"].(float64)
+	} else {
+		subjectType = "marker"
+		parsed, ok := monitorweb.ParsePositiveID(markerRaw)
+		if !ok {
+			return monitorweb.Response{Status: 400,
+				Payload: map[string]string{"error": "invalid_subject"}}
+		}
+		subjectID = parsed
+		outcome, marker := components.History.MarkerGet(subjectID)
+		if outcome == history.OutcomeMissing {
+			return monitorweb.Response{Status: 404,
+				Payload: map[string]string{"error": "marker_not_found"}}
+		}
+		if outcome != history.OutcomeOK {
+			return monitorweb.Response{Status: 503,
+				Payload: map[string]string{"error": "incident history unavailable"}}
+		}
+		epoch, _ := marker["epoch"].(float64)
+		start = math.Max(0, epoch-markerContextSpanSeconds)
+		end = epoch + markerContextSpanSeconds
+	}
+	outcome, result := components.History.EvidenceSection(section, start, end)
+	if outcome == history.OutcomeStoreUnavail {
+		// A storage failure is never presented as an empty section.
+		return monitorweb.Response{Status: 503,
+			Payload: map[string]string{"error": "evidence unavailable"}}
+	}
+	if outcome != history.OutcomeOK {
 		return monitorweb.Response{Status: 400,
-			Payload: map[string]string{"error": "invalid end"}}
+			Payload: map[string]string{"error": "invalid_window"}}
 	}
-	outcome, sectionRows := components.History.EvidenceSection(section, start, end)
-	return incidentOutcome(outcome, sectionRows)
+	return monitorweb.Response{Status: 200, Payload: map[string]any{
+		"subject":                map[string]any{"type": subjectType, "id": subjectID},
+		"section":                section,
+		"window":                 map[string]any{"start_epoch": start, "end_epoch": end},
+		"rows":                   result["rows"],
+		"truncated":              result["truncated"],
+		"retention_cutoff_epoch": result["retention_cutoff_epoch"],
+	}}
+}
+
+// markerContextSpanSeconds is the marker evidence span: the marker instant +/- 900 s.
+const markerContextSpanSeconds = 900.0
+
+// evidenceSectionKnown is the closed section vocabulary. It carries all five of the
+// oracle's names; the store currently answers three of them, and the other two are a
+// closed 400 rather than a silent empty section.
+func evidenceSectionKnown(section string) bool {
+	switch section {
+	case "samples", "device_states", "probe_rows", "journal_events", "audit":
+		return true
+	}
+	return false
+}
+
+// queryPresent reports a key's value and whether the key was present at all.
+func queryPresent(inbound *monitorweb.Inbound, name string) (string, bool) {
+	values, ok := inbound.Query[name]
+	if !ok || len(values) == 0 {
+		return "", false
+	}
+	return values[0], true
 }
 
 // incidentOutcome maps a store outcome to a response.
