@@ -167,6 +167,11 @@ class Qualification:
         finally:
             record['seconds'] = round(time.time() - started, 3)
             self._current = None
+            print('[stage] %-46s %s %6.2fs%s' % (
+                name, record['status'], record['seconds'],
+                '' if record['status'] == 'PASS' else ' :: ' +
+                ' | '.join(record['detail'])[-1500:]),
+                flush=True)
 
     def ok(self):
         return all(record['status'] == 'PASS' for record in self.results)
@@ -256,13 +261,30 @@ class Session:
 class Process:
     def __init__(self, label, cmd, *, user=None, log_path=None, env=None):
         self.label = label
-        log = open(log_path, 'wb') if log_path else subprocess.DEVNULL
+        self.log_path = Path(log_path) if log_path else None
+        log = (open(log_path, 'wb', buffering=0) if log_path
+               else subprocess.DEVNULL)
         self._log = log
         self.proc = subprocess.Popen(
             [str(x) for x in cmd], user=user,
             extra_groups=([] if user else None), env=env,
             stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
             start_new_session=True)
+
+    def alive(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def exit_code(self):
+        return None if self.proc is None else self.proc.poll()
+
+    def log_tail(self, limit=6000):
+        if self.log_path is None or not self.log_path.exists():
+            return ''
+        try:
+            raw = self.log_path.read_bytes()
+        except OSError:
+            return ''
+        return raw[-limit:].decode('utf-8', 'replace')
 
     def stop(self, timeout=20):
         if self.proc is None or self.proc.poll() is not None:
@@ -1516,23 +1538,45 @@ class Lane:
             receiver['server'].shutdown()
             receiver['server'].server_close()
 
+    def service_state(self):
+        if self.service is None:
+            return 'not started'
+        if self.service.alive():
+            return 'running'
+        return 'exit=%r log=%r' % (self.service.exit_code(),
+                                   self.service.log_tail(2000))
+
+    def invoke(self, name, fn):
+        """Run one phase; an escaping exception becomes a diagnosable stage."""
+        if self.service is not None and not self.service.alive():
+            with self.qualification.stage(name + ':service-dead'):
+                raise StageError(self.service_state())
+            return
+        try:
+            fn()
+        except Exception:
+            message = 'service=%s\n%s' % (
+                self.service_state(), traceback.format_exc()[-5000:])
+            with self.qualification.stage(name + ':error'):
+                raise StageError(message)
+
     def run_lane(self):
         self.artifacts.mkdir(parents=True, exist_ok=True)
-        self.preflight()
-        self.prepare()
+        self.invoke('preflight', self.preflight)
+        self.invoke('prepare', self.prepare)
         if any(record['status'] == 'FAIL' for record in self.qualification.results):
             self.finish()
             return
-        self.start_privileged()
-        self.start_service()
-        self.dark_then_p6()
-        self.publish()
-        self.downloads()
-        self.remote_probe()
-        self.revoke_resume()
-        self.negative_controls()
-        self.stub_negatives()
-        self.tls_pinning()
+        self.invoke('start-privileged', self.start_privileged)
+        self.invoke('start-service', self.start_service)
+        self.invoke('dark-then-p6', self.dark_then_p6)
+        self.invoke('publish', self.publish)
+        self.invoke('downloads', self.downloads)
+        self.invoke('remote-probe', self.remote_probe)
+        self.invoke('revoke-resume', self.revoke_resume)
+        self.invoke('negative-controls', self.negative_controls)
+        self.invoke('stub-negatives', self.stub_negatives)
+        self.invoke('tls-pinning', self.tls_pinning)
         self.finish()
 
     def finish(self):
@@ -1550,6 +1594,11 @@ class Lane:
         path = self.artifacts / 'g2b-business-e2e-report.json'
         path.write_text(json.dumps(report, indent=2) + '\n')
         print(json.dumps(report, indent=2))
+        if report['overall'] != 'PASS':
+            for process in (self.service, self.daemon, self.stub_service):
+                if process is not None:
+                    print('== %s log tail ==' % process.label)
+                    print(process.log_tail(8000))
         print('overall: %s' % report['overall'])
         raise SystemExit(0 if report['overall'] == 'PASS' else 1)
 
