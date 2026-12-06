@@ -323,3 +323,19 @@ P6 接线（8 条路由的附件/错误/registry/RPC 语义）是下一步 Check
 - 该 job 明确不声称 SSE、P6 成功路径、真实协议或 soak；这些仍是独立门禁。
 
 未完成：P6 真实 authority 成功下载、Remote Probe DARK→enroll→ingest→revoke→resume 正式 E2E、API parity、CPython 3.10/3.12、浏览器、真实协议 lab、active 数据面 ≥60min、满历史库性能、独立审查。
+
+---
+
+## 18. Linux 正式服务资格：PASS（`f193ae29`）
+
+`UM-G2-B Service Qualification` 在 ubuntu-24.04 实际执行并通过（run 47665325079，job 146131859774）：
+
+- 构建正式 `um-monitor-service`；
+- 用真实 Python `AuthStore` / `AccessPolicy` 写 auth.json / access.json；
+- 以非 root runner 启动；匿名 `/api/v1/session` = 200 `authenticated:false`；
+- 登录（Python 写入的口令）= 200 + `monitor_session` cookie；
+- 带会话 `/api/v1/session` = 200（csrf_token）；DARK `/api/v1/snapshot` = 200/503 的合法 JSON；
+- DARK `POST /api/v1/remote-probes/ingest` = 404 `not found`；
+- SIGTERM 后进程以 0 退出，无残留。
+
+该 job 明确不覆盖：SSE 帧、P6 成功下载、Remote Probe enroll→ingest→revoke、真实协议、数据面 soak、浏览器。core 门禁的 root DAC 重跑修复（`cc9125fb`）尚待 exact-head CI 收敛。
