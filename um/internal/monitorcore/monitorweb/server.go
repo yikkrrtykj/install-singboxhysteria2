@@ -76,6 +76,11 @@ type Inbound struct {
 	// CSRF is the token the request presented, kept for the handlers that rotate
 	// it. It is empty when the route does not take one.
 	CSRF string
+	// IdempotencyKey is the validated-by-the-handler Idempotency-Key header. It is
+	// a single named field rather than a header map: a handler that could read any
+	// header could read one the pipeline refused, and this is the only one the
+	// mutation contract takes.
+	IdempotencyKey string
 }
 
 // Session is the minimum a handler needs from an authenticated session. It is an
@@ -229,7 +234,8 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	// demand one would have the probe report every caller as anonymous. The gate
 	// below decides what happens when the lookup came back empty.
 	inbound := &Inbound{Method: request.Method, Path: path, Remote: remote,
-		Query: request.URL.Query(),
+		Query:          request.URL.Query(),
+		IdempotencyKey: request.Header.Get("Idempotency-Key"),
 		// Secure is resolved once, here, because the cookie a handler emits and the
 		// scheme the browser used must agree: a Secure cookie over plain http is
 		// silently dropped, and a non-Secure one on TLS weakens the transport.

@@ -111,6 +111,11 @@ func BuildSurface(components *Components, options SurfaceOptions) *monitorweb.Se
 				recovery: components.Recovery,
 			}
 			auth.mount(deps.Handlers)
+			if components.Management != nil {
+				mutations := &managementSurface{broker: components.Management,
+					auth: options.Auth}
+				mutations.mount(deps.Handlers)
+			}
 			deps.Recovery = func(inbound *monitorweb.Inbound,
 				_ monitorweb.Gated) monitorweb.Response {
 				return auth.recoveryResponse(inbound)

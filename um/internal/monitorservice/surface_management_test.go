@@ -17,18 +17,48 @@ import (
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/e3broker"
 )
 
-// fakePlane answers the broker's two reads.
+// fakePlane answers the broker and records what was dispatched.
 type fakePlane struct {
-	mu     sync.Mutex
-	answer func(op string) (map[string]any, error)
+	mu      sync.Mutex
+	answer  func(op string) (map[string]any, error)
+	calls   []string
+	payload map[string]any
+	actor   map[string]string
 }
 
-func (f *fakePlane) Call(_ context.Context, op string, _ map[string]any,
-	_ map[string]string) (map[string]any, error) {
+func (f *fakePlane) Call(_ context.Context, op string, payload map[string]any,
+	actor map[string]string) (map[string]any, error) {
 	f.mu.Lock()
 	fn := f.answer
+	f.calls = append(f.calls, op)
+	f.payload = payload
+	f.actor = actor
 	f.mu.Unlock()
 	return fn(op)
+}
+
+func (f *fakePlane) countOf(op string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	total := 0
+	for _, call := range f.calls {
+		if call == op {
+			total++
+		}
+	}
+	return total
+}
+
+func (f *fakePlane) lastPayload() map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.payload
+}
+
+func (f *fakePlane) lastActor() map[string]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.actor
 }
 
 func (f *fakePlane) setAnswer(answer func(op string) (map[string]any, error)) {

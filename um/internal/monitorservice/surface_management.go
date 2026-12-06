@@ -37,6 +37,11 @@ var e3DataWhitelist = map[string][]string{
 	"management.status": {"management_state", "management_active", "helper", "lock",
 		"last_transaction"},
 	"client.list": {"clients", "truncated"},
+	"client.add": {"name", "protocols", "mutable", "source", "yaml_available",
+		"credential_delivery", "warnings"},
+	"client.delete":         {"deleted", "derived_cleanup", "warnings"},
+	"management.activate":   {"management_state", "no_op"},
+	"management.deactivate": {"management_state", "no_op"},
 }
 
 var (
