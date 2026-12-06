@@ -755,8 +755,22 @@ class Lane:
             listing = run(['ls', '-ln', str(SOCKET_PATH.parent)], check=False)
             print('== /run/sbox-cm listing\n' +
                   listing.stdout.decode('utf-8', 'replace'), flush=True)
+            for path in ('/run', '/run/sbox-cm', str(SOCKET_PATH)):
+                meta = run(['stat', '-c', '%A %a %u %g %n', path], check=False)
+                print('== stat ' + path + ' :: ' +
+                      meta.stdout.decode('utf-8', 'replace').strip(), flush=True)
+            identity = run(['id'], user=SERVICE_USER, groups=[], timeout=10)
+            print('== monitor identity :: ' +
+                  identity.stdout.decode('utf-8', 'replace').strip(),
+                  flush=True)
             code = (
-                'import socket,sys\n'
+                'import os,socket,sys\n'
+                'print("euid",os.geteuid(),"egid",os.getegid(),'
+                '"groups",os.getgroups())\n'
+                'for path in ("/run","/run/sbox-cm"):\n'
+                '    st=os.stat(path);print(path,oct(st.st_mode),st.st_uid,st.st_gid)\n'
+                'st=os.stat(sys.argv[1]);print(sys.argv[1],oct(st.st_mode),'
+                'st.st_uid,st.st_gid,st.st_nlink)\n'
                 'try:\n'
                 '    probe=socket.socket(socket.AF_UNIX)\n'
                 '    probe.connect(sys.argv[1])\n'
