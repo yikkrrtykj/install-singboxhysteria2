@@ -601,16 +601,16 @@ class ExportWatcher(object):
                         "monitor_stale": template.get("monitor_stale"),
                         "age_seconds": round(
                             now - float(template.get("generated_at") or now), 3),
+                        # validate_export_document normalizes each inbound row to
+                        # FLAT counters: `uplink`/`downlink` are the observed byte
+                        # ints (or None), and the rates live in `uplink_rate` /
+                        # `downlink_rate`. They are not nested objects.
                         "inbounds": [
                             {"inbound_tag": row.get("inbound_tag"),
                              "kind": row.get("kind"),
                              "quality": row.get("quality"),
-                             "observed_uplink_bytes": (
-                                 (row.get("uplink") or {}).get(
-                                     "observed_bytes")),
-                             "observed_downlink_bytes": (
-                                 (row.get("downlink") or {}).get(
-                                     "observed_bytes"))}
+                             "observed_uplink_bytes": row.get("uplink"),
+                             "observed_downlink_bytes": row.get("downlink")}
                             for row in template.get("inbounds") or []],
                     })
             with self._lock:
