@@ -441,9 +441,9 @@ lane：`um-g2b-api-browser.yml`（4 个并行 job）。
 | lane 汇总 | **4/4 job PASS** | run `47675365199`：parity `146163804668`、persistence `146163804643`、cpython `146163804605`、browser `146163804653` |
 | 已登记偏差 | **登记** | HEAD 方法闭包：oracle `BaseHTTPRequestHandler` 对 HEAD 回 501，Go 统一 405 `Allow: GET, POST`（设计差异，记录于 parity report）；incident/evidence 错误文本偏差由 §2.1 登记，lane 现在只在 token 同时出现在 oracle 源码与 Go 输出时 PASS |
 
-## 23. Checkpoint C — 正式服务真实协议（部分 PASS）
+## 23. Checkpoint C — 正式服务真实协议（PASS）
 
-lane：`um-g2b-service-protocol.yml`（真实 sing-box 1.14.5 Reality/Hysteria2 + 正式 Go 服务 + 真实 um-agent + PostgreSQL 17.8 center + 关停验收）。
+lane：`um-g2b-service-protocol.yml`（真实 sing-box 1.14.5 Reality/Hysteria2 + 正式 Go 服务 + PostgreSQL 17.8 center + 关停验收）。**最终在 code head `485014aa` / run `47683595602` 达到 10/10 stage PASS**（`outcome: PASS`），证据归档 `docs/um/um-127/conformance/g2b-b2-service-protocol/`（report + serving-role 权限表）。
 
 | 项 | 状态 | 证据 |
 |---|---|---|
@@ -451,7 +451,7 @@ lane：`um-g2b-service-protocol.yml`（真实 sing-box 1.14.5 Reality/Hysteria2 
 | 真实协议 → 正式服务：stream-fresh（真实 service.api 批量、CONNECTED、web HEALTHY）、protocol-attribution（真实 Reality/Hysteria2 上下行，独立 curl ledger 对照、双客户端归属）、connection-lifecycle（open/close/reconnect）、export-agent-compat（rev-7 导出被 shipped um-agent `diagnose-export` 接受）、stale/recovery/rate-null、frozen contracts digest | **PASS（6/10 stage）** | head `e0c57605`，run `47673759979`；report `outcome: FAIL` 但上述 stage 均 PASS |
 | sse-and-history | **FAIL（验收断言过严）** | 该 lane 的 probe plane 是 DARK（无 probe target），timeline 的 `probes.enabled=false`；断言却要求 `probe_rows` 为 list。已改为"probe plane 未配置时允许缺省" |
 | service-restart-epoch | **FAIL（语义边界）** | 重启后新 epoch 仍出现 `vless-in` 计数（92/131229）：sing-box service.api 会重放监控重启时仍存在的连接，新 collector 合法观测到；断言"新 epoch 不得有计数"过强。已改为在关闭客户端后重启，并把"重放连接可被观测"作为边界记录 |
-| center-postgres-compat | **FAIL（唯一未闭合的真实门禁）** | 真实 PG 17.8 + roles.sql + migrator 迁移 + least-privilege pair 均执行；phase B 仍返回 `agent: center error status=503 code=storage_unavailable`。已按 review 把 phase A 改为以 `umc_migrator` 迁移（pg_grants 由 migrator 应用），并加入 serving-role 权限诊断 + center 日志 tail：head `f899128c` run `47677463228` 显示 `traffic_observation_reports/observations/buckets` 父表的 runtime INSERT 均为 true，但 **所有分区叶子（`*_p2026xx`）对 `umc_runtime` 的 SELECT/INSERT/UPDATE 均为 false**（`pg_grants.go:208` 注释假定“leaf 不需要自己的 grant”）。这与 PG 日志中的 `permission denied for table traffic_observation_buckets` 方向一致，怀疑是 **分区叶子 + 权限矩阵的 provisioning 缺口**（migrator 运行时创建叶子未继承 default privileges）。需要下一轮以最小复现确证并修复产品侧授权（不是放松验收）。 |
+| center-postgres-compat | **PASS（本轮闭合）** | 真实 PG 17.8 + roles.sql + migrator 迁移 + least-privilege pair。最终失败原因由 PG 服务端日志定位：`INSERT ... ON CONFLICT DO UPDATE` 需要父表 UPDATE 权限，而权限矩阵只给了 SELECT/INSERT/DELETE（SQLite 不区分这一点），因此返回 `503 storage_unavailable`。产品修复：`pg_grants.go` 的 7 张 telemetry 父表给 `umc_runtime` 增加 `UPDATE`（upsert 必需，DELETE 保留用于保留期清理）；同时 `partitions_migration.go` 不再对没有 `collected_at` 的 `traffic_observations` 写 PG ERROR 日志。修复后 run `47683595602`（head `485014aa`）：rev-5 bootstrap + rev-7 观察均通过 admin 读回、report 字段/sequence/source_epoch/observations 与导出对齐、重复报告按设计去重 |
 
 **结论口径**：Checkpoint C 的关停门禁 **PASS**；真实协议驱动与导出/Agent 兼容 **PASS**；`sse-and-history` 与 `restart-epoch` 的失败是 lane 断言过强（已修正，待复跑）；**center PostgreSQL compatibility 仍是未闭合门禁**。
 
@@ -466,10 +466,10 @@ lane：`um-g2b-service-protocol.yml`（真实 sing-box 1.14.5 Reality/Hysteria2 
 
 - **Checkpoint A：PASS**（Linux CI，22/22 stage，真实 P6 authority + 真实 sbox-cm worker + 非 root Monitor + Remote Probe 全生命周期）。
 - **Checkpoint B：PASS（4/4 job）**（head `2be6fabd`，run `47675365199`；parity / persistence / CPython 3.10·3.12·3.13 / Chromium）。
-- **Checkpoint C：部分 PASS**（关停验收 PASS、真实协议/导出/Agent PASS；**center PostgreSQL compatibility FAIL**，未闭合）。driver 已加入 serving-role 权限诊断与 center 日志 tail，下一轮据此修复；`sse-and-history`/`restart-epoch` 断言已按真实语义修正。
-- **Checkpoint D：wiring smoke PASS；full ≥60min soak 在最终归档 HEAD 派发**（结果在 PR #146 评论；不预写结论）。
+- **Checkpoint C：PASS（10/10 stage）**（head `485014aa`，run `47683595602`；真实协议/导出/Agent/SSE/History/restart epoch/关停 + center PostgreSQL compatibility 全部 PASS；center 的门禁由真实的 `UPDATE` 授权缺陷修复闭合）。
+- **Checkpoint D：wiring smoke PASS（head `f899128c`，run `47677071154`）；full ≥60min soak 在最终归档 HEAD 派发**——结果记录于 PR #146 评论与 Issue #127（不预写结论；60 分钟失败/超时同样如实记录）。
 - 三个真实产品缺陷（ingest dispatch key、snapshot pyval、SSE 阻塞 Shutdown）已修复并有回归测试；独立安全 review 无 BLOCKER，其可修 findings 已修。
-- 最终口径：在 full soak / C-center 结果落定前，**`UM-G2-B B2 INCOMPLETE / REMAINING GATES DOCUMENTED / DRAFT PR`**；若两条 lane 在归档 HEAD 通过，再更新为 `B2 COMPLETE / FULL GO MONITOR FEATURE PARITY VERIFIED / SERVICE QUALIFICATION PASS / DRAFT PR / B3 NOT STARTED`。本轮不合并 #146、不发布、不启动 B3。
+- 最终口径：A / B / C 三条 lane 已在 exact code head 通过；**D 的 full ≥60min soak 是唯一未落定的门禁**。若 D 在最终归档 HEAD 通过，则更新为 `UM-G2-B B2 COMPLETE / FULL GO MONITOR FEATURE PARITY VERIFIED / SERVICE QUALIFICATION PASS / DRAFT PR / B3 NOT STARTED`；若失败或超时，保持 `UM-G2-B B2 INCOMPLETE / REMAINING GATES DOCUMENTED / DRAFT PR`，不降低门槛。本轮不合并 #146、不发布、不启动 B3。
 
 ---
 

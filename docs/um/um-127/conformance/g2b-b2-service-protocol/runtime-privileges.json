@@ -1,0 +1,434 @@
+[
+  {
+    "table": "admin_audit",
+    "select": "true",
+    "insert": "true",
+    "update": "false"
+  },
+  {
+    "table": "aliases",
+    "select": "true",
+    "insert": "true",
+    "update": "true"
+  },
+  {
+    "table": "boot_registry",
+    "select": "true",
+    "insert": "true",
+    "update": "true"
+  },
+  {
+    "table": "capacity_state",
+    "select": "true",
+    "insert": "false",
+    "update": "true"
+  },
+  {
+    "table": "enroll_tokens",
+    "select": "true",
+    "insert": "true",
+    "update": "true"
+  },
+  {
+    "table": "event_catalog",
+    "select": "true",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "event_graveyard",
+    "select": "true",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "key_rotations",
+    "select": "true",
+    "insert": "true",
+    "update": "true"
+  },
+  {
+    "table": "node_boot",
+    "select": "true",
+    "insert": "true",
+    "update": "true"
+  },
+  {
+    "table": "node_config_history",
+    "select": "true",
+    "insert": "true",
+    "update": "false"
+  },
+  {
+    "table": "node_configs",
+    "select": "true",
+    "insert": "true",
+    "update": "true"
+  },
+  {
+    "table": "node_keys",
+    "select": "true",
+    "insert": "true",
+    "update": "true"
+  },
+  {
+    "table": "node_latest",
+    "select": "true",
+    "insert": "true",
+    "update": "true"
+  },
+  {
+    "table": "nodes",
+    "select": "true",
+    "insert": "true",
+    "update": "true"
+  },
+  {
+    "table": "nonce_dedupe",
+    "select": "true",
+    "insert": "true",
+    "update": "false"
+  },
+  {
+    "table": "pg_schema_migrations",
+    "select": "true",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "purge_confirmations",
+    "select": "true",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "purge_ops",
+    "select": "true",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "purge_tombstones",
+    "select": "true",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "report_activity",
+    "select": "true",
+    "insert": "true",
+    "update": "true"
+  },
+  {
+    "table": "report_dedupe",
+    "select": "true",
+    "insert": "true",
+    "update": "true"
+  },
+  {
+    "table": "report_event_reports",
+    "select": "true",
+    "insert": "true",
+    "update": "true"
+  },
+  {
+    "table": "report_event_reports_p202609",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "report_event_reports_p202610",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "report_event_reports_p202611",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "report_event_reports_p202612",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "report_event_reports_p202701",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "report_events",
+    "select": "true",
+    "insert": "true",
+    "update": "true"
+  },
+  {
+    "table": "report_events_p202609",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "report_events_p202610",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "report_events_p202611",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "report_events_p202612",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "report_events_p202701",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "report_metrics",
+    "select": "true",
+    "insert": "true",
+    "update": "true"
+  },
+  {
+    "table": "report_metrics_p202609",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "report_metrics_p202610",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "report_metrics_p202611",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "report_metrics_p202612",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "report_metrics_p202701",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "retention_runs",
+    "select": "true",
+    "insert": "true",
+    "update": "false"
+  },
+  {
+    "table": "retention_state",
+    "select": "true",
+    "insert": "false",
+    "update": "true"
+  },
+  {
+    "table": "route_mapping_entries",
+    "select": "true",
+    "insert": "true",
+    "update": "false"
+  },
+  {
+    "table": "route_mapping_versions",
+    "select": "true",
+    "insert": "true",
+    "update": "false"
+  },
+  {
+    "table": "security_ledger",
+    "select": "true",
+    "insert": "true",
+    "update": "false"
+  },
+  {
+    "table": "security_replay_state",
+    "select": "true",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "seq_dedupe",
+    "select": "true",
+    "insert": "true",
+    "update": "false"
+  },
+  {
+    "table": "snapshots",
+    "select": "true",
+    "insert": "true",
+    "update": "true"
+  },
+  {
+    "table": "snapshots_p202609",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "snapshots_p202610",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "snapshots_p202611",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "snapshots_p202612",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "snapshots_p202701",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "traffic_observation_buckets",
+    "select": "true",
+    "insert": "true",
+    "update": "true"
+  },
+  {
+    "table": "traffic_observation_reports",
+    "select": "true",
+    "insert": "true",
+    "update": "true"
+  },
+  {
+    "table": "traffic_observation_reports_p202609",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "traffic_observation_reports_p202610",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "traffic_observation_reports_p202611",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "traffic_observation_reports_p202612",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "traffic_observation_reports_p202701",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "traffic_observations",
+    "select": "true",
+    "insert": "true",
+    "update": "true"
+  },
+  {
+    "table": "traffic_observations_p202609",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "traffic_observations_p202610",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "traffic_observations_p202611",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "traffic_observations_p202612",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "traffic_observations_p202701",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "umc_meta",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "umc_preauth",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "umc_recovery_codes",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "umc_sessions",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "umc_totp_counters",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "umc_user_event_scopes",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  },
+  {
+    "table": "umc_users",
+    "select": "false",
+    "insert": "false",
+    "update": "false"
+  }
+]

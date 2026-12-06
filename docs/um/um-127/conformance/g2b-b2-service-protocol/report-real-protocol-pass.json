@@ -1,0 +1,539 @@
+{
+  "lab": "um-g2b-service-protocol",
+  "head": "485014aabd49d2dbbf4a4cd2d766809a32e28273",
+  "git_head": "485014aabd49d2dbbf4a4cd2d766809a32e28273",
+  "head_env": "485014aabd49d2dbbf4a4cd2d766809a32e28273",
+  "generated_at": 1796580872,
+  "generated_at_iso": "2026-12-06T18:14:32.400298+00:00",
+  "lane": "real-protocol",
+  "singbox_version": "1.14.5",
+  "service_bin": "/home/runner/work/_temp/um-g2b-bin/um-monitor-service",
+  "agent_bin": "/home/runner/work/_temp/um-g2b-bin/um-agent",
+  "center_bin": "/home/runner/work/_temp/um-g2b-bin/um-center",
+  "stages": [
+    {
+      "stage": "stream-fresh",
+      "outcome": "PASS",
+      "reason": "",
+      "seconds": 0.9,
+      "detail": {
+        "session": {
+          "authenticated": true,
+          "password_configured": true,
+          "monitor_running": true,
+          "history_enabled": true,
+          "remote_mode": false,
+          "version": "um-g2b-checkpoint-c"
+        },
+        "snapshot_version": 2,
+        "batch_count": 1,
+        "auth_json_by_python_oracle": {
+          "path": "/home/runner/work/_temp/um-g2b-protocol-work/monitor-data/auth.json",
+          "mode": 384,
+          "algorithm": "scrypt",
+          "n": 16384,
+          "r": 8,
+          "p": 1,
+          "salt_b64_len": 24,
+          "hash_b64_len": 44
+        },
+        "export": {
+          "path": "/home/runner/work/_temp/um-g2b-protocol-artifacts/export/stream-fresh.json",
+          "source_path": "/home/runner/work/_temp/um-g2b-protocol-work/export/traffic.json",
+          "sha256": "faf13439626dfe1c51d606fa3067ca6c04940b6144d60bd4b5be5c8e562699ea",
+          "bytes": 867,
+          "mode": "0640",
+          "nlink": 1,
+          "source_epoch": "f375bb71b089e048911507d024904cfd",
+          "sequence": 1,
+          "monitor_stale": false,
+          "dir_mode": "02750"
+        },
+        "privacy_findings": []
+      }
+    },
+    {
+      "stage": "protocol-attribution",
+      "outcome": "PASS",
+      "reason": "",
+      "seconds": 1.4,
+      "detail": {
+        "device_of_inbound": {
+          "vless-in": "um-lt-lab-device-reality",
+          "hy2-in": "um-lt-lab-device-hysteria2"
+        },
+        "connections": 4,
+        "snapshot_bounds": [
+          {
+            "tag": "vless-in",
+            "direction": "downlink",
+            "measured": 262144,
+            "observed": 262474.0
+          },
+          {
+            "tag": "vless-in",
+            "direction": "uplink",
+            "measured": 131072,
+            "observed": 131320.0
+          },
+          {
+            "tag": "hy2-in",
+            "direction": "downlink",
+            "measured": 262144,
+            "observed": 262474.0
+          },
+          {
+            "tag": "hy2-in",
+            "direction": "uplink",
+            "measured": 131072,
+            "observed": 131320.0
+          }
+        ],
+        "export_bounds": [
+          {
+            "tag": "vless-in",
+            "direction": "downlink",
+            "measured": 262144,
+            "observed": 262474,
+            "tolerance": 131072
+          },
+          {
+            "tag": "vless-in",
+            "direction": "uplink",
+            "measured": 131072,
+            "observed": 131320,
+            "tolerance": 131072
+          },
+          {
+            "tag": "hy2-in",
+            "direction": "downlink",
+            "measured": 262144,
+            "observed": 262474,
+            "tolerance": 131072
+          },
+          {
+            "tag": "hy2-in",
+            "direction": "uplink",
+            "measured": 131072,
+            "observed": 131320,
+            "tolerance": 131072
+          }
+        ],
+        "snapshot": {
+          "path": "/home/runner/work/_temp/um-g2b-protocol-artifacts/snapshots/protocol-attribution.json",
+          "snapshot_version": 3,
+          "web_status": "HEALTHY",
+          "api_status": "CONNECTED"
+        },
+        "export": {
+          "path": "/home/runner/work/_temp/um-g2b-protocol-artifacts/export/protocol-attribution.json",
+          "source_path": "/home/runner/work/_temp/um-g2b-protocol-work/export/traffic.json",
+          "sha256": "6d4643a4faad7883aca4552e6b8a3cc6a2d19c18f21f204feaddae2bb9a524da",
+          "bytes": 875,
+          "mode": "0640",
+          "nlink": 1,
+          "source_epoch": "51b94eb8e6fc97f6abbe2ba9ed72ed41",
+          "sequence": 2,
+          "monitor_stale": false,
+          "dir_mode": "02750"
+        }
+      }
+    },
+    {
+      "stage": "connection-lifecycle",
+      "outcome": "PASS",
+      "reason": "",
+      "seconds": 11.9,
+      "detail": {
+        "active_connection_id": "876b4159-2b4d-42ff-a883-1aa92c37f02a",
+        "closed_connection_id": "876b4159-2b4d-42ff-a883-1aa92c37f02a",
+        "second_connection_seen": true,
+        "measured_first": 65536,
+        "measured_second": 65536,
+        "expected_total_lower_bound": 131072,
+        "observed_total": 131526.0,
+        "snapshot_active": {
+          "path": "/home/runner/work/_temp/um-g2b-protocol-artifacts/snapshots/lifecycle-active.json",
+          "snapshot_version": 3,
+          "web_status": "HEALTHY",
+          "api_status": "CONNECTED"
+        },
+        "snapshot_closed": {
+          "path": "/home/runner/work/_temp/um-g2b-protocol-artifacts/snapshots/lifecycle-closed.json",
+          "snapshot_version": 23,
+          "web_status": "HEALTHY",
+          "api_status": "CONNECTED"
+        }
+      }
+    },
+    {
+      "stage": "sse-and-history",
+      "outcome": "PASS",
+      "reason": "",
+      "seconds": 1.9,
+      "detail": {
+        "frames": 2,
+        "retry_line": "retry: 3000",
+        "content_type": "text/event-stream",
+        "versions": [
+          3,
+          4
+        ],
+        "timeline_limit": 5,
+        "timeline_samples": 5,
+        "timeline_limit_cap": 2000,
+        "history": {
+          "integrity_check": "ok",
+          "foreign_key_violations": 0,
+          "timeline_sample_rows": 6,
+          "device_state_rows": 6
+        },
+        "python_oracle_health": {
+          "degraded": false,
+          "enabled": true,
+          "failure_count": 0,
+          "last_error_code": null,
+          "last_success_at": "2026-12-06T18:12:50.568401+00:00",
+          "run_id": "python-inspect"
+        }
+      }
+    },
+    {
+      "stage": "export-agent-compat",
+      "outcome": "PASS",
+      "reason": "",
+      "seconds": 1.4,
+      "detail": {
+        "agent_bin": "/home/runner/work/_temp/um-g2b-bin/um-agent",
+        "diagnosis": {
+          "code": "ok",
+          "inbounds": 2,
+          "source_epoch": "57c1122fb9613f1c885cebc93dc020fb",
+          "sequence": 2,
+          "observed_at": 1796580782
+        },
+        "export": {
+          "path": "/home/runner/work/_temp/um-g2b-protocol-artifacts/export/export-agent-compat.json",
+          "source_path": "/home/runner/work/_temp/um-g2b-protocol-work/export/traffic.json",
+          "sha256": "b9c79139a452047e9929e366dd452a72d81103e24ba3da79ab88c8f7f59acda3",
+          "bytes": 875,
+          "mode": "0640",
+          "nlink": 1,
+          "source_epoch": "57c1122fb9613f1c885cebc93dc020fb",
+          "sequence": 2,
+          "monitor_stale": false,
+          "dir_mode": "02750"
+        },
+        "rev7_schema_required_keys": [
+          "active_connections",
+          "counter_scope",
+          "exactness",
+          "generated_at",
+          "inbounds",
+          "monitor_last_success_at",
+          "monitor_stale",
+          "observed_at",
+          "rate_window_seconds",
+          "schema",
+          "schema_version",
+          "sequence",
+          "source",
+          "source_epoch"
+        ]
+      }
+    },
+    {
+      "stage": "stale-recovery-rate-null",
+      "outcome": "PASS",
+      "reason": "",
+      "seconds": 2.9,
+      "detail": {
+        "epoch": "4cf14e290d3043dbdbcac4bccb9b92f4",
+        "measured_before_outage": 131072,
+        "stale_quality": "partial",
+        "stale_counters_retained": 131229,
+        "stale_rates_null": true,
+        "never_observed_omitted_while_stale": true,
+        "measured_after_recovery": 65536,
+        "recovered_lower_bound": 196921,
+        "expected_total_lower_bound": 196608,
+        "recovered_rates_null": true,
+        "stale_export": {
+          "path": "/home/runner/work/_temp/um-g2b-protocol-artifacts/export/stale-export.json",
+          "source_path": "/home/runner/work/_temp/um-g2b-protocol-work/export/traffic.json",
+          "sha256": "082ef008a6cc386a819ee504c16d5aa76121a9a37de70fb0e13697433012a9e6",
+          "bytes": 620,
+          "mode": "0640",
+          "nlink": 1,
+          "source_epoch": "4cf14e290d3043dbdbcac4bccb9b92f4",
+          "sequence": 3,
+          "monitor_stale": true,
+          "dir_mode": "02750"
+        },
+        "recovered_export": {
+          "path": "/home/runner/work/_temp/um-g2b-protocol-artifacts/export/stale-recovered.json",
+          "source_path": "/home/runner/work/_temp/um-g2b-protocol-work/export/traffic.json",
+          "sha256": "e57e8122f2b0426d2f8fb02422e5eeba57b99cb86d82f810c9c069e5439f9faf",
+          "bytes": 868,
+          "mode": "0640",
+          "nlink": 1,
+          "source_epoch": "4cf14e290d3043dbdbcac4bccb9b92f4",
+          "sequence": 5,
+          "monitor_stale": false,
+          "dir_mode": "02750"
+        }
+      }
+    },
+    {
+      "stage": "service-restart-epoch",
+      "outcome": "PASS",
+      "reason": "",
+      "seconds": 3.7,
+      "detail": {
+        "epoch_before": "bfe5ba2e7e90fcf69703563b2bb529e5",
+        "epoch_after": "07e485ba3e0f8f4659da2186322d5509",
+        "sequence_before": 2,
+        "sequence_after": 1,
+        "old_file_removed_before_serving": true,
+        "new_epoch_counters_null": true,
+        "history_run_ids": [
+          "03a38619f7aa3d360cc41c935ae82742",
+          "30ffc3685984cce83ce74f673e00cf11",
+          "7901d52478463e70414626e0dbb09de7",
+          "85e84d09dc28541a2d94d01bc79e9ecc",
+          "89623bacc7c64586e85cb3a802e6ca6d",
+          "8c8b5a965f475eb428a140351d1bf092",
+          "901064871a9bec741888df68018c4a85",
+          "e5c3928be1a0f61bc68f440ad61ff1fc"
+        ],
+        "before_export": {
+          "path": "/home/runner/work/_temp/um-g2b-protocol-artifacts/export/restart-before.json",
+          "source_path": "/home/runner/work/_temp/um-g2b-protocol-work/export/traffic.json",
+          "sha256": "2086888bbdf7caae9302ae3d46a98e1c17f4b97c163166c689da6baa41ff63a4",
+          "bytes": 867,
+          "mode": "0640",
+          "nlink": 1,
+          "source_epoch": "bfe5ba2e7e90fcf69703563b2bb529e5",
+          "sequence": 2,
+          "monitor_stale": false,
+          "dir_mode": "02750"
+        },
+        "after_export": {
+          "path": "/home/runner/work/_temp/um-g2b-protocol-artifacts/export/restart-after.json",
+          "source_path": "/home/runner/work/_temp/um-g2b-protocol-work/export/traffic.json",
+          "sha256": "aeb405bb11b458677fd3dee9bd56e860fb450098b9023690632b103dba0f9a3f",
+          "bytes": 867,
+          "mode": "0640",
+          "nlink": 1,
+          "source_epoch": "07e485ba3e0f8f4659da2186322d5509",
+          "sequence": 1,
+          "monitor_stale": false,
+          "dir_mode": "02750"
+        }
+      }
+    },
+    {
+      "stage": "center-postgres-compat",
+      "outcome": "PASS",
+      "reason": "",
+      "seconds": 2.4,
+      "detail": {
+        "postgres": {
+          "database": "um_g2b_center",
+          "server_version": "17.8 (Debian 17.8-1.pgdg13+1)",
+          "roles": [
+            "umc_backup",
+            "umc_migrator",
+            "umc_readonly_ops",
+            "umc_restore",
+            "umc_runtime",
+            "umc_security"
+          ],
+          "schema_owner": "umc_migrator",
+          "schema_version": 5,
+          "runtime_sessions": {
+            "umc_runtime": 1,
+            "umc_security": 1
+          }
+        },
+        "event_id": "088ec403-9d44-4bc8-acee-e750f4352e74",
+        "node_id": "eed75f8f-2ffc-4757-b023-d112629fd3e9",
+        "agent_runs": 2,
+        "center_exit": 0,
+        "stored_report": {
+          "source_epoch": "7fd5cddf584341de119d75a6925746c0",
+          "sequence": 3,
+          "availability": "ok",
+          "freshness": "fresh"
+        },
+        "pg_bounds": [
+          {
+            "tag": "vless-in",
+            "direction": "downlink",
+            "measured": 262144,
+            "stored": 262474
+          },
+          {
+            "tag": "vless-in",
+            "direction": "uplink",
+            "measured": 131072,
+            "stored": 131320
+          },
+          {
+            "tag": "hy2-in",
+            "direction": "downlink",
+            "measured": 262144,
+            "stored": 262474
+          },
+          {
+            "tag": "hy2-in",
+            "direction": "uplink",
+            "measured": 131072,
+            "stored": 131320
+          }
+        ],
+        "singbox_api_disabled": true,
+        "monitor_export_enabled": true,
+        "agent_version": "1.1.0",
+        "center_config_tags": [
+          [
+            "hy2-in",
+            "hysteria2"
+          ],
+          [
+            "vless-in",
+            "reality"
+          ]
+        ]
+      }
+    },
+    {
+      "stage": "product-contracts-frozen",
+      "outcome": "PASS",
+      "reason": "",
+      "seconds": 0.0,
+      "detail": {
+        "files": 42,
+        "digest": "7fb52d8acd510c9823310d440402d203fa19789fd0f6b131a5268190b380aa36",
+        "rev7_schema_required": [
+          "active_connections",
+          "counter_scope",
+          "exactness",
+          "generated_at",
+          "inbounds",
+          "monitor_last_success_at",
+          "monitor_stale",
+          "observed_at",
+          "rate_window_seconds",
+          "schema",
+          "schema_version",
+          "sequence",
+          "source",
+          "source_epoch"
+        ]
+      }
+    }
+  ],
+  "failures": 0,
+  "skips": 0,
+  "artifacts": "/home/runner/work/_temp/um-g2b-protocol-artifacts",
+  "auth_json_by_python_oracle": {
+    "path": "/home/runner/work/_temp/um-g2b-protocol-work/monitor-data/auth.json",
+    "mode": 384,
+    "algorithm": "scrypt",
+    "n": 16384,
+    "r": 8,
+    "p": 1,
+    "salt_b64_len": 24,
+    "hash_b64_len": 44
+  },
+  "contract_digest_before": {
+    "README.md": "daaad30a4a6f27268173b33ebb3857865bae6ac72a4390e821399d41a1329789",
+    "ack.schema.json": "c9d00d0db5bca33de37dd6b49b81ea0bb8a754474bfa40129e6df4f2ca6ecfb2",
+    "agent-config.schema.json": "9809a550c0b7e2aab4edc7c5cce275267d9fddeb13628cdbe717a8ed2039fdf0",
+    "enroll-request.schema.json": "8ef888e0e24da9db7efdde2ff3745f2ec56931e24aa961296db711fa7ec455ca",
+    "enroll-response.schema.json": "b3cdd9511243dd512e79a48e8fda92f3cfa46f2cbe8693ee5b81981c2a684f23",
+    "error.schema.json": "cf6ef379a514b5afd5e42af118059132c9260cdee6ce771ac23744caba3d33f9",
+    "negative-vectors.v1.json": "8801a86ef9c4f3f64de8e6f89860232057d6a70bafcf7cb64f8499d7f7005719",
+    "power-loss-generation.rev6.json": "79b05fab9f50a63cf93930da6d38f683628e968dcd0eb93eb770742c59c190c6",
+    "report-events.schema.json": "d5768f487bf728ca5e5520b4fb1966508dd72d87db1ba7745212b76816e7d342",
+    "report-metrics.schema.json": "c908564e96a119e4dc416a2510c0753b7e6af6cbbb051cc810b1abf92d96c247",
+    "report-snapshot.schema.json": "929e7ac45d7a0c2a0b1f7e2278a13e55d48f50c2063c3e9bfed087d8cb2e0e84",
+    "rotate-request.schema.json": "2533bf9a4106b6653b3ad0bb5f1c7771da0efb8df9e82d9146031554effc160d",
+    "rotate-response.schema.json": "1e4f0041ef5ee6cc202eb0767ef0bc5029491f958de18f3302e02fbd5586f810",
+    "test-vectors.v1.json": "4091888c27f1b0031c0fbfebc659249cf15ce247f7c308d18c8227dadf7007c6",
+    "rev7/agent-config.rev7.schema.json": "2f9026d3caf2c62fee927f59d33082711d140eb7b5d3c785601894518611177d",
+    "rev7/negative-vectors.json": "4de708c8a7bbe5f9f8d09566badd112e0b67a20732e057c1a7b9b81ff9f12d61",
+    "rev7/report-snapshot.rev7.schema.json": "06b419b3dd0351daf176f757f151d5a236728a598fb133d0638eadbd5fe16cb2",
+    "rev7/traffic-export.schema.json": "42a554d4a789e4961a1565c29a529bf3cd099c858b274419c9df955c07a09d94",
+    "rev7/examples/agent-config.json": "ec3633b09715cebffb77478ffbb0a36179c4b9995381f52e4034174e28d52420",
+    "rev7/examples/report-snapshot.json": "15722e7a8be9c6179ec7424a71abd784b72d62e59019e02150fa3871147f1a74",
+    "rev7/examples/report-snapshot.status-only.json": "ee8bdc816fb5aa65704f299808cc189c8d4bf3214832873b0bf122052ce61ca5",
+    "rev7/examples/traffic-export.json": "ba3e36a817b6607453fc233ca6670d08d7bc2609b3bbd3ce06f34d00c8f56449",
+    "examples/ack.v1.json": "6c63559fe5853b2de069961ca4d9d2891fab7f13c9ba77fd3b667424f95504ac",
+    "examples/agent-config.v1.json": "9f6f855b2775117c4d325c55275dd443e1e158af9515986abd7ab90a3216fa7a",
+    "examples/enroll-request.v1.json": "6abc9e62b1ed9c180f7ecbe1da4f4e649733d437ccd1210b69cadb1b73047831",
+    "examples/enroll-response.v1.json": "d3debf23bbe49e2bef33b42cc818adac11917d0b8896d3179c20741a46216255",
+    "examples/report-events.v1.json": "630287d8ad1ae9fefcac99fb58bc12c8a93e2778ecd08c8c5bfbcf3b9016400d",
+    "examples/report-metrics.v1.json": "03cceb5081db4312cc25b2f3d93d189c2d4e1e05a53f91f6027524bbd6473fac",
+    "examples/report-snapshot.v1.json": "d8647394f0cc4543e292a75063b501413645f62e89f303743878ec2d280d3774",
+    "examples/rotate-request.v1.json": "1152851b3821c6ce4ffab56b983ebd01ed6354d3f00be0bcfd3df2f65f604e9e",
+    "examples/rotate-response.v1.json": "96b697091bbac463790d0540c38e89f6a9bd6540f6ba32188c37946aaab6a38d",
+    "examples/terminal-snapshot.v1.json": "b5faae0b4b1b7689b0aa4bf11ffd8c56d2e4695730075763f00b469797ffa70c",
+    "examples/negative/enroll-request-signature-in-body.v1.json": "a3d81325fb12c3f016cf64801d70c6173914f5b034ca58c350d55806ffbc175c",
+    "examples/negative/error-unknown-code.v1.json": "d1c8d737bb2bb8ee6fe0a426b5a42827f47ca9a5cc633f85ab9e30d288515c65",
+    "examples/negative/report-events-arbitrary-detail.v1.json": "e8d828db300482539e89ab8cd29cd4d770c153967b73874d7581ab67e44ff02a",
+    "examples/negative/report-events-free-text-detail.v1.json": "e2548d27aa039255288688936a7fdd130507b00776766dac2c44bf55adef2f98",
+    "examples/negative/report-snapshot-impossible-units.v1.json": "95a73544c85e5927633e46eab94a435df96ccf8c9fe8ac844aafbe349cf12926",
+    "examples/negative/report-snapshot-tampered.v1.json": "bd9748181588889f58650d9a7f0464448cdd9b1c445f57432288f90e3d65d8d9",
+    "examples/negative/rotate-request-tampered.v1.json": "d45f677ee542db450277b5f873afbc0d89c72b3ded97a4c50193f4d162573371",
+    "examples/negative/terminal-by-route-sum-mismatch.v1.json": "aaa2dc9609245f6758dbae3c66442acbeba2dc73e7e04f14edbb54fefaa824df",
+    "examples/negative/terminal-raw-proxy-name.v1.json": "b5a2197b66870a66a8af83943145a0f3b823c25ce3ca2da61765073c4f80f56a",
+    "examples/negative/terminal-unknown-route-token.v1.json": "d5707cd380760eac671ecc0b576c0b2cefc4a1da34fecad545a4e147b2080b5f"
+  },
+  "contract_digest_after": {
+    "README.md": "daaad30a4a6f27268173b33ebb3857865bae6ac72a4390e821399d41a1329789",
+    "ack.schema.json": "c9d00d0db5bca33de37dd6b49b81ea0bb8a754474bfa40129e6df4f2ca6ecfb2",
+    "agent-config.schema.json": "9809a550c0b7e2aab4edc7c5cce275267d9fddeb13628cdbe717a8ed2039fdf0",
+    "enroll-request.schema.json": "8ef888e0e24da9db7efdde2ff3745f2ec56931e24aa961296db711fa7ec455ca",
+    "enroll-response.schema.json": "b3cdd9511243dd512e79a48e8fda92f3cfa46f2cbe8693ee5b81981c2a684f23",
+    "error.schema.json": "cf6ef379a514b5afd5e42af118059132c9260cdee6ce771ac23744caba3d33f9",
+    "negative-vectors.v1.json": "8801a86ef9c4f3f64de8e6f89860232057d6a70bafcf7cb64f8499d7f7005719",
+    "power-loss-generation.rev6.json": "79b05fab9f50a63cf93930da6d38f683628e968dcd0eb93eb770742c59c190c6",
+    "report-events.schema.json": "d5768f487bf728ca5e5520b4fb1966508dd72d87db1ba7745212b76816e7d342",
+    "report-metrics.schema.json": "c908564e96a119e4dc416a2510c0753b7e6af6cbbb051cc810b1abf92d96c247",
+    "report-snapshot.schema.json": "929e7ac45d7a0c2a0b1f7e2278a13e55d48f50c2063c3e9bfed087d8cb2e0e84",
+    "rotate-request.schema.json": "2533bf9a4106b6653b3ad0bb5f1c7771da0efb8df9e82d9146031554effc160d",
+    "rotate-response.schema.json": "1e4f0041ef5ee6cc202eb0767ef0bc5029491f958de18f3302e02fbd5586f810",
+    "test-vectors.v1.json": "4091888c27f1b0031c0fbfebc659249cf15ce247f7c308d18c8227dadf7007c6",
+    "rev7/agent-config.rev7.schema.json": "2f9026d3caf2c62fee927f59d33082711d140eb7b5d3c785601894518611177d",
+    "rev7/negative-vectors.json": "4de708c8a7bbe5f9f8d09566badd112e0b67a20732e057c1a7b9b81ff9f12d61",
+    "rev7/report-snapshot.rev7.schema.json": "06b419b3dd0351daf176f757f151d5a236728a598fb133d0638eadbd5fe16cb2",
+    "rev7/traffic-export.schema.json": "42a554d4a789e4961a1565c29a529bf3cd099c858b274419c9df955c07a09d94",
+    "rev7/examples/agent-config.json": "ec3633b09715cebffb77478ffbb0a36179c4b9995381f52e4034174e28d52420",
+    "rev7/examples/report-snapshot.json": "15722e7a8be9c6179ec7424a71abd784b72d62e59019e02150fa3871147f1a74",
+    "rev7/examples/report-snapshot.status-only.json": "ee8bdc816fb5aa65704f299808cc189c8d4bf3214832873b0bf122052ce61ca5",
+    "rev7/examples/traffic-export.json": "ba3e36a817b6607453fc233ca6670d08d7bc2609b3bbd3ce06f34d00c8f56449",
+    "examples/ack.v1.json": "6c63559fe5853b2de069961ca4d9d2891fab7f13c9ba77fd3b667424f95504ac",
+    "examples/agent-config.v1.json": "9f6f855b2775117c4d325c55275dd443e1e158af9515986abd7ab90a3216fa7a",
+    "examples/enroll-request.v1.json": "6abc9e62b1ed9c180f7ecbe1da4f4e649733d437ccd1210b69cadb1b73047831",
+    "examples/enroll-response.v1.json": "d3debf23bbe49e2bef33b42cc818adac11917d0b8896d3179c20741a46216255",
+    "examples/report-events.v1.json": "630287d8ad1ae9fefcac99fb58bc12c8a93e2778ecd08c8c5bfbcf3b9016400d",
+    "examples/report-metrics.v1.json": "03cceb5081db4312cc25b2f3d93d189c2d4e1e05a53f91f6027524bbd6473fac",
+    "examples/report-snapshot.v1.json": "d8647394f0cc4543e292a75063b501413645f62e89f303743878ec2d280d3774",
+    "examples/rotate-request.v1.json": "1152851b3821c6ce4ffab56b983ebd01ed6354d3f00be0bcfd3df2f65f604e9e",
+    "examples/rotate-response.v1.json": "96b697091bbac463790d0540c38e89f6a9bd6540f6ba32188c37946aaab6a38d",
+    "examples/terminal-snapshot.v1.json": "b5faae0b4b1b7689b0aa4bf11ffd8c56d2e4695730075763f00b469797ffa70c",
+    "examples/negative/enroll-request-signature-in-body.v1.json": "a3d81325fb12c3f016cf64801d70c6173914f5b034ca58c350d55806ffbc175c",
+    "examples/negative/error-unknown-code.v1.json": "d1c8d737bb2bb8ee6fe0a426b5a42827f47ca9a5cc633f85ab9e30d288515c65",
+    "examples/negative/report-events-arbitrary-detail.v1.json": "e8d828db300482539e89ab8cd29cd4d770c153967b73874d7581ab67e44ff02a",
+    "examples/negative/report-events-free-text-detail.v1.json": "e2548d27aa039255288688936a7fdd130507b00776766dac2c44bf55adef2f98",
+    "examples/negative/report-snapshot-impossible-units.v1.json": "95a73544c85e5927633e46eab94a435df96ccf8c9fe8ac844aafbe349cf12926",
+    "examples/negative/report-snapshot-tampered.v1.json": "bd9748181588889f58650d9a7f0464448cdd9b1c445f57432288f90e3d65d8d9",
+    "examples/negative/rotate-request-tampered.v1.json": "d45f677ee542db450277b5f873afbc0d89c72b3ded97a4c50193f4d162573371",
+    "examples/negative/terminal-by-route-sum-mismatch.v1.json": "aaa2dc9609245f6758dbae3c66442acbeba2dc73e7e04f14edbb54fefaa824df",
+    "examples/negative/terminal-raw-proxy-name.v1.json": "b5a2197b66870a66a8af83943145a0f3b823c25ce3ca2da61765073c4f80f56a",
+    "examples/negative/terminal-unknown-route-token.v1.json": "d5707cd380760eac671ecc0b576c0b2cefc4a1da34fecad545a4e147b2080b5f"
+  },
+  "outcome": "PASS"
+}
