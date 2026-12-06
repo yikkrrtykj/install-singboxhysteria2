@@ -1216,18 +1216,23 @@ def _series(records, getter):
 
 
 def _snapshot_field(record, name):
-    return ((record.get("service") or {}).get("snapshot") or {}).get(
-        "fields", {}).get(name)
+    fields = ((record.get("service") or {}).get("snapshot")
+              or {}).get("fields")
+    return (fields or {}).get(name)
 
 
 def _incident_field(record, name):
-    return ((record.get("service") or {}).get("timeline") or {}).get(
-        "fields", {}).get("incident_runtime", {}).get(name)
+    fields = ((record.get("service") or {}).get("timeline")
+              or {}).get("fields")
+    runtime = (fields or {}).get("incident_runtime")
+    return (runtime or {}).get(name)
 
 
 def _history_field(record, name):
-    return ((record.get("service") or {}).get("timeline") or {}).get(
-        "fields", {}).get("history", {}).get(name)
+    fields = ((record.get("service") or {}).get("timeline")
+              or {}).get("fields")
+    history = (fields or {}).get("history")
+    return (history or {}).get(name)
 
 
 def _db_row(record, table):
