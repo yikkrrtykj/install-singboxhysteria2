@@ -202,19 +202,19 @@ jobs:
           # or renamed test silently shrink the oracle half (go test exits 0
           # when a -run name matches nothing, as long as another name matches).
           groups=(
-            "history|./internal/monitorcore/history|^(TestFreshSchemaMatchesPython|TestGoMigratesEveryHistoricalShape|TestPythonAdoptsGoDatabase|TestPythonDatabaseTakeoverIsContinuous|TestUnknownSchemaIsRefusedWithoutTouchingTheFile)$|TestFreshSchemaMatchesPython TestGoMigratesEveryHistoricalShape TestPythonAdoptsGoDatabase TestPythonDatabaseTakeoverIsContinuous TestUnknownSchemaIsRefusedWithoutTouchingTheFile"
-            "remote-probe|./internal/monitorcore/remoteprobe|^(TestPythonOracleInterop)$|TestPythonOracleInterop"
-            "host-evidence|./internal/monitorcore/resource|^(TestStoreFreshSchemaMatchesOracle|TestStoreReadsPythonDatabase|TestStoreWritesPythonReadableDatabase)$|TestStoreFreshSchemaMatchesOracle TestStoreReadsPythonDatabase TestStoreWritesPythonReadableDatabase"
-            "auth|./internal/monitorcore/monitorauth|^(TestPythonHashIsAccepted|TestGoHashIsAcceptedByPython|TestDocumentLayoutMatchesTheOracle)$|TestPythonHashIsAccepted TestGoHashIsAcceptedByPython TestDocumentLayoutMatchesTheOracle"
-            "access|./internal/monitorservice|^(TestPythonAccessDocumentLoads|TestGoAccessDocumentLoadsInPython)$|TestPythonAccessDocumentLoads TestGoAccessDocumentLoadsInPython"
+            "history|./internal/monitorcore/history|TestFreshSchemaMatchesPython TestGoMigratesEveryHistoricalShape TestPythonAdoptsGoDatabase TestPythonDatabaseTakeoverIsContinuous TestUnknownSchemaIsRefusedWithoutTouchingTheFile|^(TestFreshSchemaMatchesPython|TestGoMigratesEveryHistoricalShape|TestPythonAdoptsGoDatabase|TestPythonDatabaseTakeoverIsContinuous|TestUnknownSchemaIsRefusedWithoutTouchingTheFile)$"
+            "remote-probe|./internal/monitorcore/remoteprobe|TestPythonOracleInterop|^(TestPythonOracleInterop)$"
+            "host-evidence|./internal/monitorcore/resource|TestStoreFreshSchemaMatchesOracle TestStoreReadsPythonDatabase TestStoreWritesPythonReadableDatabase|^(TestStoreFreshSchemaMatchesOracle|TestStoreReadsPythonDatabase|TestStoreWritesPythonReadableDatabase)$"
+            "auth|./internal/monitorcore/monitorauth|TestPythonHashIsAccepted TestGoHashIsAcceptedByPython TestDocumentLayoutMatchesTheOracle|^(TestPythonHashIsAccepted|TestGoHashIsAcceptedByPython|TestDocumentLayoutMatchesTheOracle)$"
+            "access|./internal/monitorservice|TestPythonAccessDocumentLoads TestGoAccessDocumentLoadsInPython|^(TestPythonAccessDocumentLoads|TestGoAccessDocumentLoadsInPython)$"
           )
           for spec in "${groups[@]}"; do
             name="${spec%%|*}"
             rest="${spec#*|}"
             pkg="${rest%%|*}"
             rest="${rest#*|}"
-            regex="${rest%%|*}"
-            names="${rest#*|}"
+            names="${rest%%|*}"
+            regex="${rest#*|}"
             log="$REPORT/$name.log"
             echo "== $name ($pkg)"
             go test -v -count=1 "$pkg" -run "$regex" >"$log" 2>&1 || {
