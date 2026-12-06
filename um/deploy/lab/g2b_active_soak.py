@@ -1035,14 +1035,30 @@ class ServiceProbe(object):
             return {"authenticated": False}
         status, document, elapsed = loadgen.request_json(
             self.client, "GET", self.base_url + "/api/v1/session")
-        if status == 401:
-            self.logged_in = False
-            out["session"] = {"status": status, "reauthenticated": self.login()}
-        else:
-            self.counters.incr("session_requests")
-            out["session"] = {"status": status, "latency_ms": round(elapsed, 3)}
+        # `/api/v1/session` is the ONE API route with no session gate (dispatch.go):
+        # it answers 200 for an unauthenticated caller too, so its status can NOT
+        # decide whether this sampler still holds a live session. The session it
+        # reports is the identity probe's, and the gate that actually enforces the
+        # session is any FamilyRead route.
+        self.counters.incr("session_requests")
+        out["session"] = {"status": status, "latency_ms": round(elapsed, 3)}
         status, document, elapsed = loadgen.request_json(
             self.client, "GET", self.base_url + "/api/v1/snapshot")
+        if status == 401:
+            # The session reached its deadline (the oracle's 15-minute inactivity
+            # window, which a background read never renews) or was dropped. Re-login
+            # and retry ONCE: the point of the soak is to measure the service under
+            # sustained load, not to measure a sampler that quietly stopped reading
+            # after 900 s and then reported the resulting 401s as service errors.
+            self.logged_in = False
+            reauthenticated = self.login()
+            out["snapshot"] = {"status": 401, "reauthenticated": reauthenticated}
+            if not reauthenticated:
+                self.counters.incr("snapshot_requests")
+                self.counters.incr("http_unexpected")
+                return out
+            status, document, elapsed = loadgen.request_json(
+                self.client, "GET", self.base_url + "/api/v1/snapshot")
         self.counters.incr("snapshot_requests")
         encoding = "unknown"
         fields = {"present": False}
@@ -1070,12 +1086,27 @@ class ServiceProbe(object):
                            "fields": timeline_summary(document)}
         if status == 200:
             self.counters.incr("timeline_200")
+        elif status == 401:
+            # Still unauthenticated after the snapshot re-login above. That is a
+            # SESSION problem in this sampler, not a service error, so it must not
+            # be laundered into `http_unexpected` and then reported as an
+            # unclassified service failure.
+            out["timeline"]["unauthenticated"] = True
+            self.logged_in = False
         else:
             self.counters.incr("http_unexpected")
         status, document, elapsed = loadgen.request_json(
             self.client, "GET", self.base_url + "/api/v1/management/status")
         self.counters.incr("management_requests")
-        self.counters.incr("management_503" if status == 503 else "http_unexpected")
+        if status == 503:
+            self.counters.incr("management_503")
+        elif status == 401:
+            out["management"] = {"status": status, "unauthenticated": True,
+                                 "latency_ms": round(elapsed, 3)}
+            self.logged_in = False
+            return out
+        else:
+            self.counters.incr("http_unexpected")
         out["management"] = {"status": status,
                              "expected_503_unmounted": status == 503,
                              "latency_ms": round(elapsed, 3)}
