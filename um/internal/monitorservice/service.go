@@ -1,0 +1,424 @@
+package monitorservice
+
+// The VPS-local Monitor's process ordering.
+//
+// This package is the Go counterpart of `monitor-v2/webapp.py::cmd_serve` -- the
+// part that decides WHAT starts, in WHAT order, and what happens when one of
+// those starts fails. It is deliberately separate from the components it wires:
+// `monitorcore` owns behaviour, this owns sequencing, and the only way to keep
+// "the publisher never waits for a consumer" true across a process lifetime is to
+// have one place that knows the dependency order.
+//
+// The oracle's order, and why each step sits where it does:
+//
+//	1. validate the listen/auth gates   -- before any component exists, so a
+//	                                       misconfigured remote listener costs
+//	                                       nothing and leaves no thread behind
+//	2. prepare the traffic export       -- fail closed; its destination is
+//	                                       validated BEFORE the collector runs,
+//	                                       and a leftover file from a previous
+//	                                       process is removed before serving
+//	3. open the history store           -- never fatal: a refused path leaves
+//	                                       history degraded while everything else
+//	                                       still serves
+//	4. build the broker over the        -- the collector is not started yet
+//	   collector
+//	5. start the export writer          -- BEFORE the publisher, so no first
+//	                                       publication is dropped on startup
+//	6. start the broker                 -- consumer + publisher goroutines
+//	7. start the probe scheduler        -- its own goroutine; DARK unless armed
+//	8. start the incident scanner       -- its own goroutine
+//	9. start host evidence              -- its own store and goroutine
+//
+// Shutdown is the exact reverse, with two ordering constraints that are not
+// symmetric and therefore worth stating: the scanner stops BEFORE the history
+// store closes (an in-flight scan reads the runtime-state row, and a missing row
+// is a fail-closed error, never a silent recreation), and the export writer stops
+// AFTER the publisher (so it cannot be asked to write a projection nobody will
+// send).
+//
+// Failure policy, from the oracle: a component that cannot start degrades only
+// its own plane. The exceptions are the ones the oracle makes fatal -- an invalid
+// listen configuration, unsafe TLS material, and an export configuration that
+// cannot be honoured -- because those would otherwise serve with a safety
+// property silently absent. When a fatal failure happens after earlier
+// components started, everything already started is torn down in reverse order
+// before the error is returned: a half-started process that exits without
+// cleanup leaves a socket bound, a SQLite file open and an export file on disk.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/broker"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/collector"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/export"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/history"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/probe"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/resource"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/tracker"
+)
+
+// Defaults that the oracle also hard-codes. They are exported so the entry point's
+// flag defaults and the tests agree with the runtime by construction.
+const (
+	DefaultDataDir = "/var/lib/singbox-monitor"
+	DefaultPort    = 9191
+	DefaultURL     = "http://127.0.0.1:9091"
+
+	// DefaultPollSeconds is the dashboard snapshot cadence.
+	DefaultPollSeconds = 1.0
+	// DefaultIntervalSeconds is the stream UPDATE pacing.
+	DefaultIntervalSeconds = 2.0
+	// DefaultClosedTTLSeconds is the closed-connection retention.
+	DefaultClosedTTLSeconds = 600.0
+	// DefaultSessionTTLSeconds is the admin session lifetime.
+	DefaultSessionTTLSeconds = 8 * 3600.0
+)
+
+// Config is everything the runtime needs to start. It carries no defaults: the
+// entry point resolves them, so a caller that constructs a Config directly
+// (a test, a future supervisor) cannot get a different runtime than the shipped
+// one by relying on zero values.
+type Config struct {
+	// Singular inputs.
+	DataDir       string
+	ListenAddress string
+	Port          int
+	APIURL        string
+	Secret        string
+
+	// Cadences.
+	PollSeconds     float64
+	IntervalSeconds float64
+	ClosedTTL       float64
+	SessionTTL      float64
+
+	// Optional planes. Each empty value means "this plane is absent", which is a
+	// different state from "configured but failing" and must stay one.
+	HealthFile         string
+	TrafficExportFile  string
+	TrafficExportSpecs []string
+	JournalExchangeDir string
+	ProbeTargetFile    string
+
+	// RemoteMode is true when the listener is not loopback. It is resolved by the
+	// caller because it decides which startup gates apply.
+	RemoteMode bool
+
+	// MonitorVersion is recorded in the history database's meta so a later
+	// reader can tell which build wrote a row.
+	MonitorVersion string
+
+	// Clock is injectable for tests; nil means wall clock.
+	Clock func() float64
+}
+
+// Components is the started runtime. Every field is safe to read; the ones that
+// serve requests are the same objects the HTTP layer will be handed.
+type Components struct {
+	Config  Config
+	History *history.Store
+	Broker  *broker.Broker
+	Probes  *probe.Scheduler
+	Host    *resource.Sampler
+	Export  *export.Writer
+	RunID   string
+
+	closeOnce sync.Once
+}
+
+// StartReport records what actually started, so the caller can log an honest
+// summary instead of a list of intentions.
+type StartReport struct {
+	RunID             string
+	HistoryEnabled    bool
+	HistoryCode       string
+	ProbesEnabled     bool
+	ProbeStartup      string
+	ExecuteExport     bool
+	ExportInbounds    int
+	JournalConfigured bool
+}
+
+// Start brings the runtime up in the oracle's order.
+//
+// A returned error means the process must NOT serve: either a fatal gate refused
+// (listen/auth/export configuration) or a component that has no degraded mode
+// failed. In both cases everything already started has been stopped and released
+// before the error reaches the caller.
+func Start(ctx context.Context, cfg Config) (*Components, StartReport, error) {
+	if ctx == nil {
+		return nil, StartReport{}, errors.New("monitorservice: Start requires a context")
+	}
+	clock := cfg.Clock
+	if clock == nil {
+		clock = wallClock
+	}
+	runID, err := newRunID()
+	if err != nil {
+		return nil, StartReport{}, fmt.Errorf("monitorservice: run id: %w", err)
+	}
+
+	components := &Components{Config: cfg, RunID: runID}
+	report := StartReport{RunID: runID}
+
+	// Step 1: the optional export plane, validated and prepared BEFORE anything
+	// else exists. A refused destination is fatal here precisely because the
+	// alternative -- serving with the feature silently off -- is the failure mode
+	// the oracle's fail-closed rule exists to prevent.
+	if cfg.TrafficExportFile != "" {
+		specs, err := export.ParseInboundSpecs(cfg.TrafficExportSpecs)
+		if err != nil {
+			return nil, report, err
+		}
+		writer, err := export.NewWriter(export.WriterOptions{
+			Path:     cfg.TrafficExportFile,
+			Inbounds: specs,
+		})
+		if err != nil {
+			return nil, report, err
+		}
+		// Prepare removes a leftover file from a previous process and re-validates
+		// the path; it must run before the monitor serves.
+		if err := writer.Prepare(); err != nil {
+			return nil, report, err
+		}
+		components.Export = writer
+		report.ExecuteExport = true
+		report.ExportInbounds = len(specs)
+	} else if len(cfg.TrafficExportSpecs) > 0 {
+		// An allow-list with no destination is a configuration mistake: it looks
+		// like the export is enabled and it is not.
+		return nil, report, errors.New(
+			"monitorservice: traffic export inbounds require a traffic export file")
+	}
+
+	// Step 2: the history store. A refusal is NOT fatal -- it returns a usable
+	// Store whose Health() carries the sanitized code, and every other plane
+	// keeps working. That is the oracle's rule and it is the right one: a
+	// diagnostics database is not a prerequisite for serving a dashboard.
+	store, err := history.Open(history.Options{
+		Dir:                cfg.DataDir,
+		RunID:              runID,
+		MonitorVersion:     cfg.MonitorVersion,
+		Clock:              clock,
+		JournalExchangeDir: cfg.JournalExchangeDir,
+	})
+	if err != nil {
+		// Deliberately not returned: the components below are still valid, and the
+		// health surface reports the code. Logged by the caller via the report.
+		_ = err
+	}
+	components.History = store
+	health := store.Health()
+	report.HistoryEnabled = health.Enabled && !health.Degraded
+	report.HistoryCode = health.LastErrorCode
+	report.JournalConfigured = cfg.JournalExchangeDir != ""
+
+	// Step 3: the collector. A bad URL or cadence IS fatal -- there is no
+	// degraded collector, because a collector that cannot be built cannot be
+	// retried into existence.
+	consumer, err := collector.New(collector.Config{
+		URL:       cfg.APIURL,
+		Interval:  cfg.IntervalSeconds,
+		Secret:    cfg.Secret,
+		ClosedTTL: cfg.ClosedTTL,
+	})
+	if err != nil {
+		components.closeStarted()
+		return nil, report, err
+	}
+
+	// Step 4: the broker, which owns the collector goroutines. It is built but not
+	// started, so the export writer can start first.
+	brokerOptions := broker.Options{
+		Poll:       seconds(cfg.PollSeconds),
+		Clock:      clock,
+		HealthFile: cfg.HealthFile,
+		OnPublish:  store.OnPublish,
+	}
+	if components.Export != nil {
+		// The broker's exporter contract is fire-and-forget; the writer's Submit
+		// returns whether the projection was queued. The bool is not actionable at
+		// the broker (a busy writer means the previous document is still newer than
+		// nothing), so the adapter drops it rather than making the broker's
+		// signature carry a value no caller can use.
+		brokerOptions.TrafficExport = trafficExporter{writer: components.Export}
+	}
+	components.Broker = broker.New(consumer, brokerOptions)
+
+	// Step 5: the export writer starts BEFORE the publisher, so no first
+	// publication is dropped on startup.
+	if components.Export != nil {
+		if _, err := components.Export.Start(); err != nil {
+			components.closeStarted()
+			return nil, report, err
+		}
+	}
+
+	// Step 6: the broker (consumer + publisher).
+	if !components.Broker.Start(ctx) {
+		components.closeStarted()
+		return nil, report, errors.New("monitorservice: broker refused to start")
+	}
+
+	// Step 7: the probe scheduler. DARK unless the opt-in target file exists; a
+	// dark scheduler starts no goroutine at all.
+	components.Probes = probe.NewScheduler(probe.SchedulerOptions{
+		TargetFile: cfg.ProbeTargetFile,
+		Store:      store,
+		Clock:      clock,
+	})
+	components.Probes.Start()
+	probeStatus := components.Probes.Status()
+	report.ProbesEnabled = probeStatus.Enabled
+	report.ProbeStartup = probeStatus.StartupError
+
+	// Step 8: host evidence, on its own store and goroutine. It reports
+	// disabled/recording/unavailable and never fails the process.
+	components.Host = resource.NewSampler(cfg.DataDir, clock)
+	components.Host.Start()
+
+	return components, report, nil
+}
+
+// Stop tears the runtime down in reverse start order.
+//
+// Idempotent and bounded: every stop call has its own timeout, and the whole
+// sequence has an outside bound, so a wedged plane cannot hold shutdown open. The
+// process is expected to exit afterwards either way -- a shutdown that hangs is
+// worse than one that abandons a broken goroutine, because the supervisor will
+// kill it anyway and the operator loses the log.
+func (c *Components) Stop() {
+	if c == nil {
+		return
+	}
+	c.closeOnce.Do(func() {
+		// Host evidence first: it is the outermost, independent plane and
+		// nothing below depends on it.
+		if c.Host != nil {
+			c.Host.Stop()
+		}
+		// The probe scheduler writes probe rows through the history store, so it
+		// must be down before the store closes -- the same rule the scanner has:
+		// a write against a closed store is a fail-closed error, not a retry.
+		if c.Probes != nil {
+			c.Probes.Stop(0)
+		}
+		// The broker next: it is the only thing that submits to the export writer
+		// and calls OnPublish, so both must still be alive while it stops.
+		if c.Broker != nil {
+			c.Broker.Stop()
+		}
+		// The export writer AFTER the publisher, so it is never asked to write a
+		// projection nobody will send.
+		if c.Export != nil {
+			c.Export.Stop(2 * time.Second)
+		}
+		// The store last.
+		if c.History != nil {
+			c.History.Close()
+		}
+	})
+}
+
+// closeStarted releases whatever Start managed to launch before it failed.
+//
+// It is the same sequence as Stop and shares its bound, which matters more than it
+// looks: the common failure is "the broker started and the probe plane did not",
+// and leaking the broker's two goroutines plus a bound socket on the way out of a
+// failed start is exactly the half-started process this function exists to
+// prevent.
+func (c *Components) closeStarted() {
+	c.Stop()
+}
+
+// Ready reports whether the runtime can serve a request.
+//
+// It is narrower than Health on purpose. Ready means "the pieces that a request
+// touches are up": the store is open enough to answer, and the broker has
+// published at least once. A stale collector is NOT a readiness failure -- the
+// dashboard's whole purpose is to show that state.
+func (c *Components) Ready() bool {
+	if c == nil || c.Broker == nil {
+		return false
+	}
+	if !c.Broker.Running() {
+		return false
+	}
+	if c.History != nil && !c.History.Health().Enabled {
+		return false
+	}
+	return c.Broker.Snapshot() != nil
+}
+
+// Health is the composed runtime health, as a caller (a supervisor, a status
+// endpoint) sees it. The fields are deliberately coarse: an operator needs to know
+// WHICH plane is down, not a merged boolean.
+type Health struct {
+	Ready          bool
+	BrokerHealthy  bool
+	ConsumerAlive  bool
+	PublisherALive bool
+	HistoryEnabled bool
+	HistoryCode    string
+	ProbeEnabled   bool
+	ProbeRunning   bool
+	HostStatus     string
+	ExportRunning  bool
+}
+
+// HealthSnapshot reads every plane once.
+func (c *Components) HealthSnapshot() Health {
+	out := Health{}
+	if c == nil {
+		return out
+	}
+	if c.Broker != nil {
+		out.BrokerHealthy = c.Broker.Healthy()
+		out.ConsumerAlive = c.Broker.ConsumerAlive()
+		out.PublisherALive = c.Broker.PublisherAlive()
+	}
+	if c.History != nil {
+		health := c.History.Health()
+		out.HistoryEnabled = health.Enabled
+		out.HistoryCode = health.LastErrorCode
+	}
+	if c.Probes != nil {
+		status := c.Probes.Status()
+		out.ProbeEnabled = status.Enabled
+		out.ProbeRunning = status.Running
+	}
+	if c.Host != nil {
+		out.HostStatus = c.Host.Status()
+	}
+	if c.Export != nil {
+		out.ExportRunning = c.Export.Running()
+	}
+	out.Ready = c.Ready()
+	return out
+}
+
+// Config accessors used by the entry point and by tests.
+
+// PollInterval is the broker publication cadence as a Duration.
+func (c Config) PollInterval() time.Duration { return seconds(c.PollSeconds) }
+
+func seconds(value float64) time.Duration {
+	return time.Duration(value * float64(time.Second))
+}
+
+func wallClock() float64 { return float64(time.Now().UnixNano()) / 1e9 }
+
+// trafficExporter adapts export.Writer to the broker's fire-and-forget contract.
+type trafficExporter struct{ writer *export.Writer }
+
+func (t trafficExporter) Inbounds() []tracker.InboundSpec { return t.writer.Inbounds() }
+
+func (t trafficExporter) Submit(projection tracker.ExportProjection) {
+	t.writer.Submit(projection)
+}

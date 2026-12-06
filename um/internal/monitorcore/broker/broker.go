@@ -188,6 +188,14 @@ func (b *Broker) Start(ctx context.Context) bool {
 		b.mu.Unlock()
 		return false
 	}
+	// A cancelled context is the same lie in a different disguise: both
+	// goroutines would exit on their first loop, while Running() reported true
+	// until they got there. A caller that hands over a dead context is telling us
+	// it is shutting down, and the honest answer is "this broker did not start".
+	if ctx.Err() != nil {
+		b.mu.Unlock()
+		return false
+	}
 	b.started = true
 	b.consumerAlive = true
 	b.publisherAlive = true

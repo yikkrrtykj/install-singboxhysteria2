@@ -465,3 +465,31 @@ func TestStartAfterStopIsRefused(t *testing.T) {
 		t.Fatal("a stopped broker reported running")
 	}
 }
+
+// TestStartWithACancelledContextIsRefused pins the third way Start can lie.
+//
+// A cancelled context is not "start with a short deadline": both goroutines exit
+// on their first loop, but Running() reports true until they get there, and a
+// caller that reads health in that window sees a monitor that is up and does
+// nothing. Refusing up front makes the answer "did not start" instead.
+func TestStartWithACancelledContextIsRefused(t *testing.T) {
+	source := &countingSource{}
+	b := New(source, Options{Poll: 10 * time.Millisecond, Clock: func() float64 {
+		return float64(time.Now().UnixNano()) / 1e9
+	}})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if b.Start(ctx) {
+		t.Fatal("Start accepted a cancelled context")
+	}
+	if b.Running() {
+		t.Fatal("Running() is true after a refused start")
+	}
+	// The refusal must be non-destructive: a live context still works afterwards.
+	if !b.Start(context.Background()) {
+		t.Fatal("a live context was refused after the cancelled one")
+	}
+	b.Stop()
+}
