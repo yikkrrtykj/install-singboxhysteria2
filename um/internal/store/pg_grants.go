@@ -206,18 +206,31 @@ var grantMatrix = []grantTable{
 		Note: "appended by ingest, pruned by retention"},
 
 	// ---- telemetry (partitioned parents) -----------------------------------------------
-	// The serving path UPSERTS these rows: `INSERT ... ON CONFLICT DO UPDATE` needs
-	// UPDATE as well as INSERT on the named table, and a fresh PG matrix without it
-	// refused the Center's rev-7 ingest with `permission denied` (found by the
-	// Checkpoint C qualification on real PostgreSQL; SQLite ignores the distinction).
-	// DELETE stays because retention prunes them.
-	{Table: "snapshots", Runtime: []string{pSelect, pInsert, pUpdate, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
-	{Table: "report_events", Runtime: []string{pSelect, pInsert, pUpdate, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
-	{Table: "report_metrics", Runtime: []string{pSelect, pInsert, pUpdate, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
-	{Table: "report_event_reports", Runtime: []string{pSelect, pInsert, pUpdate, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
-	{Table: "traffic_observations", Runtime: []string{pSelect, pInsert, pUpdate, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
-	{Table: "traffic_observation_reports", Runtime: []string{pSelect, pInsert, pUpdate, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
-	{Table: "traffic_observation_buckets", Runtime: []string{pSelect, pInsert, pUpdate, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
+	// Only ONE of these tables is upserted by the serving path: `traffic_observation_buckets`
+	// is written with `INSERT ... ON CONFLICT DO UPDATE` (b2_traffic.go), which needs UPDATE
+	// on the named table as well as INSERT, and a fresh PG matrix without it refused the
+	// Center's rev-7 ingest with `permission denied` (found by the Checkpoint C qualification
+	// on real PostgreSQL; SQLite ignores the distinction).
+	//
+	// The other six are INSERT-only for the serving role: `snapshots` and
+	// `traffic_observation_reports` use `ON CONFLICT ... DO NOTHING`, and
+	// `report_metrics` / `report_event_reports` / `report_events` / `traffic_observations`
+	// are plain INSERTs. Granting them UPDATE would widen the serving credential past what
+	// any shipped statement needs, so they keep SELECT/INSERT/DELETE — DELETE stays because
+	// retention prunes them.
+	//
+	// The security role holds the same set plus UPDATE on the one upserted table, so it stays
+	// a superset of the serving role on every table it shares (the invariant
+	// `TestGrantMatrixRolesAreNotInterchangeable` pins). The only telemetry UPDATE that is not
+	// a serving statement is migration 2's `UPDATE traffic_observations SET collected_at`,
+	// which runs as the migrator/owner, not as either login role.
+	{Table: "snapshots", Runtime: []string{pSelect, pInsert, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
+	{Table: "report_events", Runtime: []string{pSelect, pInsert, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
+	{Table: "report_metrics", Runtime: []string{pSelect, pInsert, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
+	{Table: "report_event_reports", Runtime: []string{pSelect, pInsert, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
+	{Table: "traffic_observations", Runtime: []string{pSelect, pInsert, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
+	{Table: "traffic_observation_reports", Runtime: []string{pSelect, pInsert, pDelete}, Security: []string{pSelect, pInsert, pDelete}},
+	{Table: "traffic_observation_buckets", Runtime: []string{pSelect, pInsert, pUpdate, pDelete}, Security: []string{pSelect, pInsert, pUpdate, pDelete}},
 
 	// ---- maintenance state --------------------------------------------------------------
 	{Table: "capacity_state", Runtime: []string{pSelect, pUpdate}, Security: []string{pSelect, pUpdate}},
