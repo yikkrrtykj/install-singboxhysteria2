@@ -1,0 +1,137 @@
+# UM-G2-B — B2 Checkpoint：安全、数据库与运行时集成（进行中）
+
+- 阶段：**UM-G2-B M2 = B2（安全、数据库、实际运行时集成验收）**
+- Issue：**#127（OPEN）**
+- PR：**#146（Draft）**
+- 状态口径：`B2 IN PROGRESS / GO SERVICE SERVES AUTH + READ FAMILIES / MANAGEMENT-P6-INGEST NOT MOUNTED / DRAFT PR`
+- 本文件只记录**实际发生过的事**。未执行的测量写 `NOT RUN`。
+
+---
+
+## 1. 基线
+
+| 项 | 值 |
+|---|---|
+| 分支 | `codex/um-g2b-monitor-service` |
+| 上游 main | `e1648f25859d41fd0f4643bf3bbf98e102507684`（#145 合并提交） |
+| 本 checkpoint HEAD | `8f1eda0a`（CI 修复提交；实现提交见下） |
+| 工作树 | `sinbox-g2b` |
+| 提交身份 | `yikkrrtykj <152189277+yikkrrtykj@users.noreply.github.com>` |
+
+### 1.1 本阶段提交
+
+| 提交 | 内容 |
+|---|---|
+| `707b767d` | read family 挂载到已启动 runtime；session probe 修复；白名单单一读取者 |
+| `a37eb731` | `monitorauth`（scrypt / auth.json / 会话 / step-up / 限速）；access.json 真实 schema 与可变白名单；cookie 与拒绝词汇对齐 |
+| `3f136a97` | 真实监听器；auth 家族 8 条路由；静态 shell；真实 socket 验收 |
+| `8f1eda0a` | CI 依赖 allow-list 纳入 `x/crypto/{scrypt,pbkdf2}` |
+
+---
+
+## 2. 本轮发现的真实缺陷
+
+全部是**移植暴露的、Python 原版没有的**问题，不是"补测试"。
+
+| # | 缺陷 | 后果 | 修法 |
+|---|---|---|---|
+| 1 | `access.json` 读取 `hosts` 键 | 真实部署的白名单加载为 **0 条**：远程启动被拒、所有远程客户端 403 | 改为 oracle 的 `whitelist` 键 |
+| 2 | `auth.json` 读取 `password_hash`/`recovery_key_hash` | 真实部署被判为"未配置口令/恢复键"，远程监听器拒绝启动 | 委托 `monitorauth` 读取真实 scrypt 记录 |
+| 3 | session cookie 使用 `__Host-um_session` | `__Host-` 强制 Secure，loopback HTTP 上浏览器拒收 → 本地登录不可用 | 改为 `monitor_session`，Secure 跟随传输 |
+| 4 | 拒绝词汇自造 | 401/403/step-up 的 `error` 与 oracle 不同，前端按状态码分支但合同已漂移 | `login required` / `missing or invalid CSRF token` / `reauth_required` |
+| 5 | `readBody` 静默截断超限 body | 声明长度超 64 KiB 但未经 header 表达时，handler 解析到截断文档 | 超限 → 413，不再截断 |
+| 6 | GET `/api/v1/clients/convergence`、`/diagnostics/timeline` 返回 405 | 两条只读路由不可达 | 移入 read family；POST 才 405 `Allow: GET` |
+
+### 2.1 仍然存在的响应差异（已登记，未修）
+
+incident 读族的部分错误文本仍是 Go 自造（`invalid request` / `not available`），oracle 使用 `incident history not enabled` / `unavailable`、`invalid_section`、`invalid_window`、`marker_not_found`。属于 §6 "error code" 逐项核验的剩余项，见 §7。
+
+---
+
+## 3. 已实现并验证
+
+| 项 | 证据 |
+|---|---|
+| scrypt 哈希与 `auth.json` 双向兼容 | `TestPythonHashIsAccepted` / `TestGoHashIsAcceptedByPython`（真实 CPython 3.13.15） |
+| `access.json` 双向兼容 + 可变白名单 | `TestPythonAccessDocumentLoads` / `TestGoAccessDocumentLoadsInPython` |
+| 会话 8h 上限 / 15m 空闲 / 显式活动续期 | `monitorauth` 会话测试（注入时钟，逐边界） |
+| 登录即授权（Issue #67）与 300s 显式 step-up | `TestPasswordLoginGrantsStepUpForTheWholeSession` / `TestExplicitStepUpGrantsTheShortWindow` |
+| step-up 指纹轮换与撤销 | `TestRegrantRotatesTheFingerprint` / `TestRevokeAllStepUpsKeepsSessionsAlive` |
+| 登录限速 5/15m→15m，recovery 3/15m→30m + 全局 20/60s + 并发 2 | `limiter`/`recovery` 测试 + handler 注入 |
+| 密码修改撤销全部会话 | `TestPasswordChangeDropsEverySession`（store/handler/live 三层） |
+| 恢复流程只添加真实 peer /32-/128，且不建立会话 | `TestRecoveryAddsOnlyTheCallerAddress` |
+| 白名单自锁确认（409） | `TestWhitelistAddAndRemove` |
+| 真实 socket 全链路 | `TestLiveLoginSessionAndPasswordFlow` 等 6 项 |
+| 静态 shell 从既有文件加载、缺失即拒绝启动 | `StaticFromDir` + live 测试 |
+| 监听器先绑定后启动组件、关停先 drain HTTP | `cmd/um-monitor-service/main.go` |
+
+`go test ./internal/monitorcore/monitorauth ./internal/monitorcore/monitorweb ./internal/monitorservice -v`：**176 PASS**。
+
+---
+
+## 4. 真实二进制 smoke（非 mock）
+
+构建 `um-monitor-service.exe`，数据目录中放入 **Python `web.auth.hash_secret`** 写出的 `auth.json`，静态目录指向 `monitor-v2/web/static`，监听 `127.0.0.1:19191`。
+
+| 请求 | 实际结果 |
+|---|---|
+| `GET /api/v1/session`（匿名） | `200`，`authenticated:false`、`password_configured:true`、`version:"0.10.0"` |
+| `POST /api/v1/login` 正确口令 | `200 {"status":"ok"}` + `Set-Cookie: monitor_session=…; Path=/; Max-Age=28800; HttpOnly; SameSite=Strict`（loopback 无 Secure） |
+| `GET /api/v1/session`（cookie） | `200`，`authenticated:true`、`csrf_token`、`step_up_active:true`、`idle_remaining_seconds≈899.4` |
+| `GET /api/v1/snapshot`（cookie） | `200`（collector 已发布） |
+| `GET /` | `200 text/html`，22,465 字节（既有 shell） |
+| `POST /api/v1/password` 错误当前口令 | `403` |
+| `POST /api/v1/password` 正确 | `200`；随后旧 cookie `401`，旧口令登录 `401`，新口令 `200` |
+| `POST /api/v1/login` 带 `Origin: https://evil.example` | `403 cross-origin request rejected` |
+| `GET /api/v1/clients/export` | `405`，`Allow: POST` |
+| `POST /api/v1/recovery`（未配置恢复键） | `403 invalid recovery key` |
+| `POST /api/v1/logout` | `200`；同 cookie 再访问 `401 login required` |
+
+启动日志：`history: enabled`、`probes: DARK (target_file_not_configured)`、`journal: not configured`、`listening on 127.0.0.1:19191`。
+
+进程在 Windows 上以强制终止结束：**优雅关停未在本机验证**（见 §7）。
+
+---
+
+## 5. CI
+
+| 项 | 结果 |
+|---|---|
+| `3f136a97` 的 `UM-G2-A Go Monitor Core` | **FAIL**：依赖审计拒绝 `x/crypto/{scrypt,pbkdf2}` |
+| 修法 | `8f1eda0a` 将二者以"auth KDF 是 wire contract"理由纳入 allow-list；本地 `go list` 复刻审计 39 项 clean |
+| `8f1eda0a` 的全部 run | 见 PR #146 checks（本文件写作时排队中，结果以 PR 为准） |
+
+---
+
+## 6. 数据库
+
+G2-A 的 history / host evidence / probe 存储继续由既有测试覆盖；本阶段**未**执行隔离环境 8 步接管实验，未运行真实业务数据生成与 Python 回滚读取。**NOT RUN**。
+
+`journal_mode=DELETE` / `synchronous=FULL` 未改动。
+
+---
+
+## 7. 明确 NOT RUN / NOT MOUNTED
+
+| 项 | 状态 |
+|---|---|
+| management RPC / `um-config-txn` privileged worker | **NOT MOUNTED**（503） |
+| P6 / quality / Windows bundle / artifact download | **NOT MOUNTED**（503） |
+| `POST /api/v1/remote-probes/ingest` 机器认证 | **NOT MOUNTED**（503） |
+| `/api/v1/stream`（SSE） | **NOT MOUNTED**（503）；前端实时视图不可用 |
+| `/api/v1/diagnostics/timeline`、`/clients/convergence` 投影 | 路由可达，**503 NOT MOUNTED** |
+| incident 读族错误文本对齐 | **NOT DONE**（§2.1） |
+| SQLite 隔离接管 8 步 | **NOT RUN** |
+| CPython 3.12/3.14 地址判定差分 | **NOT RUN**（本机仅 3.13.15） |
+| ≥60 分钟持续运行与性能 | **NOT RUN** |
+| 真实浏览器验收 | **NOT RUN**（仅有 curl/真实 socket 测试） |
+| 真实协议 Reality/Hysteria2 → 正式服务 | **NOT RUN** |
+| Systemd / installer / 默认切换 / 升级回滚 | **NOT RUN**（B3） |
+| 组件发布 | **NOT RUN**（B3） |
+| 优雅关停（Linux SIGTERM） | **NOT RUN**（Windows 强制终止） |
+
+---
+
+## 8. 约束
+
+`PRODUCTION HOLD` / `R1 HOLD` / `singbox_api DISABLED` / `P1-10 FAIL-NOT PROVEN` / `UM-F DEFERRED` / `UM-E G1A-C1..C3` / Issue #127 OPEN / PR #146 Draft —— 全部保持。未接触真实生产服务器，未申请付费资源，未改前端，未删旧 Python 运行时代码。

@@ -122,6 +122,12 @@ type Deps struct {
 	// than saying so.
 	Recovery Handler
 
+	// Stream writes the server-sent-events answer. It exists as a separate shape
+	// because a stream cannot be a Response: the handler owns the connection until
+	// the client leaves or the session is revoked. It runs AFTER the session gate
+	// and receives the session it is required to revalidate. nil answers 503.
+	Stream func(writer http.ResponseWriter, request *http.Request, session *Session)
+
 	// Version is echoed by the session endpoint.
 	Version string
 	// RemoteMode decides the Secure flag on the session cookie.
@@ -243,6 +249,19 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 			s.writeJSON(writer, 401, map[string]string{"error": "login required"})
 			return
 		}
+	}
+
+	// The stream route leaves the request pipeline here: its answer owns the
+	// connection until the client leaves or the session is revoked, which cannot be
+	// expressed as a Response. Everything above (framing, whitelist, session) has
+	// already run, so a stream can never outlive the gates that admitted it.
+	if path == StreamPath {
+		if s.deps.Stream == nil {
+			s.writeJSON(writer, 503, map[string]string{"error": "not available"})
+			return
+		}
+		s.deps.Stream(writer, request, inbound.Session)
+		return
 	}
 
 	// 8. CSRF.

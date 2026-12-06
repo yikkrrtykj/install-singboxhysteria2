@@ -665,3 +665,56 @@ func TestExpiredCookieIsCleared(t *testing.T) {
 		}
 	}
 }
+
+// -- the SSE stream -----------------------------------------------------------------
+
+// TestStreamRouteReachesTheWriter pins that the stream is handed to the dedicated
+// writer after the session gate, with the session it must revalidate.
+func TestStreamRouteReachesTheWriter(t *testing.T) {
+	deps := testDeps()
+	called := false
+	deps.Stream = func(writer http.ResponseWriter, request *http.Request,
+		session *Session) {
+		called = true
+		if session == nil || session.Token != "good" {
+			t.Errorf("stream got session %+v", session)
+		}
+		writer.Header().Set("Content-Type", "text/event-stream")
+		writer.WriteHeader(200)
+		_, _ = io.WriteString(writer, "retry: 3000\n\n")
+	}
+	recorder := serve(t, deps, authed(get(StreamPath)))
+	if !called {
+		t.Fatal("the stream writer was not called")
+	}
+	if recorder.Code != 200 {
+		t.Fatalf("status = %d", recorder.Code)
+	}
+	if recorder.Body.String() != "retry: 3000\n\n" {
+		t.Fatalf("body = %q", recorder.Body.String())
+	}
+}
+
+// TestStreamRequiresTheSessionGate pins that the stream is not a way around the
+// session: the pipeline refuses before the writer runs.
+func TestStreamRequiresTheSessionGate(t *testing.T) {
+	deps := testDeps()
+	deps.Stream = func(http.ResponseWriter, *http.Request, *Session) {
+		t.Error("the stream writer ran for an anonymous request")
+	}
+	recorder := serve(t, deps, get(StreamPath))
+	if recorder.Code != 401 {
+		t.Fatalf("status = %d, want 401", recorder.Code)
+	}
+}
+
+// TestStreamWithoutAWriterAnswers503 pins the unmounted answer.
+func TestStreamWithoutAWriterAnswers503(t *testing.T) {
+	recorder := serve(t, testDeps(), authed(get(StreamPath)))
+	if recorder.Code != 503 {
+		t.Fatalf("status = %d, want 503", recorder.Code)
+	}
+	if got := errorField(t, recorder); got != "not available" {
+		t.Fatalf("error = %q", got)
+	}
+}

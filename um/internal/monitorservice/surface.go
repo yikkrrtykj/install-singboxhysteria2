@@ -31,6 +31,7 @@ import (
 	"crypto/subtle"
 	"io"
 	"io/fs"
+	"net/http"
 	"strconv"
 	"time"
 
@@ -114,6 +115,12 @@ func BuildSurface(components *Components, options SurfaceOptions) *monitorweb.Se
 				_ monitorweb.Gated) monitorweb.Response {
 				return auth.recoveryResponse(inbound)
 			}
+		}
+	}
+	if components != nil {
+		deps.Stream = func(writer http.ResponseWriter, request *http.Request,
+			session *monitorweb.Session) {
+			streamSnapshot(writer, request, components, options.Auth, session)
 		}
 	}
 	mountSession(deps.Handlers, components, options.Auth, options.Version)

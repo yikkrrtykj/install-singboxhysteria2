@@ -9,7 +9,9 @@ package monitorservice
 // like a browser's would.
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -18,6 +20,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/monitorweb"
 )
@@ -240,4 +243,75 @@ func mustParse(t *testing.T, raw string) *url.URL {
 		t.Fatal(err)
 	}
 	return parsed
+}
+
+// TestLiveStreamSendsSnapshotEvents pins the SSE contract over a real socket: the
+// retry preamble, then one `event: snapshot` frame carrying the broker's exact bytes.
+func TestLiveStreamSendsSnapshotEvents(t *testing.T) {
+	_, server := liveSurface(t)
+	client := clientWithJar(t)
+	if status, _, _ := doJSON(t, client, "POST", server.URL+"/api/v1/login",
+		`{"password": "correct horse battery"}`, nil); status != 200 {
+		t.Fatalf("login status = %d", status)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, "GET",
+		server.URL+monitorweb.StreamPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != 200 {
+		t.Fatalf("stream status = %d", response.StatusCode)
+	}
+	if contentType := response.Header.Get("Content-Type"); contentType != "text/event-stream" {
+		t.Fatalf("Content-Type = %q", contentType)
+	}
+
+	reader := bufio.NewReader(response.Body)
+	preamble, err := reader.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preamble != "retry: 3000\n" {
+		t.Fatalf("preamble = %q", preamble)
+	}
+	// The first frame arrives on the next publication tick.
+	event := ""
+	for event != "event: snapshot\n" {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("waiting for a snapshot frame: %v", err)
+		}
+		if strings.HasPrefix(line, "event: ") {
+			event = line
+		}
+	}
+	data, err := reader.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(data, "data: {") {
+		t.Fatalf("frame data = %q", data)
+	}
+	if !strings.Contains(data, `"snapshot_version"`) {
+		t.Fatalf("frame does not carry the snapshot document: %q", data[:80])
+	}
+}
+
+// TestLiveAnonymousStreamIsRefused pins that SSE is session-gated like every other
+// read: an EventSource reconnect after logout must land on 401, never on a stream.
+func TestLiveAnonymousStreamIsRefused(t *testing.T) {
+	_, server := liveSurface(t)
+	client := clientWithJar(t)
+	status, payload, _ := doJSON(t, client, "GET", server.URL+monitorweb.StreamPath, "", nil)
+	if status != 401 || payload["error"] != "login required" {
+		t.Fatalf("status = %d (%v)", status, payload)
+	}
 }

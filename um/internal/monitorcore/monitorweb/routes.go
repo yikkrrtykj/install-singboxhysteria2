@@ -63,6 +63,13 @@ const RemoteIngestPath = "/api/v1/remote-probes/ingest"
 // behind the whitelist gate.
 const RecoveryPath = "/api/v1/recovery"
 
+// StreamPath is the dashboard's server-sent-events route.
+//
+// It is a read route whose answer is a stream rather than a document, so it is handed
+// to the pipeline's stream writer after the session gate instead of to a handler that
+// returns a Response.
+const StreamPath = "/api/v1/stream"
+
 // The closed error tokens the INGEST route answers with. The probe wire's response
 // vocabulary is published and one-token answers are what it documents.
 const (
