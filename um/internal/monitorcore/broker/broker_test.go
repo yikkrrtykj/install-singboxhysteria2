@@ -191,9 +191,22 @@ func TestHealthFileHasExactKeySet(t *testing.T) {
 		return err == nil
 	})
 
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read health file: %v", err)
+	// On Windows a reader without FILE_SHARE_DELETE can collide with the
+	// publisher's atomic rename for one tick. The property under test is the
+	// document's KEY SET, not the sharing model, so a short retry is the honest
+	// way to observe it on a development host; Linux has no such collision.
+	var raw []byte
+	var err error
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		raw, err = os.ReadFile(path)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("read health file: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if !strings.HasSuffix(string(raw), "\n") {
 		t.Fatal("the health record must end with a newline, like the oracle's json.dump")

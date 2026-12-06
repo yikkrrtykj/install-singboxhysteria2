@@ -14,7 +14,7 @@
 |---|---|
 | 分支 | `codex/um-g2b-monitor-service` |
 | 上游 main | `e1648f25859d41fd0f4643bf3bbf98e102507684`（#145 合并提交） |
-| 本 checkpoint HEAD | `8f1eda0a`（CI 修复提交；实现提交见下） |
+| 本 checkpoint HEAD | `ff781a85`（管理面读/写/导出切片；提交见下） |
 | 工作树 | `sinbox-g2b` |
 | 提交身份 | `yikkrrtykj <152189277+yikkrrtykj@users.noreply.github.com>` |
 
@@ -26,6 +26,10 @@
 | `a37eb731` | `monitorauth`（scrypt / auth.json / 会话 / step-up / 限速）；access.json 真实 schema 与可变白名单；cookie 与拒绝词汇对齐 |
 | `3f136a97` | 真实监听器；auth 家族 8 条路由；静态 shell；真实 socket 验收 |
 | `8f1eda0a` | CI 依赖 allow-list 纳入 `x/crypto/{scrypt,pbkdf2}` |
+| `3f131ee2` | sbox-cm AF_UNIX RPC 客户端、TTL/单飞/熔断 broker、management 读投影 |
+| `c09d0c62` | client.add/delete 与 management activate/deactivate |
+| `3ff9090d` | gofmt 尾行修复（CI 实测） |
+| `ff781a85` | client.export 以真实附件返回；pipeline 支持 raw 响应 |
 
 ---
 
@@ -115,11 +119,11 @@ G2-A 的 history / host evidence / probe 存储继续由既有测试覆盖；本
 
 | 项 | 状态 |
 |---|---|
-| management RPC / `um-config-txn` privileged worker | **NOT MOUNTED**（503） |
+| management RPC / `um-config-txn` privileged worker | **读取与 add/delete/activate/deactivate/export 已挂载**（§9）；P6 与 remote ingest 仍未挂载 |
 | P6 / quality / Windows bundle / artifact download | **NOT MOUNTED**（503） |
 | `POST /api/v1/remote-probes/ingest` 机器认证 | **NOT MOUNTED**（503） |
 | `/api/v1/stream`（SSE） | **NOT MOUNTED**（503）；前端实时视图不可用 |
-| `/api/v1/diagnostics/timeline`、`/clients/convergence` 投影 | 路由可达，**503 NOT MOUNTED** |
+| `/api/v1/diagnostics/timeline` 投影 | 路由可达，**503 NOT MOUNTED** |
 | incident 读族错误文本对齐 | **NOT DONE**（§2.1） |
 | SQLite 隔离接管 8 步 | **NOT RUN** |
 | CPython 3.12/3.14 地址判定差分 | **NOT RUN**（本机仅 3.13.15） |
@@ -135,3 +139,46 @@ G2-A 的 history / host evidence / probe 存储继续由既有测试覆盖；本
 ## 8. 约束
 
 `PRODUCTION HOLD` / `R1 HOLD` / `singbox_api DISABLED` / `P1-10 FAIL-NOT PROVEN` / `UM-F DEFERRED` / `UM-E G1A-C1..C3` / Issue #127 OPEN / PR #146 Draft —— 全部保持。未接触真实生产服务器，未申请付费资源，未改前端，未删旧 Python 运行时代码。
+---
+
+## 9. B2 追加进度：管理面（`3f131ee2` → `ff781a85`）
+
+### 9.1 传输与 broker
+
+| 包 | 内容 |
+|---|---|
+| `monitorcore/e3rpc` | AF_UNIX、每连接一次请求、4-byte 大端长度帧、per-op caller budget、无重试；`connect/send/read/frame` 四阶段，只有 `connect` 是确定未派发 |
+| `monitorcore/e3broker` | status/list TTL 缓存、单飞、熔断（3 次失败/10s）、helper verdict 不触发熔断、generation epoch 使在飞快照不得回填、fresh-only 可写判定、client.export 的严格前置门 |
+
+测试使用**真实 unix socket**覆盖帧、预算、peer close、非法帧长、超大请求与 verdict 语义。
+
+### 9.2 HTTP 面
+
+| 路由 | 状态 |
+|---|---|
+| `GET /api/v1/management/status` | 200/423/503 等按 helper verdict 表；`data` 经 deny-by-default 白名单（`lock.path`、helper build 细节、`backup` 均不出现） |
+| `GET /api/v1/clients` | 同上；行只保留 `name/protocols/reserved/mutable/source` |
+| `GET /api/v1/clients/convergence` | 强制刷新 status+list，all-or-nothing |
+| `POST /api/v1/clients/add` | session+CSRF；Idempotency-Key header-only；name 正则；`legacy` 保留；确认成功后失效缓存 |
+| `POST /api/v1/clients/delete` | + step-up；`confirm == name`；**fresh list 前置**，缺失即 404，未 fresh 即 503 且不派发 |
+| `POST /api/v1/management/activate|deactivate` | + step-up；无 payload；post-send 失败 504 `result_unknown` + recovery 指引 |
+| `POST /api/v1/clients/export` | + step-up；body 恰好 `{"name"}`；无 Idempotency-Key；48 KiB 上限；`application/x-yaml` 附件，安全头保留 |
+
+`management_active` 在 session probe 中改为 broker 的 **fresh-only** 判定。
+
+### 9.3 又一处真实缺陷
+
+**`Broker.Stop` 不 join goroutine**：关闭 stopCh 后立即返回，`Running()` 在最多一个 poll 周期内仍为 true，服务可能已在 broker 仍在 publish 时关闭 history store 与 export writer。CI 的 `linux-race` 车道在 `7d6047e9` 上以 `TestStopStopsTheBrokerBeforeTheStore` 失败**实际复现**了它。修法：Start 为两个 goroutine 派生可取消 ctx，Stop 取消并 `done.Wait()`（每次 Stop 都等待）；新增 3 项 join 测试。
+
+### 9.4 CI 实测
+
+| 项 | 结果 |
+|---|---|
+| `7d6047e9` `UM-G2-A Go Monitor Core` | **FAIL**：`gofmt` 要求 `monitorauth/recovery.go` 尾行换行；`3ff9090d` 修复 |
+| `7d6047e9` `Unified Monitor Go` (linux-race) | **FAIL**：上述 `Broker.Stop` 缺陷；`3f131ee2` 修复 |
+| 其余 7 条 lane | `success` |
+| `ff781a85` 的 runs | GitHub 侧持续排队；最新 head 结果以 PR #146 Checks 为准 |
+
+### 9.5 仍未挂载
+
+P6 8 条（probe enroll/revoke/resume/list、bundle、windows download/bundle、quality bundle）、`POST /api/v1/remote-probes/ingest`、`/api/v1/diagnostics/timeline` 投影、incident presenter/remote evidence、markers POST 与 incidents rearm。均答 503，不伪造。
