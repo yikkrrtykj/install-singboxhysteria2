@@ -274,7 +274,7 @@ P6 8 条（probe enroll/revoke/resume/list、bundle、windows download/bundle、
 
 - 恰好一个 subject（`incident_id` 或 `marker_id`）；两者/全无/非规范 id → 400 `invalid_subject`；
 - 窗口由 **SERVER** 派生：incident 的 analysis span，或 marker 的 ±900s（下界截 0）；旧的 `?start=&end=` 现在为 `invalid_subject`，调用方不能自选窗口；
-- section 使用 oracle 的 5 名闭集；store 目前回答 3 个，其余为闭合拒绝而非空 section；
+- section 使用 oracle 的 5 名闭集；store 的 `classifierSections` 已为全部 5 个节提供读取规格（samples / device_states / probe_rows / journal_events / audit），此处没有"只支持 3 个"的限制；
 - 缺失 subject → 404 `incident_not_found` / `marker_not_found`；存储失败 → 503 `evidence unavailable`；
 - 响应含 subject/section/window/rows/truncated/retention_cutoff_epoch。
 
