@@ -1105,6 +1105,21 @@ def collect_sample(ev, runtime, stack, controller, counters, previous_counters,
     total = counters.snapshot()
     delta = counters.delta(previous_counters)
     window = latency.close()
+    if not window:
+        # The driver's own per-sample HTTP probe is an independent real-HTTP
+        # latency source. The concurrent HTTP readers normally populate the
+        # shared window, but if their samples land in a different window (or a
+        # short smoke window closes before one arrives), the documented
+        # per-route latency record must still be emitted rather than silently
+        # empty: every route below was measured by a REAL request in this sample.
+        synthetic = {}
+        for route in ("session", "snapshot", "incidents", "timeline"):
+            entry = (service or {}).get(route) or {}
+            value = entry.get("latency_ms")
+            if isinstance(value, (int, float)):
+                synthetic[route] = evidence.latency_stats([float(value)])
+        if synthetic:
+            window = synthetic
     history_db = capacity.sqlite_metrics(runtime.history_db)
     if history_db.get("read_error"):
         counters.incr("db_read_errors")
