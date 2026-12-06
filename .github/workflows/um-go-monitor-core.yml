@@ -289,8 +289,15 @@ jobs:
           #                     reached through modernc.org/libc on Linux only, which
           #                     is why the audit must be read on the target platform:
           #                     it does not appear in a Windows `go list -deps`.
-          #   golang.org/x/...  the OS shims it needs
-          allowed='^(github\.com/yikkrrtykj/install-singboxhysteria2/um|modernc\.org/(sqlite|libc|mathutil|memory)|github\.com/(google/uuid|remyoudompheng/bigfft|dustin/go-humanize|ncruces/go-strftime|mattn/go-isatty)|golang\.org/x/(sys|exp))'
+          #   golang.org/x/sys, x/exp
+          #                     the OS shims the SQLite driver needs
+          #   golang.org/x/crypto/{scrypt,pbkdf2}
+          #                     the Monitor auth KDF. auth.json stores scrypt records
+          #                     and the Python AuthStore must keep verifying them after
+          #                     the cutover, so the algorithm is a wire contract, not a
+          #                     choice: scrypt is reviewed here, pbkdf2 is its internal
+          #                     building block.
+          allowed='^(github\.com/yikkrrtykj/install-singboxhysteria2/um|modernc\.org/(sqlite|libc|mathutil|memory)|github\.com/(google/uuid|remyoudompheng/bigfft|dustin/go-humanize|ncruces/go-strftime|mattn/go-isatty)|golang\.org/x/(sys|exp|crypto/(scrypt|pbkdf2)))'
           go list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' \
             ./internal/monitorcore/... ./cmd/um-monitor-core-lab \
             | grep -v '^$' | sort -u > "$RUNNER_TEMP/deps.txt"
