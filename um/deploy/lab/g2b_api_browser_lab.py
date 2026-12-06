@@ -86,6 +86,22 @@ sys.path[:0] = [
     str(ROOT / 'tools'),
 ]
 
+
+def git_head() -> str:
+    """The commit actually checked out, so the evidence names the tested tree."""
+    try:
+        return subprocess.check_output(
+            ['git', '-C', str(ROOT), 'rev-parse', 'HEAD'],
+            text=True, stderr=subprocess.DEVNULL).strip()
+    except Exception:  # noqa: BLE001 - evidence field, never a stage result
+        return ''
+
+
+def evidence_head() -> str:
+    """The head the evidence claims: the checked-out commit, env as fallback."""
+    return git_head() or os.environ.get('G2B_HEAD', '').strip()
+
+
 # ---------------------------------------------------------------- fixed facts --
 
 SERVICE_USER = 'sboxweb'
@@ -191,7 +207,8 @@ class Lane:
     def save(self, name='report.json'):
         payload = {
             'mode': self.mode,
-            'head': os.environ.get('G2B_HEAD', ''),
+            'head': evidence_head(),
+            'head_env': os.environ.get('G2B_HEAD', '').strip(),
             'started_at': self.started,
             'seconds': round(time.time() - self.started, 3),
             'ok': self.ok(),
@@ -1825,7 +1842,8 @@ def mode_api_parity(lane, args):
             results = real_operations(lane, auth, anonymous, args.port,
                                       args.artifacts, oracle)
         matrix = {
-            'head': os.environ.get('G2B_HEAD', ''),
+            'head': evidence_head(),
+            'head_env': os.environ.get('G2B_HEAD', '').strip(),
             'oracle_source': str(SERVER_PY),
             'go_source': [str(DISPATCH_GO), str(ROUTES_GO)],
             'extracted_constants': {
@@ -2092,10 +2110,17 @@ def mode_browser(lane, args):
         lane.check('zero uncaught page errors',
                    report.get('page_errors') == [], report.get('page_errors'))
         known = report.get('known_console_findings') or []
-        lane.check('known console finding is the registered CSP inline-style '
-                   'defect of the unmodified shell',
-                   all('Refused to apply inline style' in
-                       (entry.get('text') or '') for entry in known),
+        # Exactly ONE registered finding, with the exact CSP sentence. The shell
+        # ships one inline style attribute that the reviewed CSP blocks; UI is out
+        # of scope for this round. A second/different finding is an unexpected
+        # console error, and ZERO findings means the registered defect changed
+        # (or the CSP regressed differently) -- both fail, so the classification
+        # can never hide a new browser error.
+        lane.check('exactly one registered CSP inline-style finding (the '
+                   'unmodified shell\'s known inline style)',
+                   len(known) == 1 and
+                   'Refused to apply inline style' in
+                   ((known[0] or {}).get('text') or ''),
                    known)
         (artifacts / 'known-console-findings.json').write_text(
             json.dumps(known, indent=2) + '\n', encoding='utf-8')
@@ -2255,6 +2280,12 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    expected_head = os.environ.get('G2B_HEAD', '').strip()
+    actual_head = git_head()
+    if expected_head and actual_head and expected_head != actual_head:
+        print('EVIDENCE HEAD MISMATCH: dispatched %s but checkout is %s; the '
+              'lane would label the wrong tree' % (expected_head, actual_head))
+        return 3
     lane = Lane(args.mode, args.artifacts)
     try:
         if args.mode == 'api-parity':
