@@ -329,6 +329,30 @@ def wait_until(predicate, timeout, description):
 
 # ------------------------------------------------------------------- authority
 
+ORACLE_ROOT = Path('/usr/local/libexec/g2b-business/monitor-v2')
+
+
+def install_oracle_copy():
+    """Copy the Python oracle modules where the monitor identity can read them.
+
+    The checkout lives under the runner's private home, which sboxweb cannot
+    traverse. The oracle-side store/registry verifications must run as the same
+    identity that owns the SQLite files, so the modules are published read-only at
+    a root-owned 0755 path.
+    """
+    if ORACLE_ROOT.exists():
+        shutil.rmtree(ORACLE_ROOT)
+    shutil.copytree(ROOT / 'monitor-v2', ORACLE_ROOT)
+    for path in [ORACLE_ROOT, *ORACLE_ROOT.rglob('*')]:
+        meta = os.lstat(path)
+        if stat.S_ISDIR(meta.st_mode):
+            os.chmod(path, 0o755)
+            os.chown(path, 0, 0)
+        elif stat.S_ISREG(meta.st_mode):
+            os.chmod(path, 0o644)
+            os.chown(path, 0, 0)
+
+
 def install_helper(engine_bin):
     """Install the REAL sbox-cm daemon/worker at the product's fixed paths."""
     HELPER_DIR.mkdir(parents=True, exist_ok=True)
@@ -549,7 +573,7 @@ def publish_quality_release(agent_dir):
     QUALITY_RECEIVER.parent.mkdir(parents=True, exist_ok=True)
     if QUALITY_RECEIVER.exists():
         shutil.rmtree(QUALITY_RECEIVER)
-    persistent.init(str(QUALITY_RECEIVER), '127.0.0.1', port)
+    persistent.init(QUALITY_RECEIVER, '127.0.0.1', port)
     receiver = {'server': None, 'thread': None}
 
     def restart():
@@ -557,9 +581,9 @@ def publish_quality_release(agent_dir):
             receiver['server'].shutdown()
             receiver['server'].server_close()
             receiver['thread'].join(3)
-        value = persistent.config(str(QUALITY_RECEIVER))
+        value = persistent.config(QUALITY_RECEIVER)
         context = persistent.validate_leaf(
-            str(QUALITY_RECEIVER), QUALITY_RECEIVER / 'server-cert.pem')
+            QUALITY_RECEIVER, QUALITY_RECEIVER / 'server-cert.pem')
         from quality_failover.receiver import Server
         receiver['server'] = Server(
             ('127.0.0.1', value['port']), value['token'], context,
@@ -721,6 +745,7 @@ class Lane:
                 os.chmod(target, 0o755)
             self.monitor_bin = runtime / self.monitor_bin.name
             self.engine_bin = runtime / self.engine_bin.name
+            install_oracle_copy()
             install_helper(self.engine_bin)
             self.manifest, self.agent = build_and_install_artifact()
             installed, installed_agent = read_artifact_installed()
@@ -798,7 +823,7 @@ class Lane:
                 'sys.path.insert(0,%r)\n'
                 'from web.e3rpc import E3RpcClient\n'
                 'print(E3RpcClient(sys.argv[1]).call("management.status"))\n'
-            ) % str(ROOT / 'monitor-v2')
+            ) % str(ORACLE_ROOT)
             result = monitor_run(
                 [sys.executable, '-I', '-c', oracle, str(SOCKET_PATH)],
                 timeout=30)
@@ -830,13 +855,13 @@ class Lane:
             from remote_probe import payload
             body = b'{}'
             sent = int(time.time())
-            run = os.urandom(16).hex()
+            probe_run = os.urandom(16).hex()
             signature = payload.sign(bytes.fromhex(row['secret']),
-                                     row['probe_id'], sent, run, 1, body)
+                                     row['probe_id'], sent, probe_run, 1, body)
             status, headers, raw = Session().request(
                 'POST', '/api/v1/remote-probes/ingest', body,
                 cookie=False, csrf=False,
-                headers=payload.headers(row['probe_id'], sent, run, 1,
+                headers=payload.headers(row['probe_id'], sent, probe_run, 1,
                                         signature))
             print('== live-proof answer: status=%r body=%r headers=%r' % (
                 status, raw[:400], headers), flush=True)
@@ -1356,7 +1381,7 @@ class Lane:
             'print(json.dumps({"status":status,"run":run,'
             '"receipts":receipts},default=str))\n'
             'store.close()\n'
-        ) % (str(ROOT / 'monitor-v2'), str(MONITOR_DATA),
+        ) % (str(ORACLE_ROOT), str(MONITOR_DATA),
              self.ledger['records'][0]['probe_id'], self.run,
              self.ledger['records'][0]['probe_id'], self.run,
              expect_run_max_seq + 1)
