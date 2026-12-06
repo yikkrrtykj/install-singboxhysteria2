@@ -294,3 +294,22 @@ P6 8 条（probe enroll/revoke/resume/list、bundle、windows download/bundle、
 验证：`monitorweb` + `monitorservice` 全绿；三个新包 `go build`/`go vet`/`go test` 通过；Python 差分/oracle 测试在解释器可用时通过（presenter 58/36 bitsets、32 summary、34 remote cases；remoteprobe Python→Go→Python 三进程互操作；p6 canonical JSON/ZIP 差分）。
 
 P6 接线（8 条路由的附件/错误/registry/RPC 语义）是下一步 Checkpoint B 的剩余部分；真实浏览器、真实协议、数据面性能与 Linux shutdown 仍为 NOT RUN。
+
+---
+
+## 16. P6 八条路由接线（`19eab7f6` / `d3289f79`）
+
+8 条 P6 路由全部挂载，按 oracle 顺序：闭集 schema → 单一 bundle slot → fresh management gate → artifact/publication 读取 → 凭证 RPC。
+
+- probe.list/enroll/revoke/resume：严格 key 集、name/probe_id/cursor 语法、保留名、仅 enroll 需要 Idempotency-Key；public device 投影逐字段校验，畸形 helper 行返回 `E_P6_BUNDLE` 而不回显；
+- client.bundle：artifact → `client.bundle` RPC → `AssembleBundle`，附件头由 p6 包给出；
+- windows.download：artifact → immutable release，按 manifest size 输出并带 scope 头；
+- windows.bundle：额外 `RequireClientPackage` + 有界组合包；
+- quality.bundle：held recipient → RPC → `PackageQuality`；
+- 错误映射：`BrokerUnavailable` → 503 `e3_unavailable`；connect 阶段 → 503；其后阶段 → 504 `result_unknown`；helper/p6 code → P6 错误表；slot 冲突 → 429 `bundle_busy`。
+
+同时修复本分支引入的 CI 回归：Remote Probes store 在 POSIX 要求 0600，0400 库必须按 unsafe-DB **拒绝且不改文件**；原测试错误地期望打开成功（仅在 Windows 跳过 chmod 时通过）。
+
+验证：monitorservice + monitorweb 全绿；P6 成功路径已通过真实 broker/pipeline 测试（probe 四路由）；`client.bundle` 在无 artifact 时返回 `E_P6_ARTIFACT` 且不派发 RPC。bundle/windows/quality 的 root-owned artifact 成功路径未在本机执行（Windows 无 POSIX authority fixture）。
+
+仍未执行：完整 API parity 矩阵、CPython 3.10/3.12、浏览器、真实协议、数据面 ≥60min、Linux shutdown、独立审查。exact-head CI 对 `19eab7f6`/`d3289f79` 仍在排队。
