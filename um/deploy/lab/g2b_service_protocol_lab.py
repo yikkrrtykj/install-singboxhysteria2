@@ -845,6 +845,25 @@ class PostgresRig:
         }
 
     # -- queries ----------------------------------------------------------
+    def runtime_privileges(self) -> list:
+        """The serving role's real privileges, so a 503 has a diagnosable cause."""
+        sql = (
+            "SELECT c.relname, "
+            "has_table_privilege('umc_runtime', c.oid, 'SELECT')::text, "
+            "has_table_privilege('umc_runtime', c.oid, 'INSERT')::text, "
+            "has_table_privilege('umc_runtime', c.oid, 'UPDATE')::text "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = 'public' AND c.relkind IN ('r','p') "
+            "ORDER BY c.relname")
+        raw = self.psql(self.db_admin_dsn, sql=sql)
+        rows = []
+        for line in raw.splitlines():
+            parts = line.split("|")
+            if len(parts) == 4:
+                rows.append({"table": parts[0], "select": parts[1],
+                             "insert": parts[2], "update": parts[3]})
+        return rows
+
     def schema_version(self) -> int:
         present = self.psql(
             self.db_admin_dsn,
@@ -2609,10 +2628,33 @@ def stage_center_postgres_compat(run: ServiceLab) -> dict:
             % (sessions,))
     run.evidence_json("postgres/runtime-sessions.json", sessions)
 
+    privileges = center.pg.runtime_privileges()
+    run.evidence_json("postgres/runtime-privileges.json", privileges)
+    by_table = {row["table"]: row for row in privileges}
+    missing = [name for name in
+               ("traffic_observation_reports", "traffic_observations",
+                "traffic_observation_buckets", "nodes", "umc_sessions")
+               if name in by_table and by_table[name]["insert"] != "true"]
+    require(not missing,
+            "the serving role umc_runtime has no INSERT on %r; the Center's "
+            "rev-7 ingest cannot store a report. privileges=%r"
+            % (missing, by_table))
+
     setup = center.configure_and_enroll()
     bootstrap = center.run_agent_once("bootstrap-rev5")
     export_before_agent = _wait_export_lower_bounds(run)
-    observation = center.run_agent_once("rev7-observation")
+    try:
+        observation = center.run_agent_once("rev7-observation")
+    except StageFailure as exc:
+        tail = ""
+        if getattr(center, "proc", None) is not None:
+            try:
+                tail = center.proc.log_tail(4000)
+            except Exception:  # noqa: BLE001 - diagnostics never mask the error
+                tail = ""
+        raise StageFailure(
+            "%s\ncenter log tail:\n%s\nruntime privileges:\n%r"
+            % (exc, tail, by_table)) from exc
     document = center.wait_fresh_observation(
         export_before_agent["source_epoch"], timeout=180)
 
