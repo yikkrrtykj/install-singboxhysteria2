@@ -55,6 +55,14 @@ const (
 // definition rather than a literal repeated in the dispatcher and the handler.
 const RemoteIngestPath = "/api/v1/remote-probes/ingest"
 
+// RecoveryPath is the recovery API's single route.
+//
+// It is the second half of the SINGLE whitelist exception: a locked-out operator has
+// to be able to reach the recovery shell AND submit the recovery key without already
+// being on the whitelist. Everything else -- including the rest of `/api/v1` -- stays
+// behind the whitelist gate.
+const RecoveryPath = "/api/v1/recovery"
+
 // The closed error tokens the INGEST route answers with. The probe wire's response
 // vocabulary is published and one-token answers are what it documents.
 const (

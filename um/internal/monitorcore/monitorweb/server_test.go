@@ -13,6 +13,7 @@ package monitorweb
 // nothing.
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -74,7 +75,7 @@ func post(path string, body io.Reader) *http.Request {
 
 // authed adds a valid session cookie and CSRF token.
 func authed(request *http.Request) *http.Request {
-	request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "good"})
+	request.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "good"})
 	request.Header.Set("X-CSRF-Token", "csrf")
 	return request
 }
@@ -253,20 +254,20 @@ func TestSessionRunsBeforeCSRF(t *testing.T) {
 	}
 }
 
-// TestCSRFRunsBeforeStepUp pins that a missing CSRF token answers 403 "csrf token
-// required" even though step-up would also fail. The CSRF token is the cheaper check
+// TestCSRFRunsBeforeStepUp pins that a missing CSRF token answers 403 "missing or
+// invalid CSRF token" even though step-up would also fail. The CSRF token is the cheaper check
 // and the one whose absence means the request did not come from the page at all.
 func TestCSRFRunsBeforeStepUp(t *testing.T) {
 	deps := testDeps()
 	deps.CheckStepUp = func(*Session) bool { return false }
 	request := post("/api/v1/clients/delete", strings.NewReader("{}"))
-	request.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "good"})
+	request.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "good"})
 
 	recorder := serve(t, deps, request)
 	if recorder.Code != 403 {
 		t.Fatalf("status = %d, want 403", recorder.Code)
 	}
-	if got := errorField(t, recorder); got != "csrf token required" {
+	if got := errorField(t, recorder); got != "missing or invalid CSRF token" {
 		t.Fatalf("error = %q, want the CSRF refusal", got)
 	}
 }
@@ -278,10 +279,10 @@ func TestStepUpRunsLast(t *testing.T) {
 	deps.CheckStepUp = func(*Session) bool { return false }
 	recorder := serve(t, deps, authed(post("/api/v1/clients/delete",
 		strings.NewReader("{}"))))
-	if recorder.Code != 403 {
-		t.Fatalf("status = %d, want 403", recorder.Code)
+	if recorder.Code != 401 {
+		t.Fatalf("status = %d, want 401 (the oracle sends the caller back to login)", recorder.Code)
 	}
-	if got := errorField(t, recorder); got != "step-up required" {
+	if got := errorField(t, recorder); got != "reauth_required" {
 		t.Fatalf("error = %q, want the step-up refusal", got)
 	}
 }
@@ -417,15 +418,19 @@ func TestUnmountedPlaneAnswers503(t *testing.T) {
 	}
 }
 
-// TestMissingAuthPlaneAnswers503 pins that a monitor with no auth configured refuses
-// session routes with 503, not 401. There is no credential that would work, so
-// inviting the caller to authenticate would be a lie.
-func TestMissingAuthPlaneAnswers503(t *testing.T) {
+// TestMissingAuthPlaneAnswersLoginRequired pins the oracle shape for a monitor with no
+// auth plane: the session gate still answers 401 "login required", because there is no
+// credential that would work and the login page is the only place that can say so. 503
+// is reserved for a route whose PLANE is not mounted.
+func TestMissingAuthPlaneAnswersLoginRequired(t *testing.T) {
 	deps := testDeps()
 	deps.SessionFrom = nil
 	recorder := serve(t, deps, authed(get("/api/v1/snapshot")))
-	if recorder.Code != 503 {
-		t.Fatalf("status = %d, want 503", recorder.Code)
+	if recorder.Code != 401 {
+		t.Fatalf("status = %d, want 401", recorder.Code)
+	}
+	if got := errorField(t, recorder); got != "login required" {
+		t.Fatalf("error = %q", got)
 	}
 }
 
@@ -440,7 +445,7 @@ func TestExpiredSessionClearsTheCookie(t *testing.T) {
 	}
 	cleared := false
 	for _, header := range recorder.Header().Values("Set-Cookie") {
-		if strings.Contains(header, sessionCookieName+"=;") &&
+		if strings.Contains(header, SessionCookieName+"=;") &&
 			strings.Contains(header, "Max-Age=0") {
 			cleared = true
 		}
@@ -539,5 +544,124 @@ func TestHandlerCannotSeeARefusedSession(t *testing.T) {
 	}
 	if called {
 		t.Fatal("the handler ran for a request whose session gate refused")
+	}
+}
+
+// -- the recovery API exemption -----------------------------------------------------
+
+// TestRecoveryAPIRunsBeforeTheWhitelist pins the second half of the exemption: a
+// locked-out operator can SUBMIT the key, not only load the shell. The handler sees the
+// socket peer address, because the recovery flow adds exactly that address and no
+// caller-supplied one.
+func TestRecoveryAPIRunsBeforeTheWhitelist(t *testing.T) {
+	deps := testDeps()
+	deps.Allowed = func(string) bool { return false }
+	var seenRemote string
+	var seenBody []byte
+	deps.Recovery = func(inbound *Inbound, gate Gated) Response {
+		seenRemote = inbound.Remote
+		seenBody = inbound.Body
+		if gate.Operation != "recovery.add" {
+			t.Errorf("operation = %q", gate.Operation)
+		}
+		return Response{Status: 200, Payload: map[string]string{"status": "ok"}}
+	}
+	request := post(RecoveryPath, strings.NewReader(`{"key":"k"}`))
+	request.RemoteAddr = "203.0.113.9:5000"
+
+	recorder := serve(t, deps, request)
+	if recorder.Code != 200 {
+		t.Fatalf("status = %d (%s)", recorder.Code, recorder.Body.String())
+	}
+	if seenRemote != "203.0.113.9" {
+		t.Fatalf("handler saw remote %q", seenRemote)
+	}
+	if string(seenBody) != `{"key":"k"}` {
+		t.Fatalf("handler saw body %q", seenBody)
+	}
+}
+
+// TestRecoveryAPIWithoutHandlerAnswers503 pins the honest answer for a monitor that
+// does not mount the recovery plane: "not available", not a 404 that reads like a
+// missing endpoint.
+func TestRecoveryAPIWithoutHandlerAnswers503(t *testing.T) {
+	recorder := serve(t, testDeps(), post(RecoveryPath, strings.NewReader(`{}`)))
+	if recorder.Code != 503 {
+		t.Fatalf("status = %d, want 503", recorder.Code)
+	}
+	if got := errorField(t, recorder); got != "not available" {
+		t.Fatalf("error = %q", got)
+	}
+}
+
+// TestRecoveryAPIBodyIsBounded pins that the exemption does not lift the framing bound.
+func TestRecoveryAPIBodyIsBounded(t *testing.T) {
+	deps := testDeps()
+	deps.Recovery = func(*Inbound, Gated) Response {
+		t.Error("the handler ran for an oversized body")
+		return Response{Status: 200}
+	}
+	request := post(RecoveryPath, strings.NewReader(strings.Repeat("x", MaxBodyBytes+1)))
+	recorder := serve(t, deps, request)
+	if recorder.Code != 413 {
+		t.Fatalf("status = %d, want 413", recorder.Code)
+	}
+	if got := errorField(t, recorder); got != MessageBodyTooLarge {
+		t.Fatalf("error = %q", got)
+	}
+}
+
+// -- the cookie contract ------------------------------------------------------------
+
+// TestSessionCookieIsLoopbackSafe pins the mode-scoped Secure flag. A Secure cookie over
+// plain http://localhost is rejected by some browsers, and the loopback canary must work
+// in all of them; a remote listener must always carry the flag.
+func TestSessionCookieIsLoopbackSafe(t *testing.T) {
+	loopback := SessionCookie("tok", 28800, false)
+	for _, attribute := range []string{"monitor_session=tok", "Path=/", "Max-Age=28800",
+		"HttpOnly", "SameSite=Strict"} {
+		if !strings.Contains(loopback, attribute) {
+			t.Fatalf("cookie %q is missing %q", loopback, attribute)
+		}
+	}
+	if strings.Contains(loopback, "Secure") {
+		t.Fatalf("a loopback cookie carries Secure: %q", loopback)
+	}
+	remote := SessionCookie("tok", 28800, true)
+	if !strings.HasSuffix(remote, "; Secure") {
+		t.Fatalf("a remote cookie does not carry Secure: %q", remote)
+	}
+}
+
+// TestTLSRequestMarksTheCookieSecure pins that the flag follows the TRANSPORT, not only
+// the deployment mode: a loopback listener serving TLS is still HTTPS to the browser.
+func TestTLSRequestMarksTheCookieSecure(t *testing.T) {
+	deps := testDeps()
+	deps.Handlers[HandlerKey(Gated{Family: FamilyAuth, Operation: "login"})] =
+		func(inbound *Inbound, _ Gated) Response {
+			if !inbound.Secure {
+				t.Fatal("the pipeline reported a TLS request as insecure")
+			}
+			return Response{Status: 200, Payload: map[string]string{"status": "ok"}}
+		}
+	request := post("/api/v1/login", strings.NewReader(`{}`))
+	request.TLS = &tls.ConnectionState{}
+	recorder := serve(t, deps, request)
+	if recorder.Code != 200 {
+		t.Fatalf("status = %d", recorder.Code)
+	}
+}
+
+// TestExpiredCookieIsCleared pins the clearing header's own discipline.
+func TestExpiredCookieIsCleared(t *testing.T) {
+	deps := testDeps()
+	deps.SessionFrom = func(string) *Session { return nil }
+	recorder := serve(t, deps, authed(get("/api/v1/snapshot")))
+	header := recorder.Header().Get("Set-Cookie")
+	for _, attribute := range []string{"monitor_session=;", "Max-Age=0", "HttpOnly",
+		"SameSite=Strict"} {
+		if !strings.Contains(header, attribute) {
+			t.Fatalf("clearing cookie %q is missing %q", header, attribute)
+		}
 	}
 }

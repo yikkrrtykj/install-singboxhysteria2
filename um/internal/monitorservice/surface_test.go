@@ -66,7 +66,7 @@ func requestThrough(t *testing.T, components *Components, options SurfaceOptions
 func authedRequest(path string) *http.Request {
 	request := httptest.NewRequest("GET", path, nil)
 	request.RemoteAddr = "127.0.0.1:5000"
-	request.AddCookie(&http.Cookie{Name: "__Host-um_session", Value: "good"})
+	request.AddCookie(&http.Cookie{Name: monitorweb.SessionCookieName, Value: "good"})
 	return request
 }
 
@@ -89,7 +89,7 @@ func (testAuth) CheckStepUp(session *monitorweb.Session) bool { return session !
 // surfaceOptions is the standard test surface.
 func surfaceOptions() SurfaceOptions {
 	return SurfaceOptions{
-		Access:  AccessPolicy{},
+		Access:  EmptyAccessPolicy(),
 		Static:  mapStatic{files: map[string][]byte{"index.html": []byte("<html/>")}},
 		Auth:    testAuth{},
 		Version: "test",
@@ -199,7 +199,7 @@ func TestUnmountedFamiliesAnswer503(t *testing.T) {
 	for _, route := range unmounted {
 		request := httptest.NewRequest(route.method, route.path, nil)
 		request.RemoteAddr = "127.0.0.1:5000"
-		request.AddCookie(&http.Cookie{Name: "__Host-um_session", Value: "good"})
+		request.AddCookie(&http.Cookie{Name: monitorweb.SessionCookieName, Value: "good"})
 		request.Header.Set("X-CSRF-Token", "csrf")
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Content-Length", "2")
@@ -392,7 +392,7 @@ func TestStaticMissIsNotFoundNotAnError(t *testing.T) {
 // one question a supervisor asks.
 func TestNilRuntimeStillServesTheSessionProbe(t *testing.T) {
 	server := BuildSurface(nil, SurfaceOptions{
-		Access: AccessPolicy{},
+		Access: EmptyAccessPolicy(),
 		Auth:   testAuth{},
 	})
 	request := httptest.NewRequest("GET", "/api/v1/session", nil)
@@ -409,12 +409,12 @@ func TestNilRuntimeStillServesTheSessionProbe(t *testing.T) {
 // document.
 func TestNilRuntimeReadRoutesAnswer503(t *testing.T) {
 	server := BuildSurface(nil, SurfaceOptions{
-		Access: AccessPolicy{},
+		Access: EmptyAccessPolicy(),
 		Auth:   testAuth{},
 	})
 	request := httptest.NewRequest("GET", "/api/v1/snapshot", nil)
 	request.RemoteAddr = "127.0.0.1:5000"
-	request.AddCookie(&http.Cookie{Name: "__Host-um_session", Value: "good"})
+	request.AddCookie(&http.Cookie{Name: monitorweb.SessionCookieName, Value: "good"})
 	recorder := httptest.NewRecorder()
 	server.ServeHTTP(recorder, request)
 	if recorder.Code != 503 {
@@ -428,18 +428,18 @@ func TestNilRuntimeReadRoutesAnswer503(t *testing.T) {
 func TestWhitelistReachesThePipeline(t *testing.T) {
 	components := startedComponents(t)
 	options := surfaceOptions()
-	options.Access = AccessPolicy{} // loopback only
+	options.Access = EmptyAccessPolicy() // loopback only
 
 	remote := httptest.NewRequest("GET", "/api/v1/snapshot", nil)
 	remote.RemoteAddr = "203.0.113.9:5000"
-	remote.AddCookie(&http.Cookie{Name: "__Host-um_session", Value: "good"})
+	remote.AddCookie(&http.Cookie{Name: monitorweb.SessionCookieName, Value: "good"})
 	if recorder := requestThrough(t, components, options, remote); recorder.Code != 403 {
 		t.Fatalf("a remote source status = %d, want 403", recorder.Code)
 	}
 
 	local := httptest.NewRequest("GET", "/api/v1/snapshot", nil)
 	local.RemoteAddr = "127.0.0.1:5000"
-	local.AddCookie(&http.Cookie{Name: "__Host-um_session", Value: "good"})
+	local.AddCookie(&http.Cookie{Name: monitorweb.SessionCookieName, Value: "good"})
 	if recorder := requestThrough(t, components, options, local); recorder.Code == 403 {
 		t.Fatal("loopback was refused")
 	}

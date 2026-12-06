@@ -39,8 +39,8 @@ import (
 
 // SurfaceOptions is what the assembler needs beyond the components themselves.
 type SurfaceOptions struct {
-	// Access is the loaded whitelist. A zero policy admits loopback only.
-	Access AccessPolicy
+	// Access is the loaded whitelist. nil admits loopback only.
+	Access *AccessPolicy
 	// Static serves the dashboard shell; nil means the binary was started without
 	// one, and every asset answers 404.
 	Static StaticSource
@@ -72,8 +72,15 @@ type SessionPlane interface {
 // surface that answers 503 for every read, which is the honest answer for a process
 // whose components did not start.
 func BuildSurface(components *Components, options SurfaceOptions) *monitorweb.Server {
+	// The fail-closed default is a policy that admits nothing, so a caller that
+	// forgot to load one serves loopback-only rather than everyone. nil is a
+	// programming mistake, not a licence.
+	allowed := func(string) bool { return false }
+	if options.Access != nil {
+		allowed = options.Access.Allowed
+	}
 	deps := monitorweb.Deps{
-		Allowed:    options.Access.Allowed,
+		Allowed:    allowed,
 		Version:    options.Version,
 		RemoteMode: components != nil && components.Config.RemoteMode,
 		Handlers:   map[string]monitorweb.Handler{},

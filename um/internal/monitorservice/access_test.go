@@ -19,7 +19,7 @@ import (
 )
 
 // writeAccess writes an access.json into a fresh directory and loads it.
-func writeAccess(t *testing.T, body string) AccessPolicy {
+func writeAccess(t *testing.T, body string) *AccessPolicy {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "access.json"),
@@ -57,7 +57,7 @@ func TestEmptyPolicyRefusesEverythingElse(t *testing.T) {
 
 // TestExactAddressEntry pins the narrowest grant: a bare address becomes a /32.
 func TestExactAddressEntry(t *testing.T) {
-	policy := writeAccess(t, `{"hosts": ["10.0.0.5"]}`)
+	policy := writeAccess(t, `{"whitelist": ["10.0.0.5"]}`)
 	if !policy.Allowed("10.0.0.5") {
 		t.Fatal("the listed address was refused")
 	}
@@ -72,7 +72,7 @@ func TestExactAddressEntry(t *testing.T) {
 // TestCIDREntryAdmitsItsWholeRange pins the prefix case, including that the range does
 // not spill into the next block.
 func TestCIDREntryAdmitsItsWholeRange(t *testing.T) {
-	policy := writeAccess(t, `{"hosts": ["10.0.0.0/8"]}`)
+	policy := writeAccess(t, `{"whitelist": ["10.0.0.0/8"]}`)
 	for _, remote := range []string{"10.0.0.1", "10.255.255.255", "10.1.2.3"} {
 		if !policy.Allowed(remote) {
 			t.Fatalf("%q was refused by 10.0.0.0/8", remote)
@@ -95,7 +95,7 @@ func TestCIDREntryAdmitsItsWholeRange(t *testing.T) {
 // makes that removal safe: it pins the BEHAVIOUR the masking was believed to provide,
 // so a future refactor cannot quietly lose it.
 func TestCIDRWithHostBitsMatchesByNetwork(t *testing.T) {
-	policy := writeAccess(t, `{"hosts": ["10.0.0.5/8"]}`)
+	policy := writeAccess(t, `{"whitelist": ["10.0.0.5/8"]}`)
 	// The whole /8 is admitted, not just the /32 the literal address suggests.
 	for _, remote := range []string{"10.0.0.1", "10.255.255.255", "10.128.0.1"} {
 		if !policy.Allowed(remote) {
@@ -109,7 +109,7 @@ func TestCIDRWithHostBitsMatchesByNetwork(t *testing.T) {
 		}
 	}
 	// The same for a v6 prefix with host bits.
-	v6 := writeAccess(t, `{"hosts": ["2001:db8::dead:beef/32"]}`)
+	v6 := writeAccess(t, `{"whitelist": ["2001:db8::dead:beef/32"]}`)
 	if !v6.Allowed("2001:db8::1") {
 		t.Fatal("a v6 prefix with host bits did not admit its own network")
 	}
@@ -124,7 +124,7 @@ func TestCIDRWithHostBitsMatchesByNetwork(t *testing.T) {
 // the literal address would refuse every IPv4 client on such a listener while the
 // operator's `10.0.0.0/8` entry looked correct -- a failure with no error message.
 func TestIPv4MappedIPv6MatchesAnIPv4Entry(t *testing.T) {
-	policy := writeAccess(t, `{"hosts": ["10.0.0.0/8"]}`)
+	policy := writeAccess(t, `{"whitelist": ["10.0.0.0/8"]}`)
 	if !policy.Allowed("::ffff:10.0.0.5") {
 		t.Fatal("an IPv4-mapped address was refused by an IPv4 range")
 	}
@@ -142,7 +142,7 @@ func TestIPv4MappedIPv6MatchesAnIPv4Entry(t *testing.T) {
 // two families are distinct address spaces and a rule that conflated them would admit
 // an entire network the operator never named.
 func TestIPv6EntryIsSeparateFromIPv4(t *testing.T) {
-	policy := writeAccess(t, `{"hosts": ["2001:db8::/32"]}`)
+	policy := writeAccess(t, `{"whitelist": ["2001:db8::/32"]}`)
 	if !policy.Allowed("2001:db8::1") {
 		t.Fatal("a v6 address in the listed range was refused")
 	}
@@ -159,7 +159,7 @@ func TestIPv6EntryIsSeparateFromIPv4(t *testing.T) {
 // ever REMOVE a caller from the allowed set.
 func TestMalformedEntriesAreSkippedNotFatal(t *testing.T) {
 	policy := writeAccess(t,
-		`{"hosts": ["not-an-ip", "10.0.0.5", "10.0.0.0/99", " ", "10.0.0.0/8"]}`)
+		`{"whitelist": ["not-an-ip", "10.0.0.5", "10.0.0.0/99", " ", "10.0.0.0/8"]}`)
 	// The two good entries still work.
 	if !policy.Allowed("10.0.0.5") {
 		t.Fatal("a valid entry next to malformed ones was not honoured")
@@ -184,7 +184,7 @@ func TestMalformedEntriesAreSkippedNotFatal(t *testing.T) {
 // and a bad ENTRY. A document that does not parse is treated as absent -- not as
 // empty -- because repairing it silently would replace the operator's policy.
 func TestMalformedDocumentIsTreatedAsAbsent(t *testing.T) {
-	policy := writeAccess(t, `{"hosts": `) // truncated
+	policy := writeAccess(t, `{"whitelist": `) // truncated
 	if policy.Status().Loaded {
 		t.Fatal("a truncated document was reported as loaded")
 	}
@@ -200,7 +200,7 @@ func TestMalformedDocumentIsTreatedAsAbsent(t *testing.T) {
 // TestNonObjectDocumentIsTreatedAsAbsent pins the type check. A JSON array is valid
 // JSON and not an access document.
 func TestNonObjectDocumentIsTreatedAsAbsent(t *testing.T) {
-	for _, body := range []string{`[]`, `"hosts"`, `123`, `null`} {
+	for _, body := range []string{`[]`, `"whitelist"`, `123`, `null`} {
 		policy := writeAccess(t, body)
 		if policy.Status().Loaded {
 			t.Fatalf("%s was read as an access document", body)
@@ -220,7 +220,7 @@ func TestNonObjectDocumentIsTreatedAsAbsent(t *testing.T) {
 // rather than by behaviour because the failure mode is a future change that widens the
 // input, not a bug in today's logic.
 func TestPeerAddressOnlyIgnoresForwardedHeaders(t *testing.T) {
-	policy := writeAccess(t, `{"hosts": ["10.0.0.0/8"]}`)
+	policy := writeAccess(t, `{"whitelist": ["10.0.0.0/8"]}`)
 	// A caller whose peer address is outside the range stays outside it, whatever it
 	// might claim in a header -- there is no argument for the claim.
 	if policy.Allowed("203.0.113.9") {
@@ -240,7 +240,7 @@ func TestPeerAddressOnlyIgnoresForwardedHeaders(t *testing.T) {
 // TestUnparseablePeerIsRefused pins the total-function property. A peer address that
 // cannot be parsed grants nothing, and does not panic.
 func TestUnparseablePeerIsRefused(t *testing.T) {
-	policy := writeAccess(t, `{"hosts": ["0.0.0.0/0"]}`)
+	policy := writeAccess(t, `{"whitelist": ["0.0.0.0/0"]}`)
 	// 0.0.0.0/0 admits every IPv4 address, which makes this the strongest test of
 	// the parse path: only a value that is not an address at all can be refused.
 	for _, remote := range []string{"", "not-an-ip", "10.0.0.5:1234", " ", "[::1"} {
@@ -256,7 +256,7 @@ func TestUnparseablePeerIsRefused(t *testing.T) {
 // TestStatusNeverCarriesEntryText pins the closed projection. A status that echoed an
 // entry would put operator configuration into a response.
 func TestStatusNeverCarriesEntryText(t *testing.T) {
-	policy := writeAccess(t, `{"hosts": ["10.0.0.0/8"], "updated_at": "2026-01-01T00:00:00Z"}`)
+	policy := writeAccess(t, `{"whitelist": ["10.0.0.0/8"], "updated_at": "2026-01-01T00:00:00Z"}`)
 	status := policy.Status()
 	if status.UpdatedAt != "2026-01-01T00:00:00Z" {
 		t.Fatalf("updated_at = %q", status.UpdatedAt)

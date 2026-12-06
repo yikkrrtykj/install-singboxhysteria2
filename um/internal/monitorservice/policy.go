@@ -14,13 +14,14 @@ package monitorservice
 import (
 	"crypto/rand"
 	"encoding/hex"
-	encoding_json "encoding/json"
+
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/monitorauth"
 )
 
 // newRunID returns a 32-hex run token.
@@ -159,20 +160,18 @@ func (a AccessStore) WhitelistNonEmpty() bool {
 
 // CredentialsConfigured reports whether auth.json holds a password hash and a
 // recovery-key hash. Both are required for a remote listener.
+//
+// The parse is delegated to monitorauth, which is the ONE reader of that document. A
+// second reader here once looked for `password_hash`/`recovery_key_hash` keys that the
+// Python AuthStore has never written: on a correctly configured deployment it reported
+// both credentials absent and refused the remote listener. Delegating is what keeps
+// the gate and the login route agreeing about what "configured" means.
 func (a AccessStore) CredentialsConfigured() (password bool, recovery bool) {
-	raw, err := os.ReadFile(a.AuthPath())
+	store, err := monitorauth.Open(a.dir, monitorauth.Options{})
 	if err != nil {
 		return false, false
 	}
-	var doc struct {
-		PasswordHash    string `json:"password_hash"`
-		RecoveryKeyHash string `json:"recovery_key_hash"`
-	}
-	if err := encoding_json.Unmarshal(raw, &doc); err != nil {
-		return false, false
-	}
-	return strings.TrimSpace(doc.PasswordHash) != "",
-		strings.TrimSpace(doc.RecoveryKeyHash) != ""
+	return store.PasswordConfigured(), store.RecoveryConfigured()
 }
 
 // GateFor assembles the remote gate from the existing deployment's files.

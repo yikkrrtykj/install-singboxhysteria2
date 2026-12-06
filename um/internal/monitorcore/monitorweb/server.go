@@ -67,6 +67,10 @@ type Inbound struct {
 	// Session is the authenticated session, or nil. It is set by the pipeline after
 	// the session gate, so a handler cannot see a session the gate refused.
 	Session *Session
+	// Secure is true when the cookie a handler sets must carry the Secure flag:
+	// a TLS listener, or a remote-mode deployment. A handler never decides this
+	// from a header; it is resolved from the transport and the deployment mode.
+	Secure bool
 	// StepUp is true when a fresh step-up assertion was verified for this request.
 	StepUp bool
 	// CSRF is the token the request presented, kept for the handlers that rotate
@@ -110,6 +114,13 @@ type Deps struct {
 	// with a closed token, so an unmounted plane is visible as "not available"
 	// rather than as a 404 that reads like a missing route.
 	Handlers map[string]Handler
+
+	// Recovery is the recovery API's handler. It is separate from Handlers because
+	// its route runs BEFORE the whitelist and therefore cannot be reached through
+	// dispatch. nil answers 503: a monitor without the recovery plane is usable
+	// until its operator is locked out, and pretending otherwise would be worse
+	// than saying so.
+	Recovery Handler
 
 	// Version is echoed by the session endpoint.
 	Version string
@@ -212,24 +223,24 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	// demand one would have the probe report every caller as anonymous. The gate
 	// below decides what happens when the lookup came back empty.
 	inbound := &Inbound{Method: request.Method, Path: path, Remote: remote,
-		Query: request.URL.Query()}
+		Query: request.URL.Query(),
+		// Secure is resolved once, here, because the cookie a handler emits and the
+		// scheme the browser used must agree: a Secure cookie over plain http is
+		// silently dropped, and a non-Secure one on TLS weakens the transport.
+		Secure: request.TLS != nil || s.deps.RemoteMode}
 	session, presented := s.resolveSession(request)
 	inbound.Session = session
 	if gate.Session {
-		if s.deps.SessionFrom == nil {
-			// No auth plane at all. 503, not 401: there is no credential that would
-			// work, so inviting the caller to authenticate would be a lie.
-			s.writeJSON(writer, 503,
-				map[string]string{"error": "authentication not configured"})
-			return
-		}
 		if session == nil {
 			if presented {
 				// An expired or revoked token. The cookie is cleared so the browser
 				// stops presenting a credential the server will never accept again.
 				writer.Header().Add("Set-Cookie", s.clearCookie())
 			}
-			s.writeJSON(writer, 401, map[string]string{"error": "authentication required"})
+			// The oracle's answer is the same whether or not an auth plane exists:
+			// an unconfigured monitor has no credential that would work, and the
+			// login page is still the right place to send the caller.
+			s.writeJSON(writer, 401, map[string]string{"error": "login required"})
 			return
 		}
 	}
@@ -239,7 +250,8 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		token := request.Header.Get("X-CSRF-Token")
 		if inbound.Session == nil || s.deps.CheckCSRF == nil ||
 			!s.deps.CheckCSRF(inbound.Session, token) {
-			s.writeJSON(writer, 403, map[string]string{"error": "csrf token required"})
+			s.writeJSON(writer, 403,
+				map[string]string{"error": "missing or invalid CSRF token"})
 			return
 		}
 		inbound.CSRF = token
@@ -248,9 +260,10 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	// 9. Step-up.
 	if gate.StepUp {
 		if s.deps.CheckStepUp == nil || !s.deps.CheckStepUp(inbound.Session) {
-			// 403 with a closed token: the caller is authenticated, so 401 would
-			// send them back to the login page for a credential they already have.
-			s.writeJSON(writer, 403, map[string]string{"error": "step-up required"})
+			// 401 with the oracle's closed token: the caller is authenticated, so the
+			// page must re-establish authorization rather than re-enter a password
+			// the session already proved.
+			s.writeJSON(writer, 401, map[string]string{"error": "reauth_required"})
 			return
 		}
 		inbound.StepUp = true
@@ -288,6 +301,11 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	response := handler(inbound, gate)
+	s.respond(writer, response)
+}
+
+// respond writes one handler answer with the common response discipline.
+func (s *Server) respond(writer http.ResponseWriter, response Response) {
 	for _, pair := range response.Headers {
 		writer.Header().Add(pair[0], pair[1])
 	}
@@ -309,24 +327,41 @@ func (s *Server) resolveSession(request *http.Request) (*Session, bool) {
 	if s.deps.SessionFrom == nil {
 		return nil, false
 	}
-	cookie, err := request.Cookie(sessionCookieName)
+	cookie, err := request.Cookie(SessionCookieName)
 	if err != nil || cookie.Value == "" {
 		return nil, false
 	}
 	return s.deps.SessionFrom(cookie.Value), true
 }
 
-// sessionCookieName is the dashboard's session cookie. It is the __Host- form, so a
-// subdomain cannot set it and it cannot be sent over plain http from another host.
-const sessionCookieName = "__Host-um_session"
+// SessionCookieName is the dashboard's session cookie.
+//
+// It is the oracle's name rather than a new one, because a browser that logged in
+// against the Python monitor must not be given a second, differently-named cookie that
+// the old page's scripting cannot see. The cookie is HttpOnly, SameSite=Strict and has
+// no Domain attribute; the Secure flag is MODE-SCOPED (see SessionCookie).
+const SessionCookieName = "monitor_session"
 
-func (s *Server) clearCookie() string {
-	parts := []string{sessionCookieName + "=", "Path=/", "Max-Age=0",
-		"HttpOnly", "SameSite=Strict"}
-	if s.deps.RemoteMode {
+// SessionCookie renders the Set-Cookie header for a session.
+//
+// Secure is mandatory for a remote or TLS listener and is deliberately omitted on a
+// loopback HTTP listener: browsers differ in whether they accept a Secure cookie over
+// plain http://localhost, and a loopback-only listener crosses no network. This is the
+// oracle's rule, and it is the reason the cookie is NOT the __Host- form: that prefix
+// requires Secure and would therefore be rejected on exactly the deployment whose
+// canary must work.
+func SessionCookie(value string, maxAge int, secure bool) string {
+	parts := []string{SessionCookieName + "=" + value, "Path=/",
+		"Max-Age=" + strconv.Itoa(maxAge), "HttpOnly", "SameSite=Strict"}
+	if secure {
 		parts = append(parts, "Secure")
 	}
 	return strings.Join(parts, "; ")
+}
+
+// clearCookie expires the session cookie.
+func (s *Server) clearCookie() string {
+	return SessionCookie("", 0, s.deps.RemoteMode)
 }
 
 // foreignOrigin reports a declared Origin that does not match this host.
@@ -355,15 +390,31 @@ func (s *Server) readBody(writer http.ResponseWriter, request *http.Request,
 		return nil, true
 	}
 	limit := int64(MaxBodyBytes)
+	tooLarge := MessageBodyTooLarge
 	if gate.Family == FamilyIngest {
 		limit = IngestMaxBody
+		tooLarge = ErrPayloadTooLarge
+	}
+	// The framing gate already refused a declared length above the ceiling. This
+	// check is the second line: a request whose length arrived as a field rather
+	// than a header (an in-process caller, a test) must not be silently truncated
+	// into a body the handler would parse as if it were complete.
+	if request.ContentLength > limit {
+		writer.Header().Set("Connection", "close")
+		s.writeJSON(writer, 413, map[string]string{"error": tooLarge})
+		return nil, false
 	}
 	if request.ContentLength > 0 {
-		body, err := io.ReadAll(io.LimitReader(request.Body, limit))
+		body, err := io.ReadAll(io.LimitReader(request.Body, limit+1))
 		if err != nil {
 			// A read failure is the client's connection, not a server fault. The
 			// answer is still a closed token.
 			s.writeJSON(writer, 400, map[string]string{"error": "invalid_framing"})
+			return nil, false
+		}
+		if int64(len(body)) > limit {
+			writer.Header().Set("Connection", "close")
+			s.writeJSON(writer, 413, map[string]string{"error": tooLarge})
 			return nil, false
 		}
 		return body, true
@@ -378,6 +429,32 @@ func (s *Server) readBody(writer http.ResponseWriter, request *http.Request,
 // load the shell that lets them recover.
 func (s *Server) serveRecovery(writer http.ResponseWriter, request *http.Request,
 	path string) bool {
+
+	// The recovery API is the second half of the exemption. It is checked by EXACT
+	// path and method, and it runs AFTER framing because the handler parses a body:
+	// exempting a request whose declared length was never trusted would let the
+	// handler read bytes the connection cannot delimit.
+	if request.Method == "POST" && path == RecoveryPath {
+		if s.deps.Recovery == nil {
+			s.writeJSON(writer, 503, map[string]string{"error": "not available"})
+			return true
+		}
+		body, ok := s.readBody(writer, request, Gated{Family: FamilyAuth})
+		if !ok {
+			return true
+		}
+		inbound := &Inbound{
+			Method: request.Method,
+			Path:   path,
+			Remote: remoteHost(request.RemoteAddr),
+			Query:  request.URL.Query(),
+			Body:   body,
+			Secure: request.TLS != nil || s.deps.RemoteMode,
+		}
+		s.respond(writer, s.deps.Recovery(inbound,
+			Gated{Family: FamilyAuth, Operation: "recovery.add"}))
+		return true
+	}
 
 	name, ok := RecoveryStaticRoutes[path]
 	if !ok {

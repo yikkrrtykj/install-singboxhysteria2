@@ -85,13 +85,15 @@ func resolveGet(path string) Gated {
 		return Gated{Family: FamilyRead, Session: true}
 	case "/api/v1/incidents":
 		return Gated{Family: FamilyRead, Session: true}
+	case "/api/v1/clients/convergence", "/api/v1/diagnostics/timeline":
+		// Both are READ routes whose POST form is the method error. Listing them
+		// here as well as in the POST-only switch below is the whole asymmetry: the
+		// method, not the path, decides which answer is correct.
+		return Gated{Family: FamilyRead, Session: true}
 	}
 
-	// The method-closure answers. Each of these is a route that exists and is
-	// POST-only, so a GET is a method error rather than a miss.
+	// The method-closure answers for POST-only routes.
 	switch path {
-	case "/api/v1/clients/convergence", "/api/v1/diagnostics/timeline":
-		return Gated{Family: FamilyMethodError, AllowedMethod: "GET"}
 	case "/api/v1/clients/export", "/api/v1/session/activity", "/api/v1/incidents/rearm":
 		return Gated{Family: FamilyMethodError, AllowedMethod: "POST"}
 	}

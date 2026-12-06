@@ -650,9 +650,9 @@ func TestRemoteGateAcceptsACompleteGate(t *testing.T) {
 func TestAccessStoreReadsExistingDeploymentFiles(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "access.json"),
-		`{"hosts": ["203.0.113.7/32"]}`)
+		`{"version": 1, "whitelist": ["203.0.113.7/32"]}`)
 	writeFile(t, filepath.Join(dir, "auth.json"),
-		`{"password_hash": "scrypt$...", "recovery_key_hash": "scrypt$..."}`)
+		`{"version": 1, "password": {"algorithm": "scrypt", "n": 16384, "r": 8, "p": 1, "salt": "AAAA", "hash": "AAAA"}, "recovery": {"algorithm": "scrypt", "n": 16384, "r": 8, "p": 1, "salt": "AAAA", "hash": "AAAA"}}`)
 
 	store := NewAccessStore(dir)
 	if !store.WhitelistNonEmpty() {
@@ -673,7 +673,7 @@ func TestAccessStoreReadsExistingDeploymentFiles(t *testing.T) {
 // operator's access policy is worse than refusing to start remotely.
 func TestAccessStoreTreatsMalformedFilesAsAbsent(t *testing.T) {
 	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "access.json"), `{"hosts": `)
+	writeFile(t, filepath.Join(dir, "access.json"), `{"whitelist": `)
 	writeFile(t, filepath.Join(dir, "auth.json"), `not json at all`)
 
 	store := NewAccessStore(dir)
