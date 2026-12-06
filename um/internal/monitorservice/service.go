@@ -55,6 +55,8 @@ import (
 
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/broker"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/collector"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/e3broker"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/e3rpc"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/export"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/history"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/incidentruntime"
@@ -107,6 +109,10 @@ type Config struct {
 	JournalExchangeDir string
 	ProbeTargetFile    string
 
+	// ManagementSocket is the sbox-cm AF_UNIX socket. Empty means the privileged
+	// plane is not wired in this build, and every management read answers 503.
+	ManagementSocket string
+
 	// RemoteMode is true when the listener is not loopback. It is resolved by the
 	// caller because it decides which startup gates apply.
 	RemoteMode bool
@@ -130,6 +136,9 @@ type Components struct {
 	// without auth.json still answers "authentication not configured", and a nil
 	// store would make every session route indistinguishable from a bad password.
 	Auth *monitorauth.Store
+	// Management is the privileged plane's read broker. nil means the adapter is
+	// not wired, which is a 503 rather than a fabricated empty document.
+	Management *e3broker.Broker
 	// Recovery is the recovery flow's rate state, held here so it outlives a
 	// rebuilt surface.
 	Recovery *RecoveryState
@@ -195,6 +204,15 @@ func Start(ctx context.Context, cfg Config) (*Components, StartReport, error) {
 	}
 	components.Auth = auth
 	components.Recovery = NewRecoveryState(wallClockFromFloat(clock))
+
+	// Step 0b: the privileged plane's READ broker. A missing socket is not fatal:
+	// the helper is a separate process, and the oracle treats its absence as a
+	// degraded plane whose reads answer 503. Wiring it here is what makes the two
+	// management GETs real rather than empty documents.
+	if cfg.ManagementSocket != "" {
+		components.Management = e3broker.New(
+			e3rpc.NewClient(cfg.ManagementSocket), e3broker.Options{})
+	}
 
 	// Step 1: the optional export plane, validated and prepared BEFORE anything
 	// else exists. A refused destination is fatal here precisely because the

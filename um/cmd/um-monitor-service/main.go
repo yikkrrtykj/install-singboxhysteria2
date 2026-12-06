@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/collector"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/e3rpc"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorservice"
 )
 
@@ -80,6 +81,8 @@ func run(argv []string) int {
 		"tag:kind for the export allow-list (repeatable, at most 8)")
 	probeTargets := flags.String("probe-targets-file", "",
 		"opt-in probe target document; empty leaves the probe plane DARK")
+	managementSocket := flags.String("management-socket", e3rpc.DefaultSocketPath,
+		"sbox-cm privileged-plane socket; empty leaves the management reads unmounted")
 	journalDir := flags.String("journal-exchange-dir", "",
 		"journal reader exchange directory; empty disables journal ingest")
 	staticDir := flags.String("static-dir", "",
@@ -113,6 +116,7 @@ func run(argv []string) int {
 		TrafficExportFile:  *exportFile,
 		TrafficExportSpecs: exportInbounds,
 		JournalExchangeDir: *journalDir,
+		ManagementSocket:   *managementSocket,
 		ProbeTargetFile:    *probeTargets,
 		MonitorVersion:     *monitorVersion,
 		RemoteMode:         !monitorservice.LoopbackListen(*listen),

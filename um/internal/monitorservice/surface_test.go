@@ -126,7 +126,12 @@ func (f *surfaceFixture) post(path, body string) *http.Request {
 // wired to nothing answers 503 and a route wired to the wrong plane answers 200 with
 // somebody else's data -- and only the status separates "mounted" from "not".
 func TestReadRoutesAnswerFromTheirOwnPlane(t *testing.T) {
-	f := newSurfaceFixture(t)
+	f, _ := managementFixture(t, func(op string) (map[string]any, error) {
+		if op == "client.list" {
+			return healthyList()
+		}
+		return healthyStatus()
+	})
 	mounted := []string{
 		"/api/v1/snapshot",
 		"/api/v1/incidents",
@@ -253,21 +258,24 @@ func TestClientListAnswers503NotAnEmptyList(t *testing.T) {
 	}
 }
 
-// TestManagementStatusReportsInactive pins the honest management projection. The plane
-// is not armed in this milestone, and reporting "active" would be the exact failure the
-// migration forbids.
-func TestManagementStatusReportsInactive(t *testing.T) {
+// TestUnwiredManagementPlaneAnswers503 pins the honest answer for a build with no
+// privileged socket: 503 e3_unavailable, never a fabricated "inactive" document that
+// would read as a real answer from the helper.
+func TestUnwiredManagementPlaneAnswers503(t *testing.T) {
 	f := newSurfaceFixture(t)
 	recorder := f.do(t, f.authed("/api/v1/management/status"))
-	if recorder.Code != 200 {
-		t.Fatalf("status = %d", recorder.Code)
+	if recorder.Code != 503 {
+		t.Fatalf("status = %d, want 503", recorder.Code)
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
 		t.Fatalf("body: %v", err)
 	}
-	if active, _ := payload["management_active"].(bool); active {
-		t.Fatal("the management plane was reported as active")
+	if payload["code"] != "e3_unavailable" {
+		t.Fatalf("code = %v", payload["code"])
+	}
+	if _, present := payload["data"]; present {
+		t.Fatal("the unwired plane fabricated a data document")
 	}
 }
 

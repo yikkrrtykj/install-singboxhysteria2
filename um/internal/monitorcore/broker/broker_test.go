@@ -493,3 +493,53 @@ func TestStartWithACancelledContextIsRefused(t *testing.T) {
 	}
 	b.Stop()
 }
+
+// TestStopJoinsTheGoroutines pins that Stop is a JOIN, not a request.
+//
+// The previous implementation closed the stop channel and returned immediately, so
+// Running() stayed true for up to a poll interval and the service could close the
+// history store and the export writer underneath a publish still in flight. This test
+// calls Stop and asserts the state it promised, with no retry loop: a Stop that has to
+// be polled is the bug.
+func TestStopJoinsTheGoroutines(t *testing.T) {
+	source := &fakeSource{}
+	b := New(source, Options{Poll: time.Hour, Clock: (&testClock{now: 1757000000}).Now})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if !b.Start(ctx) {
+		t.Fatal("start refused")
+	}
+	b.Stop()
+	if b.Running() {
+		t.Fatal("Running is still true immediately after Stop")
+	}
+	if b.Healthy() {
+		t.Fatal("Healthy is still true immediately after Stop")
+	}
+	// Repeated Stop must stay idempotent and stay joined.
+	b.Stop()
+	b.Stop()
+}
+
+// TestStopJoinsEvenWhenThePublisherIsMidPoll pins the bound: a publisher sleeping
+// between polls must still be joined, which is why Stop cancels the child context
+// rather than waiting for the next tick.
+func TestStopJoinsEvenWhenThePublisherIsMidPoll(t *testing.T) {
+	source := &fakeSource{}
+	b := New(source, Options{Poll: time.Hour, Clock: (&testClock{now: 1757000000}).Now})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b.Start(ctx)
+	// Wait for the first publication so the publisher is inside its long sleep.
+	if !b.WaitForSnapshot(2 * time.Second) {
+		t.Fatal("no first publication")
+	}
+	started := time.Now()
+	b.Stop()
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("Stop waited %s for a one-hour poll", elapsed)
+	}
+	if b.Running() {
+		t.Fatal("Running is true after Stop")
+	}
+}

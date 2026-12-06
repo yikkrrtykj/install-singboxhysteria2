@@ -164,6 +164,8 @@ func mountReadFamily(handlers map[string]monitorweb.Handler, components *Compone
 				return managementStatusResponse(components)
 			case "/api/v1/clients":
 				return clientsResponse(components)
+			case "/api/v1/clients/convergence":
+				return convergenceResponse(components)
 			case "/api/v1/whitelist":
 				return whitelistResponse(policy, inbound)
 			}
@@ -262,8 +264,9 @@ func sessionInfo(components *Components, auth *monitorauth.Store, version string
 		"version":             version,
 		"monitor_running":     components != nil,
 		// The two orthogonal status planes (rev5 §4.5): a running monitor with the
-		// mutation plane disarmed is the normal, safe production default.
-		"management_active": false,
+		// mutation plane disarmed is the normal, safe production default. This is
+		// the broker's FRESH-ONLY answer, so a stale "active" is reported false.
+		"management_active": managementActive(components),
 		"step_up_active":    false,
 	}
 	if inbound.Session != nil {
@@ -283,6 +286,14 @@ func sessionInfo(components *Components, auth *monitorauth.Store, version string
 		payload["history_code"] = health.LastErrorCode
 	}
 	return monitorweb.Response{Status: 200, Payload: payload}
+}
+
+// managementActive is the fresh-only writability flag.
+func managementActive(components *Components) bool {
+	if components == nil || components.Management == nil {
+		return false
+	}
+	return components.Management.ManagementActive()
 }
 
 // whitelistResponse is the session-gated whitelist read.
@@ -404,30 +415,6 @@ func evidenceResponse(components *Components, inbound *monitorweb.Inbound) monit
 	}
 	outcome, sectionRows := components.History.EvidenceSection(section, start, end)
 	return incidentOutcome(outcome, sectionRows)
-}
-
-// managementStatusResponse reports the management plane, read-only.
-//
-// The plane is NOT armed in this milestone, and the honest answer is the one the
-// runtime can support: management_active is false because no config transaction engine
-// is wired. Reporting a fabricated "active" would be the failure this whole migration
-// is written to avoid.
-func managementStatusResponse(components *Components) monitorweb.Response {
-	return monitorweb.Response{Status: 200, Payload: map[string]any{
-		"management_state":  "inactive",
-		"management_active": false,
-		"helper":            map[string]any{"available": false},
-	}}
-}
-
-// clientsResponse reports the client list, read-only.
-//
-// It answers 503 rather than an empty list: this milestone has no management plane to
-// ask, and an empty list would read as "there are no clients", which is a claim about
-// the deployment rather than about the wiring.
-func clientsResponse(components *Components) monitorweb.Response {
-	return monitorweb.Response{Status: 503,
-		Payload: map[string]string{"error": "not available"}}
 }
 
 // incidentOutcome maps a store outcome to a response.

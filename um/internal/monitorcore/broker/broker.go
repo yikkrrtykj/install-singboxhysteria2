@@ -127,6 +127,14 @@ type Broker struct {
 
 	stopOnce sync.Once
 	stopCh   chan struct{}
+	// cancel ends the child context handed to both goroutines. Closing stopCh
+	// alone leaves the COLLECTOR running until the caller's context ends, so a
+	// Stop that only closed the channel would return before the publisher did --
+	// and the service would then close the store and the export writer underneath
+	// a publish still in flight.
+	cancel context.CancelFunc
+	// done tracks both goroutines so Stop can JOIN them.
+	done sync.WaitGroup
 	// firstPublish is closed once, so a reader can wait without polling.
 	firstPublish chan struct{}
 
@@ -196,12 +204,16 @@ func (b *Broker) Start(ctx context.Context) bool {
 		b.mu.Unlock()
 		return false
 	}
+	childCtx, cancel := context.WithCancel(ctx)
 	b.started = true
+	b.cancel = cancel
 	b.consumerAlive = true
 	b.publisherAlive = true
+	b.done.Add(2)
 	b.mu.Unlock()
 
 	go func() {
+		defer b.done.Done()
 		// A panic in the consumer must not take the process down. It ends this
 		// goroutine, which is exactly what a dead consumer thread does in the
 		// oracle, and read-time health then reports STALE.
@@ -211,17 +223,18 @@ func (b *Broker) Start(ctx context.Context) bool {
 			b.consumerAlive = false
 			b.mu.Unlock()
 		}()
-		_ = b.collector.Run(ctx)
+		_ = b.collector.Run(childCtx)
 	}()
 
 	go func() {
+		defer b.done.Done()
 		defer func() {
 			_ = recover()
 			b.mu.Lock()
 			b.publisherAlive = false
 			b.mu.Unlock()
 		}()
-		b.publishLoop(ctx)
+		b.publishLoop(childCtx)
 	}()
 	return true
 }
@@ -232,8 +245,12 @@ func (b *Broker) Stop() {
 	b.stopOnce.Do(func() {
 		b.mu.Lock()
 		b.stopped = true
+		cancel := b.cancel
 		b.mu.Unlock()
 		close(b.stopCh)
+		if cancel != nil {
+			cancel()
+		}
 		b.mu.Lock()
 		for ch := range b.subs {
 			delete(b.subs, ch)
@@ -241,6 +258,10 @@ func (b *Broker) Stop() {
 		}
 		b.mu.Unlock()
 	})
+	// Join the goroutines. EVERY call waits, not only the first: a second Stop is
+	// how a caller says "I need this to be over now", and returning early would be
+	// the same lie the first one refused to tell.
+	b.done.Wait()
 }
 
 func (b *Broker) stopping() bool {
