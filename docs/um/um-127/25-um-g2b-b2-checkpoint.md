@@ -255,3 +255,14 @@ P6 8 条（probe enroll/revoke/resume/list、bundle、windows download/bundle、
 - 种子 probe 初版使用 TEST-NET，被 store 按"egress 必须是 global unicast"正确拒绝；改用真实 global 基线后通过——该拒绝是产品按设计工作的证据。
 
 限制：本实验是**停止写入后的接管**，不是并发在线切换；并发交接与更长回滚链留到 staged cutover / Final Release。
+---
+
+## 13. incident 列表行投影（`14a0df77`）
+
+`GET /api/v1/incidents` 现在返回 oracle 的 11 个闭集行键 + `marker_count`（按每行自己的 analysis window 连接）：
+
+- 行投影是闭集：测试遍历返回行，任何未登记键即失败；
+- marker 表不可读 → **503**，绝不返回伪造的 0（该列表上 0 的含义是"窗口内没有 marker"）；
+- detail 仍缺 presenter 的 `evidence`/`unknowns`/`summary`（incident_presenter 未迁移），保持登记为缺口。
+
+测试使用独立 store + 固定时钟：fixture 的 store 同时被 publisher 与**已激活的 scanner** 使用，scanner 的 activation floor 会正确拒绝信号早于它的手工窗口；最初遇到的拒绝是产品在维护该不变式，不是缺陷。
