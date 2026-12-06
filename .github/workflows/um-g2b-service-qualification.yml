@@ -205,7 +205,7 @@ jobs:
       - name: Run the P6 authority and Remote Probe business lane
         shell: bash
         env:
-          G2B_HEAD: ${{ github.sha }}
+          G2B_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euxo pipefail
           sudo env "G2B_HEAD=$G2B_HEAD" python3 \

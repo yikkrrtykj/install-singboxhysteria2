@@ -101,11 +101,11 @@ def sha256(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def run(cmd, *, user=None, env=None, cwd=None, timeout=120, check=False,
-        input_bytes=None):
+def run(cmd, *, user=None, groups=None, env=None, cwd=None, timeout=120,
+        check=False, input_bytes=None):
     result = subprocess.run(
-        cmd, user=user, env=env, cwd=cwd, timeout=timeout, input=input_bytes,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        cmd, user=user, extra_groups=groups, env=env, cwd=cwd, timeout=timeout,
+        input=input_bytes, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if check and result.returncode != 0:
         raise StageError('command failed (%d): %s\n%s' % (
             result.returncode, ' '.join(str(x) for x in cmd),
@@ -114,6 +114,8 @@ def run(cmd, *, user=None, env=None, cwd=None, timeout=120, check=False,
 
 
 def write_owned(path, raw, mode=0o600, uid=0, gid=0):
+    if isinstance(raw, str):
+        raw = raw.encode()
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
@@ -257,8 +259,10 @@ class Process:
         log = open(log_path, 'wb') if log_path else subprocess.DEVNULL
         self._log = log
         self.proc = subprocess.Popen(
-            [str(x) for x in cmd], user=user, env=env, stdin=subprocess.DEVNULL,
-            stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            [str(x) for x in cmd], user=user,
+            extra_groups=([] if user else None), env=env,
+            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            start_new_session=True)
 
     def stop(self, timeout=20):
         if self.proc is None or self.proc.poll() is not None:
@@ -506,6 +510,13 @@ def publish_quality_release(agent_dir):
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0))
         port = probe.getsockname()[1]
+    # The publisher writes into an existing root-owned publication root; the
+    # reader's authority walk starts at the release directory and requires every
+    # ancestor to be a root-owned directory without group/other write.
+    QUALITY_ROOT.mkdir(parents=True, exist_ok=True)
+    os.chmod(QUALITY_ROOT, 0o755)
+    os.chown(QUALITY_ROOT, 0, 0)
+    QUALITY_RECEIVER.parent.mkdir(parents=True, exist_ok=True)
     if QUALITY_RECEIVER.exists():
         shutil.rmtree(QUALITY_RECEIVER)
     persistent.init(str(QUALITY_RECEIVER), '127.0.0.1', port)
@@ -1020,7 +1031,6 @@ class Lane:
         now = int(time.time())
         with self.qualification.stage('remote-ingest-accepted-duplicate') as _record:
             q = self.qualification
-            body_one = None
             status, document, headers, body_one, sent, signature = self.ingest(
                 session, probe_id, secret, run, 1, now)
             q.check(status == 200 and document == {'v': 1, 'result': 'accepted'},
@@ -1040,72 +1050,12 @@ class Lane:
                 body=body_two, sent=now + 2)
             q.check(status == 200 and document == {'v': 1, 'result': 'duplicate'},
                     're-signed duplicate=%s %r' % (status, document))
-            self.run = run
-            self.remote_bodies = {1: body_one, 2: body_two}
-
-        with self.qualification.stage('remote-ingest-negatives') as _record:
-            q = self.qualification
-            # Equivocation: same (run, seq), different canonical body.
-            equivocal = self.oracle_sample(probe_id, run, 2, now + 1)
-            equivocal['dns']['latency_ms'] = 6
-            from remote_probe import payload
-            status, document, _h, _raw, _s, _sig = self.ingest(
-                session, probe_id, secret, run, 2, now + 1,
-                body=payload.encode_sample(equivocal))
-            q.check(status == 409 and document.get('error') == 'equivocation',
-                    'equivocation=%s %r' % (status, document))
-            # Sequence hole with no receipt: send 3, then 2 is below high-water.
             status, document, _h, _b, _s, _sig = self.ingest(
                 session, probe_id, secret, run, 3, now + 2)
-            q.check(status == 200, 'sequence 3=%s %r' % (status, document))
-            status, document, _h, _b, _s, _sig = self.ingest(
-                session, probe_id, secret, run, 2, now + 2)
-            q.check(status == 409 and document.get('error') ==
-                    'sequence_not_increasing',
-                    'sequence regression=%s %r' % (status, document))
-            # Bad signature.
-            status, document, _h, _b, _s, _sig = self.ingest(
-                session, probe_id, 'b' * 64, run, 4, now + 3)
-            q.check(status == 401 and document.get('error') == 'unauthorized',
-                    'bad signature=%s %r' % (status, document))
-            # Unknown probe id.
-            status, document, _h, _b, _s, _sig = self.ingest(
-                session, 'p6-' + 'f' * 32, secret, run, 4, now + 3)
-            q.check(status == 401 and document.get('error') == 'unauthorized',
-                    'unknown identity=%s %r' % (status, document))
-            # Stale transport epoch (freshness is checked after HMAC).
-            status, document, _h, _b, _s, _sig = self.ingest(
-                session, probe_id, secret, run, 4, now + 3, sent=now - 400)
-            q.check(status == 401 and document.get('error') == 'unauthorized',
-                    'stale transport epoch=%s %r' % (status, document))
-            # Non-canonical body: same valid JSON, spaces added, correctly signed.
-            canonical = payload.encode_sample(
-                self.oracle_sample(probe_id, run, 4, now + 3))
-            noncanonical = canonical.replace(b'":', b'": ', 1)
-            status, document, _h, _b, _s, _sig = self.ingest(
-                session, probe_id, secret, run, 4, now + 3,
-                body=noncanonical)
-            q.check(status == 400 and document.get('error') ==
-                    'non_canonical_body',
-                    'non-canonical body=%s %r' % (status, document))
-            # Sample epoch outside the frozen window.
-            status, document, _h, _b, _s, _sig = self.ingest(
-                session, probe_id, secret, run, 4, now - 8 * 86400)
-            q.check(status == 400 and document.get('error') ==
-                    'sample_epoch_out_of_range',
-                    'sample epoch range=%s %r' % (status, document))
-            # Framing: wrong media type.
-            request = Session()
-            status, _headers, raw = request.request(
-                'POST', '/api/v1/remote-probes/ingest', b'{}',
-                cookie=False, csrf=False,
-                headers={'Content-Type': 'text/plain'})
-            q.check(status == 400, 'wrong content-type=%s' % status)
-            # Framing: oversized declared body.
-            status, _headers, raw = request.request(
-                'POST', '/api/v1/remote-probes/ingest', b'x' * 16385,
-                cookie=False, csrf=False)
-            q.check(status == 413, 'oversized body=%s' % status)
+            q.check(status == 200 and document == {'v': 1, 'result': 'accepted'},
+                    'third sequence=%s %r' % (status, document))
+            self.run = run
+            self.remote_bodies = {1: body_one, 2: body_two}
 
         with self.qualification.stage('remote-oracle-store-verify') as _record:
             q = self.qualification
@@ -1167,6 +1117,90 @@ class Lane:
             save_artifact('remote-store-after-restart.json',
                           json.dumps(report, sort_keys=True).encode())
 
+        with self.qualification.stage('remote-ingest-negatives') as _record:
+            q = self.qualification
+            from remote_probe import payload
+            # Equivocation: same (run, seq), different canonical body.
+            equivocal = self.oracle_sample(probe_id, run, 2, now + 1)
+            equivocal['dns']['latency_ms'] = 6
+            status, document, _h, _raw, _s, _sig = self.ingest(
+                session, probe_id, secret, run, 2, now + 1,
+                body=payload.encode_sample(equivocal))
+            q.check(status == 409 and document.get('error') == 'equivocation',
+                    'equivocation=%s %r' % (status, document))
+            # A sequence below the run high-water is refused even when no
+            # receipt exists for that exact sequence.
+            skipped_run = 'b' * 32
+            for sequence in (1, 3):
+                status, document, _h, _b, _s, _sig = self.ingest(
+                    session, probe_id, secret, skipped_run, sequence,
+                    now + sequence)
+                q.check(status == 200 and document == {
+                    'v': 1, 'result': 'accepted'},
+                    'skipped run seq %d=%s %r' % (sequence, status, document))
+            status, document, _h, _b, _s, _sig = self.ingest(
+                session, probe_id, secret, skipped_run, 2, now + 2)
+            q.check(status == 409 and document.get('error') ==
+                    'sequence_not_increasing',
+                    'sequence regression=%s %r' % (status, document))
+            # Bad signature.
+            status, document, _h, _b, _s, _sig = self.ingest(
+                session, probe_id, 'b' * 64, run, 4, now + 3)
+            q.check(status == 401 and document.get('error') == 'unauthorized',
+                    'bad signature=%s %r' % (status, document))
+            # Unknown probe id performs the same dummy-HMAC work and the same
+            # closed authentication failure.
+            status, document, _h, _b, _s, _sig = self.ingest(
+                session, 'p6-' + 'f' * 32, secret, run, 4, now + 3)
+            q.check(status == 401 and document.get('error') == 'unauthorized',
+                    'unknown identity=%s %r' % (status, document))
+            # Stale transport epoch (freshness is checked after HMAC).
+            status, document, _h, _b, _s, _sig = self.ingest(
+                session, probe_id, secret, run, 4, now + 3, sent=now - 400)
+            q.check(status == 401 and document.get('error') == 'unauthorized',
+                    'stale transport epoch=%s %r' % (status, document))
+            # Non-canonical body: same valid JSON, spaces added, correctly signed.
+            # The sample identity must match the headers, or the route answers
+            # invalid_body before it ever re-encodes the body.
+            canonical = payload.encode_sample(
+                self.oracle_sample(probe_id, run, 5, now + 30))
+            noncanonical = canonical.replace(b'":', b'": ', 1)
+            status, document, _h, _b, _s, _sig = self.ingest(
+                session, probe_id, secret, run, 5, now + 3,
+                body=noncanonical)
+            q.check(status == 400 and document.get('error') ==
+                    'non_canonical_body',
+                    'non-canonical body=%s %r' % (status, document))
+            # A fresh run proves the monotonic epoch gate, then the window gate.
+            fresh_run = 'f' * 32
+            status, document, _h, _b, _s, _sig = self.ingest(
+                session, probe_id, secret, fresh_run, 1, now)
+            q.check(status == 200, 'fresh run first sample=%s %r' %
+                    (status, document))
+            status, document, _h, _b, _s, _sig = self.ingest(
+                session, probe_id, secret, fresh_run, 2, now)
+            q.check(status == 409 and document.get('error') ==
+                    'sample_epoch_not_increasing',
+                    'equal sample epoch=%s %r' % (status, document))
+            old_run = 'a' * 32
+            status, document, _h, _b, _s, _sig = self.ingest(
+                session, probe_id, secret, old_run, 1, now - 8 * 86400)
+            q.check(status == 400 and document.get('error') ==
+                    'sample_epoch_out_of_range',
+                    'sample epoch range=%s %r' % (status, document))
+            # Framing: wrong media type.
+            request = Session()
+            status, _headers, raw = request.request(
+                'POST', '/api/v1/remote-probes/ingest', b'{}',
+                cookie=False, csrf=False,
+                headers={'Content-Type': 'text/plain'})
+            q.check(status == 400, 'wrong content-type=%s' % status)
+            # Framing: oversized declared body.
+            status, _headers, raw = request.request(
+                'POST', '/api/v1/remote-probes/ingest', b'x' * 16385,
+                cookie=False, csrf=False)
+            q.check(status == 413, 'oversized body=%s' % status)
+
     def verify_store(self, expect_run_max_seq, expect_receipt_count):
         code = (
             'import json,sys\n'
@@ -1185,7 +1219,7 @@ class Lane:
              self.ledger['records'][0]['probe_id'], self.run,
              expect_run_max_seq + 1)
         result = run([sys.executable, '-I', '-c', code], user=SERVICE_USER,
-                     timeout=60)
+                     groups=[], timeout=60)
         if result.returncode != 0:
             raise StageError('oracle store verification failed: %s' % (
                 result.stderr.decode('utf-8', 'replace')[-4000:],))
@@ -1258,6 +1292,15 @@ class Lane:
                 'POST', '/api/v1/clients/probes/list', {'name': CLIENT_NAME},
                 cookie=False)
             q.check(status == 401, 'anonymous probe.list=%s' % status)
+            # Step-up is a CONTRACT fact on this surface: a password login grants
+            # the session-long step-up (Issue #67), so a logged-in session without
+            # a step-up cannot be produced through the public HTTP surface. The
+            # gate itself is pinned by the dispatcher unit/live tests; here the
+            # state the gate depends on is asserted on the real session document.
+            status, _headers, document, _raw = session.json_request(
+                'GET', '/api/v1/session')
+            q.check(status == 200 and document.get('step_up_active') is True,
+                    'logged-in session does not carry the required step-up')
             # CSRF: authenticated cookie, no CSRF header.
             status, _headers, raw = session.request(
                 'POST', '/api/v1/clients/probes/list', {'name': CLIENT_NAME},
