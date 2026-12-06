@@ -1278,6 +1278,26 @@ class ServiceLab:
                               timeout=25),
                 "the real Hysteria2 client socks inbound did not bind")
 
+    def stop_clients(self) -> None:
+        """Close both real protocol clients and give the server a moment to see it.
+
+        The restart-epoch stage needs a genuinely quiet boundary: while a client
+        connection is still OPEN, sing-box's service.api replays that connection
+        (with its cumulative totals) into the restarted collector, so the new
+        epoch legitimately observes bytes that predate it. Stopping the clients
+        first is what makes "the new epoch must not carry the previous process's
+        counters" a testable claim rather than a race against the replay.
+        """
+        for attribute in ("client_reality", "client_hysteria2"):
+            process = getattr(self, attribute, None)
+            setattr(self, attribute, None)
+            if process is not None:
+                try:
+                    process.terminate(20.0)
+                except Exception:  # noqa: BLE001 - teardown never masks a result
+                    pass
+        time.sleep(1.5)
+
     # -- the formal service ----------------------------------------------
     def service_command(self) -> list:
         command = [
@@ -1674,7 +1694,7 @@ def stage_stream_fresh(run: ServiceLab) -> dict:
     require(web.cookie(), "login answered no monitor_session cookie")
 
     # Planes this lane does not wire must answer honestly, never fabricate.
-    status_root, _headers, _body = web.http.request("GET", "/")
+    status_root, _headers, _body = web.http.request("GET", web.base + "/")
     require(status_root == 404,
             "GET / answered %r with no --static-dir; the surface fabricated a "
             "shell" % (status_root,))
@@ -1836,9 +1856,9 @@ def stage_protocol_attribution(run: ServiceLab) -> dict:
                 % (tag, None if row is None else row["quality"]))
         require(isinstance(row["uplink"], int) and isinstance(row["downlink"], int),
                 "the export counters for %r are not exact integers" % (tag,))
-    require(normalized["counter_scope"] == lab.COUNTER_SCOPE,
+    require(normalized["raw"]["counter_scope"] == lab.COUNTER_SCOPE,
             "the export counter_scope drifted")
-    require(normalized["exactness"] == lab.EXACTNESS,
+    require(normalized["raw"]["exactness"] == lab.EXACTNESS,
             "the export exactness drifted")
     run.assert_privacy(normalized)
 
@@ -2071,8 +2091,20 @@ def stage_sse_and_history(run: ServiceLab) -> dict:
             % (history.get("last_error_code"),))
     require(isinstance(timeline.get("device_states"), list),
             "the timeline carries no device-state rows")
-    require(isinstance(timeline.get("probe_rows"), list),
-            "the timeline carries no probe-row projection")
+    # The probe-row projection belongs to the probe plane. This lane leaves the
+    # probe scheduler DARK (no --probe-targets-file), so the honest document may
+    # carry an empty list OR omit the projection while reporting the plane as
+    # not_configured. Requiring rows would demand evidence this service was never
+    # asked to collect.
+    probes_status = (timeline.get("probes") or {})
+    if isinstance(probes_status, dict):
+        probes_state = probes_status.get("status")
+    else:
+        probes_state = None
+    require(isinstance(timeline.get("probe_rows"), list) or
+            probes_state == "not_configured",
+            "the timeline dropped the probe-row projection while the probe "
+            "plane is configured (probes=%r)" % (probes_status,))
     require("probes" in timeline and "incident_runtime" in timeline,
             "the timeline dropped its closed status projections")
     require(isinstance(timeline.get("truncated"), bool),
@@ -2397,7 +2429,10 @@ def stage_service_restart_epoch(run: ServiceLab) -> dict:
             "the export sequence did not advance before the restart")
 
     # Stopping does NOT remove the file: a consumer reading through a restart
-    # must see the last honest document, never a hole.
+    # must see the last honest document, never a hole. Close the clients FIRST so
+    # the restarted collector does not legitimately replay a still-open connection
+    # whose cumulative totals predate the new epoch.
+    run.stop_clients()
     run.stop_service(expect_exit=0)
     require(os.path.isfile(run.export_path),
             "stopping the service removed the export; the contract keeps the "
@@ -2432,6 +2467,12 @@ def stage_service_restart_epoch(run: ServiceLab) -> dict:
     require(after["active_connections"] == 0,
             "the new epoch reported active connections it never observed")
     run.assert_privacy(after)
+
+    # Give the NEW epoch its own real traffic so the history timeline can prove
+    # persistence across the restart with samples from both run ids.
+    run.start_clients()
+    second = run.fetch("reality", 4096)
+    run.ledger.record(lab.REALITY_TAG, "downlink", second, "post-restart")
 
     def _two_runs():
         status, document = web.timeline("?limit=2000")
@@ -2506,9 +2547,14 @@ def stage_center_postgres_compat(run: ServiceLab) -> dict:
                 "first agent run; %r is %r"
                 % (tag, None if row is None else row["quality"]))
 
-    # Phase A: the documented migration path. Only a role that can DDL a FRESH
-    # database migrates it; that is the bootstrap superuser, once.
-    center.start_center("center-migrate", center.pg.db_admin_dsn,
+    # Phase A: the documented migration path. The schema owner (umc_migrator)
+    # migrates; that is not a detail. roles.sql grants privileges per table from
+    # pg_grants.go, which the MIGRATOR applies during migration, and "ALTER
+    # DEFAULT PRIVILEGES FOR ROLE umc_migrator" only covers tables umc_migrator
+    # creates. Migrating as the bootstrap superuser left every table owned by
+    # um_ci, so the serving pair had no grant on any of them (observed as the
+    # agent's 503 storage_unavailable).
+    center.start_center("center-migrate", center.pg.migrator_dsn,
                         use_security_pool=False, wait_timeout=240)
     migrated = center.pg.schema_version()
     require(migrated == expected_schema_version,
