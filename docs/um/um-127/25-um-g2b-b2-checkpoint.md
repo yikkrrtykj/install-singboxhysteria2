@@ -451,7 +451,7 @@ lane：`um-g2b-service-protocol.yml`（真实 sing-box 1.14.5 Reality/Hysteria2 
 | 真实协议 → 正式服务：stream-fresh（真实 service.api 批量、CONNECTED、web HEALTHY）、protocol-attribution（真实 Reality/Hysteria2 上下行，独立 curl ledger 对照、双客户端归属）、connection-lifecycle（open/close/reconnect）、export-agent-compat（rev-7 导出被 shipped um-agent `diagnose-export` 接受）、stale/recovery/rate-null、frozen contracts digest | **PASS（6/10 stage）** | head `e0c57605`，run `47673759979`；report `outcome: FAIL` 但上述 stage 均 PASS |
 | sse-and-history | **FAIL（验收断言过严）** | 该 lane 的 probe plane 是 DARK（无 probe target），timeline 的 `probes.enabled=false`；断言却要求 `probe_rows` 为 list。已改为"probe plane 未配置时允许缺省" |
 | service-restart-epoch | **FAIL（语义边界）** | 重启后新 epoch 仍出现 `vless-in` 计数（92/131229）：sing-box service.api 会重放监控重启时仍存在的连接，新 collector 合法观测到；断言"新 epoch 不得有计数"过强。已改为在关闭客户端后重启，并把"重放连接可被观测"作为边界记录 |
-| center-postgres-compat | **FAIL（唯一未闭合的真实门禁）** | 真实 PG 17.8 + roles.sql + migrator 迁移 + least-privilege pair 均执行；phase B 仍返回 `agent: center error status=503 code=storage_unavailable`。已按 review 把 phase A 改为以 `umc_migrator` 迁移（pg_grants 由 migrator 应用），复跑在 `e0c57605` 仍失败，说明还有一层未证明的授权/写入失败；需要下一轮拿到 center 的服务端错误细节后修复 |
+| center-postgres-compat | **FAIL（唯一未闭合的真实门禁）** | 真实 PG 17.8 + roles.sql + migrator 迁移 + least-privilege pair 均执行；phase B 仍返回 `agent: center error status=503 code=storage_unavailable`。已按 review 把 phase A 改为以 `umc_migrator` 迁移（pg_grants 由 migrator 应用），并加入 serving-role 权限诊断 + center 日志 tail：head `f899128c` run `47677463228` 显示 `traffic_observation_reports/observations/buckets` 父表的 runtime INSERT 均为 true，但 **所有分区叶子（`*_p2026xx`）对 `umc_runtime` 的 SELECT/INSERT/UPDATE 均为 false**（`pg_grants.go:208` 注释假定“leaf 不需要自己的 grant”）。这与 PG 日志中的 `permission denied for table traffic_observation_buckets` 方向一致，怀疑是 **分区叶子 + 权限矩阵的 provisioning 缺口**（migrator 运行时创建叶子未继承 default privileges）。需要下一轮以最小复现确证并修复产品侧授权（不是放松验收）。 |
 
 **结论口径**：Checkpoint C 的关停门禁 **PASS**；真实协议驱动与导出/Agent 兼容 **PASS**；`sse-and-history` 与 `restart-epoch` 的失败是 lane 断言过强（已修正，待复跑）；**center PostgreSQL compatibility 仍是未闭合门禁**。
 
@@ -470,3 +470,23 @@ lane：`um-g2b-service-protocol.yml`（真实 sing-box 1.14.5 Reality/Hysteria2 
 - **Checkpoint D：wiring smoke PASS；full ≥60min soak 在最终归档 HEAD 派发**（结果在 PR #146 评论；不预写结论）。
 - 三个真实产品缺陷（ingest dispatch key、snapshot pyval、SSE 阻塞 Shutdown）已修复并有回归测试；独立安全 review 无 BLOCKER，其可修 findings 已修。
 - 最终口径：在 full soak / C-center 结果落定前，**`UM-G2-B B2 INCOMPLETE / REMAINING GATES DOCUMENTED / DRAFT PR`**；若两条 lane 在归档 HEAD 通过，再更新为 `B2 COMPLETE / FULL GO MONITOR FEATURE PARITY VERIFIED / SERVICE QUALIFICATION PASS / DRAFT PR / B3 NOT STARTED`。本轮不合并 #146、不发布、不启动 B3。
+
+---
+
+## 26. 单次最终复审（re-review）结果
+
+在 code head `f899128c`（文档 head `eb5f59c0`；`git diff e36ebf61..eb5f59c0 -- um/ .github/` 为空）由独立 reviewer 完成**一次**复审，结论 **RE-REVIEW PASS**，无新增 blocker：
+
+| 复审项 | 结论 | 关键证据 |
+|---|---|---|
+| SSE 不再阻塞 Shutdown；测试非空洞 | PASS | `main.go` 在 `Serve` 前注册 drain hook；`service.go` 注册 `Broker.Stop`；移除 hook 的 overlay 版本测试确实失败（2s deadline），真实 socket 测试 0.04s PASS |
+| 测试证明性 | PASS | overlay 实验证明修复前必失败 |
+| ingest 单一 key + 精确 401 | PASS | `IngestOperation` 单常量；overlay 回退旧 key 时测试失败；断言精确 `{"error":"unauthorized"}` |
+| snapshot 返回文档 | PASS | 真实 broker publication 测试；恢复 pyval 时测试失败 |
+| 静态路由测试固定精确映射 | PASS | 显式 4 项 map 双向比较 |
+| soak ≥60min 双重强制 | PASS | driver `--minutes 5` → PRECONDITION FAILED exit 2；workflow gate 对伪造 report 的 5/5、60/59.9 均拒绝，60/60 接受，SKIP 拒绝 |
+| B lane 证据硬化 | PASS（caveat） | self-test 进 CI、checkout 固定 PR head、head 交叉校验、逐命名测试断言、静态资源可读、CSP finding 恰好 1 条；caveat：persistence/browser 在 sudo 下 `git_head()` 回退到 `G2B_HEAD`（绑定仍正确，但该路径未被实际触发校验） |
+| C lane head/迁移/raw/权限诊断 | PASS | head 记录、migrator 迁移、normalized raw、3 参 `has_table_privilege` 正确；minor：非 public schema 下诊断会空转 |
+| 本机 lint/build/test | PASS | py_compile×4、node --check、yaml×4、go vet、gofmt、go build、指定回归测试全绿 |
+
+复审同时确认两个已有但非本轮引入的行为（记录不修）：外层 Shutdown 超时路径仍 `exit 0`（已有 documented contract）、`server.Shutdown` 错误被丢弃。
