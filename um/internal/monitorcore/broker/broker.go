@@ -119,6 +119,11 @@ type Broker struct {
 
 	consumerAlive  bool
 	publisherAlive bool
+	// started records that Start already launched the pair, so a second call
+	// cannot double them up.
+	started bool
+	// stopped records that Stop ran; Start is refused afterwards.
+	stopped bool
 
 	stopOnce sync.Once
 	stopCh   chan struct{}
@@ -160,8 +165,30 @@ func New(c Source, opts Options) *Broker {
 }
 
 // Start launches the consumer and publisher goroutines. It returns immediately.
-func (b *Broker) Start(ctx context.Context) {
+//
+// It is IDEMPOTENT: a second call is a no-op that reports false. Without that
+// guard a double Start would run two consumers against one tracker (destroying
+// the continuity the package header promises to protect) and two publishers
+// bumping one version counter, while health still said HEALTHY -- the exact
+// failure mode this function must never allow. Callers that need to know
+// whether they are the ones who started it use the second return value.
+func (b *Broker) Start(ctx context.Context) bool {
+	if ctx == nil {
+		panic("broker: Start requires a context")
+	}
 	b.mu.Lock()
+	if b.started {
+		b.mu.Unlock()
+		return false
+	}
+	// Stop is terminal: stopOnce closes stopCh for good, so goroutines started
+	// afterwards would exit on their first loop while health reported "alive".
+	// Refusing here keeps Running()/Healthy() honest instead of briefly true.
+	if b.stopped {
+		b.mu.Unlock()
+		return false
+	}
+	b.started = true
 	b.consumerAlive = true
 	b.publisherAlive = true
 	b.mu.Unlock()
@@ -188,11 +215,16 @@ func (b *Broker) Start(ctx context.Context) {
 		}()
 		b.publishLoop(ctx)
 	}()
+	return true
 }
 
-// Stop ends both goroutines and wakes every subscriber.
+// Stop ends both goroutines and wakes every subscriber. It is terminal: a
+// broker that has stopped cannot be started again.
 func (b *Broker) Stop() {
 	b.stopOnce.Do(func() {
+		b.mu.Lock()
+		b.stopped = true
+		b.mu.Unlock()
 		close(b.stopCh)
 		b.mu.Lock()
 		for ch := range b.subs {
