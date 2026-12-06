@@ -709,6 +709,16 @@ func (s *Store) pruneToTarget() error {
 	return nil
 }
 
+// RetentionSeconds reports the store's own retention horizon.
+//
+// The marker route validates an explicit epoch against the same window the store
+// enforces, so a request refused here cannot have been accepted by a second opinion.
+func (s *Store) RetentionSeconds() float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.opts.RetentionSeconds
+}
+
 // QueryLimitDefault and QueryLimitMax are the wire bounds of every bounded read.
 //
 // They are exported because the HTTP layer must validate and CAP the same numbers the

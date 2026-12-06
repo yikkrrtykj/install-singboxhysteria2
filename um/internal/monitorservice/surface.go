@@ -116,6 +116,18 @@ func BuildSurface(components *Components, options SurfaceOptions) *monitorweb.Se
 					auth: options.Auth}
 				mutations.mount(deps.Handlers)
 			}
+			// The two operator mutations are local evidence writes; they need no
+			// privileged RPC, only the step-up chain the dispatcher already gates.
+			deps.Handlers[monitorweb.HandlerKey(monitorweb.Gated{
+				Family: monitorweb.FamilyMutation, Operation: "marker.add"})] =
+				func(inbound *monitorweb.Inbound, _ monitorweb.Gated) monitorweb.Response {
+					return markerAddResponse(components, inbound)
+				}
+			deps.Handlers[monitorweb.HandlerKey(monitorweb.Gated{
+				Family: monitorweb.FamilyMutation, Operation: "incident.rearm"})] =
+				func(_ *monitorweb.Inbound, _ monitorweb.Gated) monitorweb.Response {
+					return rearmResponse(components)
+				}
 			deps.Recovery = func(inbound *monitorweb.Inbound,
 				_ monitorweb.Gated) monitorweb.Response {
 				return auth.recoveryResponse(inbound)
@@ -336,29 +348,37 @@ func snapshotResponse(components *Components) monitorweb.Response {
 func incidentsResponse(components *Components, inbound *monitorweb.Inbound) monitorweb.Response {
 	if components.History == nil {
 		return monitorweb.Response{Status: 503,
-			Payload: map[string]string{"error": "not available"}}
+			Payload: map[string]string{"error": "incident history not enabled"}}
 	}
 	// The state filter is a closed pair. Anything else is a refusal rather than a
 	// silent "no filter", because a typo would otherwise widen the result set.
 	state := queryValue(inbound, "state")
 	if state != "" && state != "open" && state != "closed" {
 		return monitorweb.Response{Status: 400,
-			Payload: map[string]string{"error": "invalid state"}}
+			Payload: map[string]string{"error": "invalid_state"}}
 	}
 	limit := 100
 	if raw := queryValue(inbound, "limit"); raw != "" {
 		parsed, ok := parseLimit(raw, 500)
 		if !ok {
 			return monitorweb.Response{Status: 400,
-				Payload: map[string]string{"error": "invalid limit"}}
+				Payload: map[string]string{"error": "invalid_limit"}}
 		}
 		limit = parsed
 	}
 	outcome, list := components.History.QueryIncidents(state, int64(limit))
-	return incidentOutcome(outcome, map[string]any{
+	if outcome != history.OutcomeOK {
+		// A storage failure is never presented as a healthy empty list.
+		return monitorweb.Response{Status: 503,
+			Payload: map[string]string{"error": "incident history unavailable"}}
+	}
+	return monitorweb.Response{Status: 200, Payload: map[string]any{
 		"incidents": list.Incidents,
+		"runtime":   incidentRuntimeMap(components.Incidents),
+		"history":   historyHealthMap(components.History.Health()),
 		"truncated": list.Truncated,
-	})
+		"limit":     list.Limit,
+	}}
 }
 
 // incidentDetailResponse is one incident.
@@ -381,22 +401,33 @@ func incidentDetailResponse(components *Components, incidentID int64) monitorweb
 func markersResponse(components *Components, inbound *monitorweb.Inbound) monitorweb.Response {
 	if components.History == nil {
 		return monitorweb.Response{Status: 503,
-			Payload: map[string]string{"error": "not available"}}
+			Payload: map[string]string{"error": "incident history not enabled"}}
 	}
 	limit := 200
 	if raw := queryValue(inbound, "limit"); raw != "" {
 		parsed, ok := parseLimit(raw, 500)
 		if !ok {
 			return monitorweb.Response{Status: 400,
-				Payload: map[string]string{"error": "invalid limit"}}
+				Payload: map[string]string{"error": "invalid_limit"}}
 		}
 		limit = parsed
 	}
 	outcome, list := components.History.QueryMarkers(int64(limit))
-	return incidentOutcome(outcome, map[string]any{
+	if outcome != history.OutcomeOK {
+		// A storage failure is never presented as an empty marker list.
+		return monitorweb.Response{Status: 503,
+			Payload: map[string]string{"error": "incident history unavailable"}}
+	}
+	for _, row := range list.Markers {
+		if kind, ok := row["kind"].(string); ok {
+			row["label"] = markerLabel(kind)
+		}
+	}
+	return monitorweb.Response{Status: 200, Payload: map[string]any{
 		"markers":   list.Markers,
 		"truncated": list.Truncated,
-	})
+		"limit":     list.Limit,
+	}}
 }
 
 // evidenceResponse is one subject-bound evidence section.
