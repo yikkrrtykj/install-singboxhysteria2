@@ -28,12 +28,14 @@ package monitorservice
 //	GET /api/v1/clients               the client list, read-only
 
 import (
+	"crypto/subtle"
 	"io"
 	"io/fs"
 	"strconv"
 	"time"
 
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/history"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/monitorauth"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/monitorweb"
 )
 
@@ -44,8 +46,10 @@ type SurfaceOptions struct {
 	// Static serves the dashboard shell; nil means the binary was started without
 	// one, and every asset answers 404.
 	Static StaticSource
-	// Auth is the session plane. nil means every session route answers 503.
-	Auth SessionPlane
+	// Auth is the credential and session store. nil means every session route
+	// answers 401 and the auth routes answer 503, which is the honest answer for a
+	// process that did not load a data directory.
+	Auth *monitorauth.Store
 	// Version is echoed by the session endpoint.
 	Version string
 }
@@ -53,17 +57,6 @@ type SurfaceOptions struct {
 // StaticSource is the minimum the web layer needs from a static file set.
 type StaticSource interface {
 	Open(name string) ([]byte, error)
-}
-
-// SessionPlane is the session and CSRF boundary. It is an interface rather than a
-// concrete type so this file does not depend on the auth package's storage shape.
-type SessionPlane interface {
-	// Session resolves a cookie value, or nil.
-	Session(token string) *monitorweb.Session
-	// CheckCSRF verifies the presented token against the session.
-	CheckCSRF(session *monitorweb.Session, token string) bool
-	// CheckStepUp verifies a fresh step-up assertion.
-	CheckStepUp(session *monitorweb.Session) bool
 }
 
 // BuildSurface assembles the pipeline over a started runtime.
@@ -89,14 +82,41 @@ func BuildSurface(components *Components, options SurfaceOptions) *monitorweb.Se
 		deps.Static = staticFS{source: options.Static}
 	}
 	if options.Auth != nil {
-		deps.SessionFrom = options.Auth.Session
-		deps.CheckCSRF = options.Auth.CheckCSRF
-		deps.CheckStepUp = options.Auth.CheckStepUp
+		auth := options.Auth
+		deps.SessionFrom = func(token string) *monitorweb.Session {
+			record := auth.Sessions.Resolve(token)
+			if record == nil {
+				return nil
+			}
+			return &monitorweb.Session{Token: record.Token, CSRFToken: record.CSRF}
+		}
+		deps.CheckCSRF = func(session *monitorweb.Session, token string) bool {
+			if session == nil || token == "" {
+				return false
+			}
+			return subtle.ConstantTimeCompare([]byte(token),
+				[]byte(session.CSRFToken)) == 1
+		}
+		deps.CheckStepUp = func(session *monitorweb.Session) bool {
+			return session != nil && auth.Sessions.StepUpActive(session.Token)
+		}
 	}
 	if components != nil {
-		mountReadFamily(deps.Handlers, components)
+		mountReadFamily(deps.Handlers, components, options.Access)
+		if options.Auth != nil {
+			auth := &authSurface{
+				store:    options.Auth,
+				policy:   options.Access,
+				recovery: components.Recovery,
+			}
+			auth.mount(deps.Handlers)
+			deps.Recovery = func(inbound *monitorweb.Inbound,
+				_ monitorweb.Gated) monitorweb.Response {
+				return auth.recoveryResponse(inbound)
+			}
+		}
 	}
-	mountSession(deps.Handlers, components)
+	mountSession(deps.Handlers, components, options.Auth, options.Version)
 	return monitorweb.NewServer(deps)
 }
 
@@ -105,10 +125,11 @@ func BuildSurface(components *Components, options SurfaceOptions) *monitorweb.Se
 // It is mounted even for a nil runtime, because the process that failed to start still
 // has to answer the one question a supervisor and the login page both ask. The handler
 // reports what it actually knows; it does not invent a running monitor.
-func mountSession(handlers map[string]monitorweb.Handler, components *Components) {
+func mountSession(handlers map[string]monitorweb.Handler, components *Components,
+	auth *monitorauth.Store, version string) {
 	handlers[monitorweb.HandlerKey(monitorweb.Gated{Family: monitorweb.FamilySession})] =
 		func(inbound *monitorweb.Inbound, _ monitorweb.Gated) monitorweb.Response {
-			return sessionInfo(components, inbound)
+			return sessionInfo(components, auth, version, inbound)
 		}
 }
 
@@ -117,7 +138,8 @@ func mountSession(handlers map[string]monitorweb.Handler, components *Components
 // Every entry is a route from the reviewed inventory, and the key is built from the
 // SAME Gated value the dispatcher produces -- so a route whose family or operation
 // changes stops being mounted rather than silently answering the wrong handler.
-func mountReadFamily(handlers map[string]monitorweb.Handler, components *Components) {
+func mountReadFamily(handlers map[string]monitorweb.Handler, components *Components,
+	policy *AccessPolicy) {
 	read := monitorweb.Gated{Family: monitorweb.FamilyRead, Session: true}
 
 	handlers[monitorweb.HandlerKey(read)] =
@@ -135,14 +157,19 @@ func mountReadFamily(handlers map[string]monitorweb.Handler, components *Compone
 				return managementStatusResponse(components)
 			case "/api/v1/clients":
 				return clientsResponse(components)
+			case "/api/v1/whitelist":
+				return whitelistResponse(policy, inbound)
 			}
 			// An incident-id path. The gate carries the parsed id, so nothing here
 			// re-parses the request target.
 			if gate.IncidentID > 0 {
 				return incidentDetailResponse(components, gate.IncidentID)
 			}
-			return monitorweb.Response{Status: 404,
-				Payload: map[string]string{"error": "not found"}}
+			// A read route this milestone does not project. 503 rather than 404:
+			// the route exists in the reviewed inventory, and answering "not
+			// found" would make a missing projection look like a missing endpoint.
+			return monitorweb.Response{Status: 503,
+				Payload: map[string]string{"error": "not available"}}
 		}
 }
 
@@ -209,27 +236,58 @@ func (staticInfo) Sys() any           { return nil }
 // indistinguishable from a monitor that is down.
 
 // sessionInfo is the unauthenticated identity probe.
-func sessionInfo(components *Components, inbound *monitorweb.Inbound) monitorweb.Response {
+//
+// The key set is the oracle's, not a convenient subset: the dashboard reads
+// `password_configured` to decide whether to show the login form, `step_up_active`
+// and `idle_remaining_seconds` to decide when to re-authorize, and `csrf_token` to
+// make any mutation at all. A missing key is not a graceful degradation there; it is
+// a page that cannot work.
+func sessionInfo(components *Components, auth *monitorauth.Store, version string,
+	inbound *monitorweb.Inbound) monitorweb.Response {
+
 	payload := map[string]any{
-		"authenticated":   inbound.Session != nil,
-		"current_ip":      inbound.Remote,
-		"remote_mode":     components != nil && components.Config.RemoteMode,
-		"monitor_running": components != nil,
+		"authenticated":       inbound.Session != nil,
+		"current_ip":          inbound.Remote,
+		"whitelist_allowed":   true, // the request already passed the gate
+		"password_configured": auth != nil && auth.PasswordConfigured(),
+		"recovery_configured": auth != nil && auth.RecoveryConfigured(),
+		"remote_mode":         components != nil && components.Config.RemoteMode,
+		"version":             version,
+		"monitor_running":     components != nil,
+		// The two orthogonal status planes (rev5 §4.5): a running monitor with the
+		// mutation plane disarmed is the normal, safe production default.
+		"management_active": false,
+		"step_up_active":    false,
 	}
 	if inbound.Session != nil {
 		// The CSRF token is safe to expose to the page's own scripting context,
 		// unlike the HttpOnly session cookie.
 		payload["csrf_token"] = inbound.Session.CSRFToken
+		if auth != nil {
+			payload["idle_remaining_seconds"] = pyFloat(
+				auth.Sessions.Remaining(inbound.Session.Token).Seconds())
+			payload["step_up_active"] = auth.Sessions.StepUpActive(
+				inbound.Session.Token)
+		}
 	}
 	if components != nil && components.History != nil {
 		health := components.History.Health()
 		payload["history_enabled"] = health.Enabled
 		payload["history_code"] = health.LastErrorCode
 	}
-	// The two orthogonal status planes (rev5 §4.5): a running monitor with the
-	// mutation plane disarmed is the normal, safe production default.
-	payload["management_active"] = false
 	return monitorweb.Response{Status: 200, Payload: payload}
+}
+
+// whitelistResponse is the session-gated whitelist read.
+func whitelistResponse(policy *AccessPolicy, inbound *monitorweb.Inbound) monitorweb.Response {
+	if policy == nil {
+		return monitorweb.Response{Status: 503,
+			Payload: map[string]string{"error": "not available"}}
+	}
+	return monitorweb.Response{Status: 200, Payload: map[string]any{
+		"whitelist":  policy.Entries(),
+		"current_ip": inbound.Remote,
+	}}
 }
 
 // snapshotResponse is the dashboard's data plane.

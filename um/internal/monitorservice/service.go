@@ -58,6 +58,7 @@ import (
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/export"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/history"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/incidentruntime"
+	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/monitorauth"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/probe"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/resource"
 	"github.com/yikkrrtykj/install-singboxhysteria2/um/internal/monitorcore/tracker"
@@ -125,6 +126,13 @@ type Components struct {
 	History *history.Store
 	Broker  *broker.Broker
 	Probes  *probe.Scheduler
+	// Auth is the credential and session store. It is always present: a monitor
+	// without auth.json still answers "authentication not configured", and a nil
+	// store would make every session route indistinguishable from a bad password.
+	Auth *monitorauth.Store
+	// Recovery is the recovery flow's rate state, held here so it outlives a
+	// rebuilt surface.
+	Recovery *RecoveryState
 	// Incidents is the classifier's only runtime consumer. It is non-nil whenever
 	// the history store exists, because its dark state is a STATUS (enabled false)
 	// rather than an absence -- the web layer reports it either way.
@@ -171,6 +179,22 @@ func Start(ctx context.Context, cfg Config) (*Components, StartReport, error) {
 
 	components := &Components{Config: cfg, RunID: runID}
 	report := StartReport{RunID: runID}
+
+	// Step 0: credentials and sessions.
+	//
+	// This is FIRST because it is the plane the listener's policy is built on: a
+	// failed load here must refuse the start rather than hand back a runtime that
+	// will answer 503 to every login. The clock is the configurable one, so a test
+	// that moves time moves the session deadlines with it.
+	auth, err := monitorauth.Open(cfg.DataDir, monitorauth.Options{
+		Clock:      wallClockFromFloat(clock),
+		SessionTTL: secondsToDuration(cfg.SessionTTL),
+	})
+	if err != nil {
+		return nil, report, err
+	}
+	components.Auth = auth
+	components.Recovery = NewRecoveryState(wallClockFromFloat(clock))
 
 	// Step 1: the optional export plane, validated and prepared BEFORE anything
 	// else exists. A refused destination is fatal here precisely because the
@@ -477,6 +501,26 @@ func seconds(value float64) time.Duration {
 }
 
 func wallClock() float64 { return float64(time.Now().UnixNano()) / 1e9 }
+
+// wallClockFromFloat adapts the injectable epoch-seconds clock to the time.Time clock
+// the auth store needs. It is the SAME clock, not a second one: a test that freezes
+// time for the history store must freeze the session deadlines with it.
+func wallClockFromFloat(clock func() float64) func() time.Time {
+	return func() time.Time {
+		seconds := clock()
+		whole := int64(seconds)
+		return time.Unix(whole, int64((seconds-float64(whole))*1e9))
+	}
+}
+
+// secondsToDuration converts a configured seconds value, treating zero as "default"
+// rather than as an instantly-expiring session.
+func secondsToDuration(seconds float64) time.Duration {
+	if seconds <= 0 {
+		return 0
+	}
+	return time.Duration(seconds * float64(time.Second))
+}
 
 // trafficExporter adapts export.Writer to the broker's fire-and-forget contract.
 type trafficExporter struct{ writer *export.Writer }

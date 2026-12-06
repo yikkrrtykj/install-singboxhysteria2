@@ -38,14 +38,20 @@ type LoginRateLimiter struct {
 
 // NewLoginRateLimiter builds a limiter with the oracle's defaults.
 func NewLoginRateLimiter(clock func() time.Time) *LoginRateLimiter {
+	return newLoginRateLimiter(clock, LoginMaxFailures, LoginWindow, LoginLockout)
+}
+
+// newLoginRateLimiter builds a limiter with explicit bounds. The recovery flow is the
+// same machine with stricter numbers, so it is the same code rather than a copy.
+func newLoginRateLimiter(clock func() time.Time, max int, window, lockout time.Duration) *LoginRateLimiter {
 	if clock == nil {
 		clock = time.Now
 	}
 	return &LoginRateLimiter{
 		clock:       clock,
-		max:         LoginMaxFailures,
-		window:      LoginWindow,
-		lockout:     LoginLockout,
+		max:         max,
+		window:      window,
+		lockout:     lockout,
 		failures:    map[string][]time.Time{},
 		lockedUntil: map[string]time.Time{},
 	}

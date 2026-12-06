@@ -177,6 +177,20 @@ func canonicalEntry(prefix netip.Prefix) string {
 	return prefix.Masked().String()
 }
 
+// ParseEntry validates an entry and returns its canonical stored form.
+//
+// It exists so a caller can tell a MALFORMED ENTRY (400: the operator typed garbage)
+// from a PERSISTENCE FAILURE (500: the entry was fine and the disk refused it). Both
+// surface as an error from Add/Remove, and collapsing them would report a full disk as
+// a typo.
+func ParseEntry(entry string) (string, error) {
+	prefix, err := parseWhitelistEntry(entry)
+	if err != nil {
+		return "", err
+	}
+	return canonicalEntry(prefix), nil
+}
+
 // Allowed is the whitelist decision for a socket peer address.
 //
 // It answers for the PEER address only: the caller passes `request.RemoteAddr` reduced
@@ -340,6 +354,24 @@ func writeAccessAtomic(dir string, body []byte) error {
 	}
 	_ = os.Chmod(AccessPath(dir), 0o600)
 	return nil
+}
+
+// Covers reports whether an entry network contains the peer address.
+//
+// It is the question the whitelist-remove interlock asks ("would this removal lock
+// ME out"), and it is deliberately separate from Allowed: Allowed is the gate, and
+// the gate must not have a code path that a mutation also uses.
+func (p *AccessPolicy) Covers(entry, remote string) bool {
+	prefix, err := parseWhitelistEntry(entry)
+	if err != nil {
+		return false
+	}
+	for _, candidate := range addressCandidates(remote) {
+		if prefix.Contains(candidate) {
+			return true
+		}
+	}
+	return false
 }
 
 // Status reports the whitelist as the surface may show it: counts and a stamp, never

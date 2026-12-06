@@ -10,7 +10,7 @@ package main
 import (
 	"crypto/tls"
 	"errors"
-	"fmt"
+	"net"
 	"os"
 	"strings"
 
@@ -19,7 +19,7 @@ import (
 
 // version is the reported monitor.component_version. It tracks monitor-v2/VERSION
 // so a cutover can be audited against the release it replaced.
-const version = "0.7.0-rc"
+const version = "0.10.0"
 
 // tlsResult is the outcome of loading the operator's certificate pair.
 type tlsResult struct {
@@ -82,18 +82,13 @@ func gateForRemote(dataDir string, tlsState tlsResult) monitorservice.RemoteGate
 	return gate
 }
 
-// remoteGate loads the operator's TLS material and assembles the gate.
+// tlsListener wraps a bound listener in TLS with the material the gate already loaded.
 //
-// It returns the loaded config as well as the gate so the caller that mounts the
-// listener uses the SAME material the gate judged -- loading twice would let the
-// gate approve one pair and the listener serve another.
-func remoteGate(dataDir, certPath, keyPath string) (monitorservice.RemoteGate, tlsResult, error) {
-	tlsState := loadTLS(certPath, keyPath)
-	gate := gateForRemote(dataDir, tlsState)
-	if tlsState.problem != "" {
-		return gate, tlsState, errors.New(tlsState.problem)
+// The same tls.Config the gate judged is the one that serves, so a pair that verifies
+// cannot be swapped for another between the check and the handshake.
+func tlsListener(inner net.Listener, state tlsResult) net.Listener {
+	if state.config == nil {
+		return inner
 	}
-	return gate, tlsState, nil
+	return tls.NewListener(inner, state.config)
 }
-
-var _ = fmt.Sprintf

@@ -8,12 +8,12 @@
 //
 // Two things this binary deliberately does NOT do:
 //
-//   - it does not become the HTTP surface yet. The runtime it starts is the
-//     complete data path, and the listener is mounted in a later milestone. Until
-//     then the process serves no requests and says so, rather than binding a port
-//     that answers 404 to everything.
 //   - it never falls back to the Python monitor. A Go binary that silently
 //     re-executes the interpreter would make the cutover impossible to audit.
+//   - it does not serve without a listener. A process that ran the data
+//     pipelines but answered no requests would report healthy to a supervisor
+//     while the dashboard was unreachable, which is the failure this file's
+//     startup ordering exists to prevent.
 package main
 
 import (
@@ -21,6 +21,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
@@ -80,6 +82,8 @@ func run(argv []string) int {
 		"opt-in probe target document; empty leaves the probe plane DARK")
 	journalDir := flags.String("journal-exchange-dir", "",
 		"journal reader exchange directory; empty disables journal ingest")
+	staticDir := flags.String("static-dir", "",
+		"directory holding the existing dashboard shell; required to serve the UI")
 	monitorVersion := flags.String("monitor-version", version,
 		"version recorded in the history meta")
 	verbose := flags.Bool("verbose", false, "log each startup decision")
@@ -126,14 +130,16 @@ func run(argv []string) int {
 	}
 	resolved.Secret = secret
 
-	// A non-loopback listener requires TLS, a whitelist, a password and a recovery
-	// key. The gate is evaluated here and every missing piece is reported at once;
-	// the runtime is never started to find out.
+	// TLS is loaded whenever the operator supplied material, on loopback too: a
+	// loopback listener can still be HTTPS, and the cookie's Secure flag follows
+	// the transport rather than the deployment mode.
+	tlsState := loadTLS(*tlsCert, *tlsKey)
+	if tlsState.problem != "" {
+		return refuse(errors.New(tlsState.problem))
+	}
+
 	if resolved.RemoteMode {
-		gate, _, err := remoteGate(resolved.DataDir, *tlsCert, *tlsKey)
-		if err != nil {
-			return refuse(err)
-		}
+		gate := gateForRemote(resolved.DataDir, tlsState)
 		if err := monitorservice.RefuseRemoteStart(gate); err != nil {
 			fmt.Fprintf(os.Stderr, "um-monitor-service: %v\n", err)
 			for _, problem := range err.(*monitorservice.RemoteRefusal).Problems {
@@ -141,6 +147,31 @@ func run(argv []string) int {
 			}
 			return exitRefused
 		}
+	}
+
+	// The dashboard shell, when the release provides one. A missing asset is a
+	// refused start: serving without the shell would report a healthy monitor whose
+	// UI cannot load.
+	var assets monitorservice.StaticSource
+	if *staticDir != "" {
+		loaded, err := monitorservice.StaticFromDir(*staticDir)
+		if err != nil {
+			return refuse(err)
+		}
+		assets = loaded
+	}
+
+	// The listener is bound BEFORE the runtime starts. A port that cannot be taken
+	// is a configuration problem, and discovering it after nine components have
+	// started would leave goroutines to unwind for no reason.
+	listener, err := net.Listen("tcp",
+		net.JoinHostPort(resolved.ListenAddress, fmt.Sprint(resolved.Port)))
+	if err != nil {
+		return refuse(fmt.Errorf("bind %s:%d: %w", resolved.ListenAddress,
+			resolved.Port, err))
+	}
+	if tlsState.configured {
+		listener = tlsListener(listener, tlsState)
 	}
 
 	// SIGTERM and SIGINT both mean "stop serving" on Linux, which is what the
@@ -154,26 +185,63 @@ func run(argv []string) int {
 
 	components, report, err := monitorservice.Start(ctx, resolved)
 	if err != nil {
+		_ = listener.Close()
 		return refuse(err)
 	}
 	if *verbose {
 		logStart(report, resolved)
 	}
 
-	// The runtime is up. Serve until a signal arrives.
-	<-ctx.Done()
+	surface := monitorservice.BuildSurface(components, monitorservice.SurfaceOptions{
+		Access:  monitorservice.LoadAccessPolicy(resolved.DataDir),
+		Static:  assets,
+		Auth:    components.Auth,
+		Version: *monitorVersion,
+	})
+	server := &http.Server{
+		Handler:           surface,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       75 * time.Second,
+		MaxHeaderBytes:    16 * 1024,
+	}
+
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- server.Serve(listener) }()
+	if *verbose {
+		logf("listening on %s:%d", resolved.ListenAddress, resolved.Port)
+	}
+
+	// Serve until a signal arrives or the listener fails. A failed listener is a
+	// fatal condition even though the runtime itself is healthy: a monitor nobody
+	// can reach must not keep reporting success.
+	select {
+	case <-ctx.Done():
+	case err := <-serveDone:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintf(os.Stderr, "um-monitor-service: listener: %v\n", err)
+			_ = listener.Close()
+			components.Stop()
+			return exitFailure
+		}
+	}
 	// A second signal during shutdown should not be swallowed: an operator who
 	// presses Ctrl-C twice wants the process gone, not a longer wait.
 	stop()
 
 	shutdownDone := make(chan struct{})
 	go func() {
+		// The HTTP server drains first: a handler may still be reading a component
+		// that the runtime is about to tear down.
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownBudget)
+		defer cancel()
+		_ = server.Shutdown(shutdownCtx)
+		_ = listener.Close()
 		components.Stop()
 		close(shutdownDone)
 	}()
 	select {
 	case <-shutdownDone:
-	case <-time.After(shutdownBudget):
+	case <-time.After(shutdownBudget + 5*time.Second):
 		fmt.Fprintln(os.Stderr,
 			"um-monitor-service: shutdown exceeded its budget; exiting anyway")
 	}
