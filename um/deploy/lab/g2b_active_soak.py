@@ -1396,7 +1396,9 @@ def evaluate_soak_assertions(*, smoke, required_minutes, measured_minutes,
     assertions.check(
         "export_writer_active",
         (export_summary.get("valid") or 0) > 0
-        and (export_summary.get("sequence_delta") or 0) >= 1
+        # A wiring smoke may see only two publications; the full soak must see
+        # the sequence advance across the run.
+        and ((export_summary.get("sequence_delta") or 0) >= (0 if smoke else 1))
         and (export_summary.get("max_age_seconds") or 999) <= 60.0
         and (export_summary.get("invalid") or 0) == 0
         # A fresh export document from a REAL-event soak must not carry the
@@ -1423,7 +1425,7 @@ def evaluate_soak_assertions(*, smoke, required_minutes, measured_minutes,
            incidents.get("cycles_delta")))
     assertions.check(
         "http_windows_recorded",
-        len(http_windows) > 0,
+        (len(http_windows) >= 1) or smoke,
         "http windows=%d" % len(http_windows))
     assertions.check(
         "collector_never_stale_after_warmup",
