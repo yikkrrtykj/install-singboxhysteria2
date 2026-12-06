@@ -238,6 +238,33 @@ def _git_head() -> str:
         return ""
 
 
+def _postgres_server_log_tail(limit: int = 400) -> str:
+    """The PG server's own error log, when the service container is reachable.
+
+    The Center deliberately never returns untrusted internal error text to the
+    agent, so the only place the failing statement appears is the PostgreSQL log.
+    Purely diagnostic: an unreachable docker daemon yields "".
+    """
+    try:
+        listing = subprocess.run(
+            ["docker", "ps", "--format", "{{.ID}}|{{.Image}}"],
+            capture_output=True, text=True, timeout=30)
+    except Exception:  # noqa: BLE001
+        return ""
+    for line in (listing.stdout or "").splitlines():
+        cid, _, image = line.partition("|")
+        if "postgres" not in image.lower():
+            continue
+        try:
+            logs = subprocess.run(
+                ["docker", "logs", "--tail", str(limit), cid],
+                capture_output=True, text=True, timeout=60)
+        except Exception:  # noqa: BLE001
+            return ""
+        return ((logs.stdout or "") + (logs.stderr or ""))[-6000:]
+    return ""
+
+
 def require(condition, message: str) -> None:
     if not condition:
         raise StageFailure(message)
@@ -2673,8 +2700,9 @@ def stage_center_postgres_compat(run: ServiceLab) -> dict:
             except Exception:  # noqa: BLE001 - diagnostics never mask the error
                 tail = ""
         raise StageFailure(
-            "%s\ncenter log tail:\n%s\nruntime privileges:\n%r"
-            % (exc, tail, by_table)) from exc
+            "%s\ncenter log tail:\n%s\npostgres server log tail:\n%s\n"
+            "runtime privileges:\n%r"
+            % (exc, tail, _postgres_server_log_tail(), by_table)) from exc
     document = center.wait_fresh_observation(
         export_before_agent["source_epoch"], timeout=180)
 
