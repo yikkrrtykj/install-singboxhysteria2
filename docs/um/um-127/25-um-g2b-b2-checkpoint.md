@@ -130,8 +130,8 @@ incident 读族的部分错误文本仍是 Go 自造（`invalid request` / `not 
 | `/api/v1/diagnostics/timeline` 投影 | **已挂载**（§10） |
 | incident 读族错误文本对齐 | **已登记偏差**，见 §2.1 与 Checkpoint B parity 矩阵（§22） |
 | SQLite 隔离接管 8 步 | **PASS**（§12） |
-| CPython 3.10/3.12/3.13 地址判定差分 | 见 §22（Checkpoint B lane；3.13 本地 PASS，3.10/3.12 由 Linux CI 实际解释器执行） |
-| active 数据面 ≥60 分钟持续运行与性能 | 见 §24（Checkpoint D lane；旧的 64 分钟实验只覆盖 service/HTTP 平面，§11） |
+| CPython 3.10/3.12/3.13 地址判定差分 | **PASS（真实解释器，无 SKIP）**：见 §22；exact docs HEAD 复跑 run `47728351669`（job `CPython address differential (ubuntu-24.04)` success），该 lane 记录了 3.10/3.12/3.13 三个真实解释器路径并执行 differential。**本项不再是 NOT RUN。** |
+| active 数据面 ≥60 分钟持续运行与性能 | **PASS**：见 §24（Checkpoint D lane；18/18 断言，60.00/60.00 min） |
 | 真实浏览器验收 | 见 §22（Checkpoint B lane，真实 Chromium） |
 | 真实协议 Reality/Hysteria2 → 正式服务 | 见 §23（Checkpoint C lane） |
 | Systemd / installer / 默认切换 / 升级回滚 | **NOT RUN（B3）** |
@@ -512,3 +512,93 @@ lane：`um-g2b-service-protocol.yml`（真实 sing-box 1.14.5 Reality/Hysteria2 
 | 本机 lint/build/test | PASS | py_compile×4、node --check、yaml×4、go vet、gofmt、go build、指定回归测试全绿 |
 
 复审同时确认两个已有但非本轮引入的行为（记录不修）：外层 Shutdown 超时路径仍 `exit 0`（已有 documented contract）、`server.Shutdown` 错误被丢弃。
+
+---
+
+## 27. Checkpoint B3-A — 发布前有限核验（PASS，含 3 项记录修正）
+
+本节只做 B3 发布前的**有限**核验，不重新审查整个 B2。范围限定为：B2 exact-code-head evidence、docs-only 提交差异、最终 CI、独立复审结论、安装/升级/回滚相关的已登记限制。
+
+### 27.1 实际基线（重新核验，非沿用任务书）
+
+| 项 | 任务书记载 | **实际核验值** | 判定 |
+|---|---|---|---|
+| 分支 | `codex/um-g2b-monitor-service` | `codex/um-g2b-monitor-service`（独立 worktree `sinbox-g2b`） | 一致 |
+| upstream main | `e1648f25` | `e1648f25859d41fd0f4643bf3bbf98e102507684` | 一致 |
+| 已验收代码 HEAD | `0dbaa6c0d989923b242ae3c879b086424141beae` | 同 | 一致 |
+| **Code Tree** | `2b400346` | **`a72bed6848ebc5566ca8d55f8c3af91b9826a77f`** | **不一致（已修正，见下）** |
+| 文档 HEAD | `458c8b27d8f919b2b60e73b55d43d43b6ce06d5b` | 同 | 一致 |
+| Docs Tree | `c4eafd58` | `c4eafd58063670e371a8dc70014477b46f22fa56` | 一致 |
+| Ahead / Behind | 88 / 0 | 88 / 0 | 一致 |
+| diff 规模 | 198 files / +74,707 / -31 | 198 files / +74,707 / -31 | 一致 |
+| 工作树 | — | clean（`git status --porcelain` 空） | 一致 |
+
+**记录偏差 1（Code Tree）**：任务书记载代码 HEAD `0dbaa6c0` 的 tree 为 `2b400346`。实际 `git cat-file -p 0dbaa6c0` 的 tree 是 `a72bed68`；`2b400346424305e918ec8e2041efcd359c85c10f` 确实是本分支上真实存在的 tree 对象，但它属于**前一个提交 `8111c5e3`**（`fix(um-g2b): read the export watcher's per-inbound counters as the flat ints the contract validator returns`），不是已验收代码 HEAD 的 tree。B3 全部 source binding 一律以 **`0dbaa6c0` / tree `a72bed68`** 为准；`2b400346` 不得用于任何 manifest、tag 或 provenance。
+
+**docs-only 差异核验**：`git diff --stat 0dbaa6c0..458c8b27` 仅触及 3 个文件、+107/-8，全部在 `docs/um/um-127/` 下（`25-um-g2b-b2-checkpoint.md`、`27-um-h-cleanup-inventory.md`、`README.md`）。**无任何产品代码、测试、驱动或 CI 变更**，因此 `0dbaa6c0` 的 B2 资格不受文档 HEAD 影响。
+
+### 27.2 最终 CI（exact docs HEAD `458c8b27`）
+
+`458c8b27` 上 12 个 workflow run 全部 `completed/success`：
+
+`47728351710` UM-G2-B Service Qualification · `47728351670` HY2 BBR defaults · `47728351759` shell-tests · `47728351751` Unified Monitor Go · `47728351684` quality-receiver · `47728351669` UM-G2-B API and Browser Qualification · `47728351690` UM-C Web and Browser Lab · `47728351719` UM-LT real-protocol traffic lab · `47728351687` p6b2-foundations · `47728351872` UM-G2-A Go Monitor Core · `47728351818` monitor-packaging · `47728351825` UM-G2-B Service Protocol (Checkpoint C)。
+
+代码 HEAD `0dbaa6c0` 上 12 个 run 亦全部 success（含 D lane `47720943336`）。两处 HEAD 的 CI 均为全绿。
+
+### 27.3 CPython 差分：撤销 NOT RUN 口径
+
+run `47728351669`（`458c8b27`）的 `CPython address differential (ubuntu-24.04)` job **success**。`um-g2b-api-browser.yml` 的 `cpython-differential` lane 通过 `actions/setup-python` 取得 3.13 / 3.12，并以 deadsnakes 提供 3.10（workflow 内有 `CPython 3.10 not available from actions/setup-python; using deadsnakes` 的显式回退），随后对 `$PY310:3.10` `$PY312:3.12` `$PY313:3.13` 三对逐一执行差分，并在缺少任一真实解释器子测试时判 FAIL。
+
+因此：**CPython 3.10/3.12/3.13 地址安全差分已有实际专项 CI 并通过，不得继续列为 NOT RUN**（§7 表格已据此改写）。本项只撤销这一条 NOT RUN；**不扩大**任何其它未经验证的 parity 结论——§22 的 v1–v4「只含 schema 与状态行、不含业务行」边界、§24 的 goroutine 未暴露与 Go/Python 历史库路径差异，全部原样保留。
+
+### 27.4 缺陷定性（按真实性质归类）
+
+| 变更 | 真实性质 | 依据 |
+|---|---|---|
+| `8e6f0685` PostgreSQL telemetry UPDATE 收窄 | **真实产品缺陷修复** | `8d1c1a3f` 对 7 张 telemetry 表全部授予 `umc_runtime` UPDATE，破坏 `TestGrantMatrixRolesAreNotInterchangeable`（`umc_security` 必须是 `umc_runtime` 超集），导致 5 个 CI job 失败；逐表扫描确认只有 `traffic_observation_buckets` 的 serving 路径使用 `INSERT ... ON CONFLICT DO UPDATE`（`snapshots`/`traffic_observation_reports` 为 `DO NOTHING`，其余 4 张纯 INSERT）。收窄后 9/9 Unified Monitor Go job 转绿 |
+| `88910682` soak sampler 重认证 | **harness 缺陷** | sampler 用无 session gate、恒 200 的 `/api/v1/session` 判定登录态，900 s 后命中 15 分钟 idle TTL 而不自知 |
+| `8111c5e3` ExportWatcher 扁平 int | **harness 缺陷** | 把 validator 归一化后的扁平 int 当 dict，线程因 `AttributeError` 静默死亡 |
+| `0dbaa6c0` aggregate_export 过滤 | **harness 缺陷** | 聚合了 drain 之后无读数的样本，致 `monitor_stale=None`；门禁强度未降低 |
+
+三项 harness 修复均未削弱断言门槛。PostgreSQL 修复为**真实产品缺陷**，与三项 harness 缺陷性质不同，不得混为一谈。
+
+### 27.5 PostgreSQL 最小权限矩阵（保持，不重新放宽）
+
+仅 `traffic_observation_buckets` 获得 serving UPDATE，且 `umc_runtime` 与 `umc_security` **都**持有（以维持 security 角色超集不变量）。其余 6 张 telemetry 表保持 INSERT-only 需求。唯一另一处 telemetry UPDATE 是 migration 2 的 `UPDATE traffic_observations SET collected_at`，由 migrator/owner 执行，不属于 serving 角色权限。
+
+**不重新授予 7 张 telemetry 表全部 UPDATE。** auth / purge / ledger 安全链未被触碰，最小权限负控完好。
+
+已有 PostgreSQL 实例经 migrator 更新权限的证据**已充分，无需重跑**：Checkpoint C lane（`um-g2b-service-protocol.yml`）在真实 PG 17.8 上以 `roles.sql` + migrator 迁移 + least-privilege pair 执行，并在最终代码 HEAD `0dbaa6c0` 复跑 PASS（run `47720943005`）。B3 不重新运行完整 UM-E。
+
+### 27.6 独立复审结论（沿用，不重开）
+
+增量独立复审覆盖 `8d1c1a3f` + `8e6f0685`，结论 **PASS with caveats，无 BLOCKER**（仅 nit）。B2 全量复审在 `f899128c` 完成一次（§26）。**不启动第三轮无边界全量审查**；B3-H 只审查本轮 release/installer/systemd/migration/rollback/default cutover 的实际变更及其直接影响。
+
+### 27.7 证据统计口径修正（撤销「证据 JSON = 0」）
+
+此前把生成 JSON / JSONL / 日志 / 截图混入「普通文档」后宣称证据为 0，**该口径错误**。按 `git diff --numstat origin/main...HEAD` 的真实分类：
+
+| 类别 | 文件数 | 行数 |
+|---|---|---|
+| Go 业务源码（非 `_test.go`） | 83 | +21,788 / -24 |
+| Go 测试（`_test.go`） | 59 | +20,961 / -3 |
+| Python（实验驱动 + testdata oracle/seed） | 14 | +13,469 / -0 |
+| Node（浏览器实验驱动 `.cjs`） | 1 | +277 / -0 |
+| CI workflow（`.yml`） | 5 | +1,587 / -4 |
+| 普通文档（`.md`） | 5 | +999 / -0 |
+| **验收证据（JSON / JSONL / log / PNG / summary）** | **31** | **+15,626 / -0**（另含 2 个 PNG 为二进制） |
+| 合计 | 198 | +74,707 / -31 |
+
+**证据不是 0**：31 个文件、15,626 行文本证据加 2 个浏览器截图，位于 `docs/um/um-127/conformance/`（`g2b-b2-active-soak/`、`g2b-b2-api-browser/`、`g2b-b2-business/`、`g2b-b2-service-protocol/`、`g2b-b2-soak/`）。此后所有规模统计必须把该类独立列出，不得并入普通文档。
+
+### 27.8 B3 继承的已登记限制（不得在 B3 中被扩大为 PASS）
+
+1. `um-monitor-service` 未暴露 goroutine 数（无 pprof、无 status 路由返回 `runtime.NumGoroutine()`），D lane 以 `/proc/<pid>/status Threads` 作代理。
+2. Go 与 monitor-v2 的历史库路径不同：Go `<data-dir>/history.sqlite3` vs Python `<data-dir>/diagnostics/history.sqlite3`。**B3-E 必须解决**（见 `26-um-g2b-b3-release-checklist.md`）。
+3. History v1–v4 夹具只含 schema 与 journal/incident 状态行，**不含业务行**；证明的是「迁移到 v5 且可被 Python 重新接管」，不是「每个版本的业务行都保留」。**B3-E 必须补齐业务行迁移证据。**
+4. 并发在线切换未运行；`systemd` / installer / default switch / upgrade rollback 全部 **NOT RUN（B3 本轮范围）**。
+5. 保持不变：`PRODUCTION HOLD` / `R1 HOLD` / `singbox_api DISABLED` / `P1-10 FAIL / NOT PROVEN` / `UM-F DEFERRED` / `UM-E G1A-C1..C3` / Issue #127 OPEN / PR #146 Draft。
+
+### 27.9 B3-A 结论
+
+**B3-A PASS**。B2 exact-code-head evidence 成立（`0dbaa6c0` / tree `a72bed68`）；docs-only 差异不含代码；exact docs HEAD 与 exact code HEAD 的 CI 均全绿；独立复审无未关闭 BLOCKER；CPython NOT RUN 口径已撤销；证据统计已按真实 diff 独立归类；PostgreSQL 最小权限矩阵保持未放宽。**记录修正 3 项**：Code Tree 偏差、CPython 口径、证据统计口径。
