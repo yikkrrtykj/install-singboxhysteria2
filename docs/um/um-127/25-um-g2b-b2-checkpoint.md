@@ -453,23 +453,45 @@ lane：`um-g2b-service-protocol.yml`（真实 sing-box 1.14.5 Reality/Hysteria2 
 | service-restart-epoch | **FAIL（语义边界）** | 重启后新 epoch 仍出现 `vless-in` 计数（92/131229）：sing-box service.api 会重放监控重启时仍存在的连接，新 collector 合法观测到；断言"新 epoch 不得有计数"过强。已改为在关闭客户端后重启，并把"重放连接可被观测"作为边界记录 |
 | center-postgres-compat | **PASS（本轮闭合）** | 真实 PG 17.8 + roles.sql + migrator 迁移 + least-privilege pair。最终失败原因由 PG 服务端日志定位：`INSERT ... ON CONFLICT DO UPDATE` 需要父表 UPDATE 权限，而权限矩阵只给了 SELECT/INSERT/DELETE（SQLite 不区分这一点），因此返回 `503 storage_unavailable`。产品修复：`pg_grants.go` 的 7 张 telemetry 父表给 `umc_runtime` 增加 `UPDATE`（upsert 必需，DELETE 保留用于保留期清理）；同时 `partitions_migration.go` 不再对没有 `collected_at` 的 `traffic_observations` 写 PG ERROR 日志。修复后 run `47683595602`（head `485014aa`）：rev-5 bootstrap + rev-7 观察均通过 admin 读回、report 字段/sequence/source_epoch/observations 与导出对齐、重复报告按设计去重 |
 
-**结论口径**：Checkpoint C 的关停门禁 **PASS**；真实协议驱动与导出/Agent 兼容 **PASS**；`sse-and-history` 与 `restart-epoch` 的失败是 lane 断言过强（已修正，待复跑）；**center PostgreSQL compatibility 仍是未闭合门禁**。
+**结论口径**：Checkpoint C 的关停门禁 **PASS**；真实协议驱动与导出/Agent 兼容 **PASS**；`sse-and-history` 与 `restart-epoch` 的失败是 lane 断言过强（已修正）；**center PostgreSQL compatibility 已由 `8d1c1a3f` + `8e6f0685` 闭合**，并在最终 HEAD `0dbaa6c0` 复跑 PASS（run `47720943005`）。旧记录的「center PostgreSQL compatibility 仍是未闭合门禁」已过时。
 
-## 24. Checkpoint D — active 数据面 soak（NOT RUN / wiring 验证中）
+## 24. Checkpoint D — active 数据面 soak（PASS，18/18 断言，60.00/60.00 min）
 
 - 驱动与 workflow 已落地：`um-g2b-active-soak.yml`（`soak` 150 min 超时、`comparison` 90 min 超时），要求真实 collector（`stale=false`、`batch_count>0`、导出非 stale）、真实 curl through 两个 sing-box socks inbound、connection churn、history 写入、HTTP/SSE readers、export writer、incident pipeline，并逐分钟记录 CPU/RSS/FD/thread/事件/DB 增长/错误。
 - **B1（review）已修**：非 smoke 运行现在在 driver 里要求 `--minutes >= 60`，且 workflow gate 拒绝 required/measured 小于 60 的 PASS，避免 5 分钟运行冒充 ≥60 分钟资格。
-- 本轮状态：**full ≥60min soak 在最终归档 HEAD 上派发**（结果记录于 PR #146 评论与本轮最终报告；artifact = `g2b-active-soak-evidence`）。**wiring smoke 已 PASS**（head `f899128c`，run `47677071154`，`smoke=true`，soak job success）：真实 sing-box 1.14.5 service.api collector（`batch_count` 1480）、真实 curl through Reality/Hysteria2 socks（734 次成功）、2×HTTP reader（253/253 200）、SSE（121 帧/2 连接）、history 写入（timeline_samples +23，DB 110592→118784 bytes）、incident pipeline（enabled/running，cycles +4）、export writer（valid=2、age 0.449s、invalid=0、monitor_stale=false）、SIGTERM exit 0、sing-box 存活。smoke 只证明 wiring；**60 分钟结论仍以 full soak 为准**，不得用 smoke 冒充。
-- Python/Go 同负载对比与近容量历史库测量：同一 workflow 的 `comparison` job（90 min 上限）在 head `f899128c` 已实际执行 near-ceiling 历史库构建（报告显示 fixture 87.63% of ceiling、真实 monitor-v2 store 构建、两侧 query/write 延迟与 live write rate）；最终 full 轮结果以 PR 评论为准。
+- **最终结果：PASS**（head `0dbaa6c0`，run `47720943336`，两个 job 均 success；artifact `g2b-active-soak-evidence` / `g2b-active-soak-comparison-evidence`，完整采样与日志留在 Actions Artifacts，仓库只留本摘要）。
+- **soak 实测（61 样本 / 60.00 min，18/18 断言 PASS）**：
+  - 运行时长 `duration_observed`：measured 60.00 min / required 60.00 min。
+  - 真实 collector：`sing-box service.api` 1.14.5，`api=True`，`batch_count` 末值 44226（median 22873），warmup 后 stale 样本 0。
+  - 真实代理负载：21795 次成功真实代理请求（门槛 100）。
+  - 进程资源：RSS median 33.0 MiB（min 29.4 / max 66.2 MiB），RSS peak median 75.8 MiB；CPU total median 57.99 s（utime 49.52 / stime 8.47）；FD median 12（11–14）；threads 恒定 11。
+  - HTTP：snapshot 200 = 7143、timeline 200 = 7146，延迟 median-of-medians snapshot 3.019 ms / timeline 7.622 ms / incidents 0.883 ms / session 0.691 ms，最大单次 timeline 20.185 ms。
+  - SSE：3578 帧 / 30 次连接，0 流错误。
+  - 历史库：`timeline_samples` +704（13→717），`device_protocol_states` +341（10→351），DB 110592 → 352256 bytes，journal/WAL 末值 0。
+  - export writer：valid=241、sequence_delta=3518、max_age=1.289 s、invalid=0、`monitor_stale=False`。
+  - incident pipeline：enabled/running，cycles_delta=118。
+  - 错误分类：`zero_unclassified_errors` unexpected={}，`worker_errors=0`。
+  - 关停：SIGTERM 后 `um-monitor-service` exit 0；drain 时 sing-box server 仍存活。
+- **comparison 实测（同一 run，verdict PASS）**：
+  - 近容量历史库两侧各 ~58.8 MB / `timeline_samples` ≈ 120.8k 行。
+  - Go vs Python：RSS median 28.3 MB vs 101.1 MB（ratio **0.28**）；snapshot median 4.397 ms vs 4.604 ms（0.955）；timeline median 2.048 ms vs 2.201 ms（0.93）；`load_ok` 1814 = 1814、`sse_frames` 300 = 300、`history_rows_written` 55 = 55；CPU total 9.37 s vs 6.91 s（1.356）。
+  - 近容量查询（15 次迭代，全部 200）：Go `timeline_limit_2000` median 52.03 ms / p95 55.33 ms，Python 37.663 ms / 39.078 ms；`snapshot` Go 0.661 ms vs Python 0.818 ms；`incidents_limit_500` Go 0.623 ms vs Python 0.785 ms；`markers_limit_500` Go 0.588 ms vs Python 0.721 ms。Go 侧 exit 0，Python oracle 侧 exit -15（SIGTERM，无 handler，仅记录不断言）。
+- **本轮为闭合 D 而修的三个 harness 缺陷（均非产品缺陷，附真实证据）**：
+  1. `88910682` — sampler 用无 session gate 的 `GET /api/v1/session` 判定登录态，该路由对未认证调用恒回 200，因此永远观察不到自身 401；900 s 后会话到达 oracle 的 15 分钟 inactivity deadline（`DefaultIdleTTL` 与 `web/auth.py` 的 `DEFAULT_IDLE_TTL = 15*60` 一致），所有 gated 路由开始回 401。改为用 gated 的 snapshot 路由判定并在 401 时重登录重试。
+  2. `8111c5e3` — `ExportWatcher._run` 用 `(row.get("uplink") or {}).get("observed_bytes")` 读取 per-inbound 计数，但 `validate_export_document` 归一化后 `uplink`/`downlink` 是扁平 int，表达式抛 `AttributeError` 并静默杀死 watcher 线程（driver.log 第 18 行），导致 `export_valid` 冻结在 2、状态冻结在 sequence=0/stale=True。改为读取扁平字段。
+  3. `0dbaa6c0` — `aggregate_export` 取 `states[-1]`，但最终样本在 `controller.stop()` 之后采集，watcher 线程已退出，该样本 `db.export == {}`；`_series` 因空 dict 非 None 而保留它，断言遂读到 `monitor_stale=None`。改为只聚合实际带读数的状态。门禁强度未降低（仍要求 valid>0、sequence_delta>=1、max_age<=60s、invalid==0、`last_monitor_stale is False`）。
+- **已知边界（不作为 PASS 声称）**：`um-monitor-service` 未暴露 goroutine 数（`main.go` 未挂 `net/http/pprof`，无 status 路由返回 `runtime.NumGoroutine()`），该 lane 记录 `goroutines=null` 并以 `/proc/<pid>/status Threads` 作为代理；Go 与 monitor-v2 的历史库路径不同（`<data-dir>/history.sqlite3` vs `<data-dir>/diagnostics/history.sqlite3`）。
 
 ## 25. 本轮结束时的状态汇总（诚实口径）
 
 - **Checkpoint A：PASS**（Linux CI，22/22 stage，真实 P6 authority + 真实 sbox-cm worker + 非 root Monitor + Remote Probe 全生命周期）。
 - **Checkpoint B：PASS（4/4 job）**（head `2be6fabd`，run `47675365199`；parity / persistence / CPython 3.10·3.12·3.13 / Chromium）。
-- **Checkpoint C：PASS（10/10 stage）**（head `485014aa`，run `47683595602`；真实协议/导出/Agent/SSE/History/restart epoch/关停 + center PostgreSQL compatibility 全部 PASS；center 的门禁由真实的 `UPDATE` 授权缺陷修复闭合）。
-- **Checkpoint D：wiring smoke PASS（head `f899128c`，run `47677071154`）；full ≥60min soak 在最终归档 HEAD 派发**——结果记录于 PR #146 评论与 Issue #127（不预写结论；60 分钟失败/超时同样如实记录）。
+- **Checkpoint C：PASS（10/10 stage）**（head `485014aa`，run `47683595602`；真实协议/导出/Agent/SSE/History/restart epoch/关停 + center PostgreSQL compatibility 全部 PASS；center 的门禁由真实的 `UPDATE` 授权缺陷修复闭合）。**C 在最终 HEAD `0dbaa6c0` 复跑仍 PASS**（run `47720943005`）。
+- **Checkpoint D：PASS（18/18 断言，60.00/60.00 min）**（head `0dbaa6c0`，run `47720943336`；soak 与 comparison 两个 job 均 success）。旧记录的「wiring smoke PASS / full soak NOT RUN」已由本节实测取代。
+- **PostgreSQL 权限修复的有限复核**：`8d1c1a3f` 给 7 张 telemetry 父表的 `umc_runtime` 全部加 UPDATE，但只有 `traffic_observation_buckets` 的 serving 路径使用 `INSERT ... ON CONFLICT DO UPDATE`；`snapshots` 与 `traffic_observation_reports` 用 `DO NOTHING`，其余 4 张为纯 INSERT。该过度授权还破坏了既有不变量 `TestGrantMatrixRolesAreNotInterchangeable`（`umc_security` 必须是 `umc_runtime` 超集），导致 5 个 CI job 失败。`8e6f0685` 收窄到唯一需要的表并让 security 在该表也持有 UPDATE。唯一另一处 telemetry UPDATE 是 migration 2 的 `UPDATE traffic_observations SET collected_at`，由 migrator/owner 执行。auth/purge/ledger 安全链未被触碰，最小权限负控完好。
+- **增量独立复审**：`f899128c` 的复审不覆盖其后的产品代码变更，因此对 `8d1c1a3f` + `8e6f0685` 单独做了增量复审，结论 **PASS with caveats，无 BLOCKER**（仅 nit）。未启动第三轮全量审查。
 - 三个真实产品缺陷（ingest dispatch key、snapshot pyval、SSE 阻塞 Shutdown）已修复并有回归测试；独立安全 review 无 BLOCKER，其可修 findings 已修。
-- 最终口径：A / B / C 三条 lane 已在 exact code head 通过；**D 的 full ≥60min soak 是唯一未落定的门禁**。若 D 在最终归档 HEAD 通过，则更新为 `UM-G2-B B2 COMPLETE / FULL GO MONITOR FEATURE PARITY VERIFIED / SERVICE QUALIFICATION PASS / DRAFT PR / B3 NOT STARTED`；若失败或超时，保持 `UM-G2-B B2 INCOMPLETE / REMAINING GATES DOCUMENTED / DRAFT PR`，不降低门槛。本轮不合并 #146、不发布、不启动 B3。
+- 最终口径：A / B / C / D 四条 lane 均已在 exact code head `0dbaa6c0` 通过，该 HEAD 上全部 18 个 workflow run 均为 success。**`UM-G2-B B2 COMPLETE / FULL GO MONITOR FEATURE PARITY VERIFIED WITH DOCUMENTED LIMITATIONS / SERVICE QUALIFICATION PASS / DRAFT PR / B3 NOT STARTED`**。本轮不合并 #146、不发布、不启动 B3。
 
 ---
 
