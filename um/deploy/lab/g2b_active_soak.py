@@ -1376,7 +1376,14 @@ def aggregate_db(records):
 
 
 def aggregate_export(records, counters):
-    states = _series(records, lambda r: (r.get("db") or {}).get("export"))
+    # The final record is taken AFTER controller.stop(), so the export watcher
+    # thread is already gone and that sample carries no export state at all
+    # (db.export == {}). Reading states[-1] there reported monitor_stale=None and
+    # failed the assertion against a writer that was demonstrably healthy. Keep
+    # only the states that actually carry a reading.
+    states = [state for state in
+              _series(records, lambda r: (r.get("db") or {}).get("export"))
+              if state]
     sequences = [state.get("sequence") for state in states
                  if isinstance(state.get("sequence"), int)]
     ages = [state.get("age_seconds") for state in states
