@@ -49,6 +49,37 @@ func main() {
 }
 
 func run(argv []string) int {
+	// `--version` is answered BEFORE the flag set is built and before anything is
+	// resolved from the environment.
+	//
+	// Two reasons, and both are about what a version query must not depend on. First,
+	// the installer asks this question on a host where the service is not configured:
+	// no data dir, no secret file, no loopback port free, possibly no sing-box at all.
+	// A version answer that required a valid configuration would make the installer's
+	// identity check fail on exactly the hosts where it matters most. Second, answering
+	// early means the query cannot have side effects -- it opens no database, binds no
+	// listener, and creates no state directory, so running it can never disturb a
+	// deployed service or leave debris behind on a failed install.
+	//
+	// It is scanned by hand rather than parsed by the flag set so that a future flag
+	// cannot accidentally make `--version` require a value, and so that `--version`
+	// still works when another argument is malformed: an operator debugging an install
+	// should not have to fix their command line to learn which binary they have.
+	for _, arg := range argv {
+		if arg != "--version" {
+			continue
+		}
+		if reason := refuseUnstampedRelease(); reason != "" {
+			fmt.Fprintf(os.Stderr, "um-monitor-service: %s\n", reason)
+			return exitRefused
+		}
+		if err := writeIdentity(os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "um-monitor-service: %v\n", err)
+			return exitFailure
+		}
+		return exitOK
+	}
+
 	var exportInbounds stringList
 	flags := flag.NewFlagSet("um-monitor-service", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
@@ -95,7 +126,8 @@ func run(argv []string) int {
 	staticDir := flags.String("static-dir", "",
 		"directory holding the existing dashboard shell; required to serve the UI")
 	monitorVersion := flags.String("monitor-version", version,
-		"version recorded in the history meta")
+		"version recorded in the history meta; this is DATA compatibility, not build "+
+			"identity -- use --version to ask which binary this is")
 	verbose := flags.Bool("verbose", false, "log each startup decision")
 
 	if err := flags.Parse(argv); err != nil {

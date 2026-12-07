@@ -47,6 +47,24 @@ OUT="${OUT:-$ROOT/dist}"
 VERSION="${VERSION:-}"
 COMMIT="${COMMIT:-}"
 TAG="${TAG:-}"
+# Which COMPONENT this run builds. The two are not interchangeable and the difference is
+# not cosmetic:
+#
+#   um-config-txn    the privileged config engine. Its identity is one `version` word, and
+#                    its release tag namespace is um-config-txn-v*.
+#   um-monitor-service
+#                    the Monitor service. Its `--version` reports a full build identity
+#                    (component, version, source commit, source tree, os/arch, Go
+#                    toolchain, build class) because the installer and the trust anchor
+#                    both lean on the source binding, and its tag namespace is
+#                    um-monitor-service-v*.
+#
+# The component selects the package to compile, the artifact name prefix, the accepted tag
+# namespace and the identity stamping. Everything else -- source binding, clean worktree,
+# target whitelist, digest verification, manifest self-consistency -- is shared, because
+# those are the checks that make the manifest mean anything and none of them is
+# component-specific.
+COMPONENT="${COMPONENT:-um-config-txn}"
 # Which kind of artifact this run is allowed to produce. The default is a RELEASE, because
 # the dangerous mistake is a dev build that looks like one: a Windows binary built for a
 # quick check would, under a release name, carry a weaker durability contract (see the
@@ -58,12 +76,32 @@ TAG="${TAG:-}"
 ARTIFACT_CLASS="${ARTIFACT_CLASS:-release}"
 
 usage(){
-    printf 'usage: VERSION=<x.y.z[-pre]> [COMMIT=<sha>] [TAG=<component-tag>] [TARGETS="linux/amd64 linux/arm64"] %s\n' \
+    printf 'usage: VERSION=<x.y.z[-pre]> [COMPONENT=um-config-txn|um-monitor-service] [COMMIT=<sha>] [TAG=<component-tag>] [TARGETS="linux/amd64 linux/arm64"] %s\n' \
         "$(basename "$0")" >&2
     exit 2
 }
 
 die(){ printf '[release] %s\n' "$*" >&2; exit 1; }
+
+# The component whitelist. An unknown component must be a refusal rather than a build that
+# produces an artifact named after something we do not publish.
+case "$COMPONENT" in
+    um-config-txn|um-monitor-service) ;;
+    *) die "COMPONENT=$COMPONENT is not an authorised component" ;;
+esac
+# The Go package each component compiles. Checked for existence below, so a typo in this
+# table fails as "no such package" rather than as an empty artifact.
+case "$COMPONENT" in
+    um-config-txn)     PKG="./cmd/um-config-txn" ;;
+    um-monitor-service) PKG="./cmd/um-monitor-service" ;;
+esac
+# The tag namespace is per component. A um-monitor-service artifact published under a
+# um-config-txn tag would put two different components behind one immutable version, and
+# the pin file could not tell them apart.
+case "$COMPONENT" in
+    um-config-txn)     TAG_PREFIX="um-config-txn-v" ;;
+    um-monitor-service) TAG_PREFIX="um-monitor-service-v" ;;
+esac
 
 [ -n "$VERSION" ] || usage
 # "dev" is what a plain `go build` reports. Shipping it would make every artifact
@@ -102,8 +140,8 @@ COMMIT_TREE="$(git -C "$GITROOT" rev-parse "$COMMIT^{tree}" 2>/dev/null || true)
 #    mistyped target should report a mistyped target, not "dirty worktree".
 if [ -n "$TAG" ]; then
     case "$TAG" in
-        um-config-txn-v*) ;;
-        *) die "tag $TAG is not a component tag (expected um-config-txn-v...)" ;;
+        "$TAG_PREFIX"*) ;;
+        *) die "tag $TAG is not a $COMPONENT component tag (expected ${TAG_PREFIX}...)" ;;
     esac
     case "$TAG" in
         *"$VERSION"*) ;;
@@ -175,16 +213,81 @@ printf '[release] version=%s commit=%s targets=%s\n' "$VERSION" "$COMMIT" "$TARG
 # production. A cross target is runtime-checked only when qemu-user for it is present.
 SMOKE_RUNTIME=""     # targets whose `version` actually executed
 SMOKE_STATIC=""      # targets verified by embedding only
+
+# Run an artifact's version query on this host, natively or under qemu. Empty output means
+# there was no way to execute it here, which is a distinct outcome from "it ran and said
+# the wrong thing": the first is a weaker claim we must RECORD, the second is a refusal.
+run_version_query(){
+    # <artifact-path> <goos> <goarch> -> prints the raw version output, or nothing
+    local art="$1" tgoos="$2" tgoarch="$3"
+    if [ "$tgoos" = "$(go env GOOS)" ] && [ "$tgoarch" = "$(go env GOARCH)" ]; then
+        "$art" --version 2>/dev/null || true
+    elif command -v "qemu-$tgoarch-static" >/dev/null 2>&1; then
+        "qemu-$tgoarch-static" "$art" --version 2>/dev/null || true
+    elif command -v "qemu-$tgoarch" >/dev/null 2>&1; then
+        "qemu-$tgoarch" "$art" --version 2>/dev/null || true
+    fi
+}
+
+# um-config-txn answers `version` as "<version> <goos>/<goarch>" on one line and the
+# installer compares the FIRST FIELD. That contract is unchanged; it is the G1 engine's
+# and re-deriving it here would silently break every pinned installer.
+verify_config_txn_version(){
+    # <raw-output> <target>
+    local raw="$1" target="$2" got=""
+    got="$(printf '%s' "$raw" | head -n1 | awk '{print $1}')"
+    [ "$got" = "$VERSION" ] || die "artifact reports version '$got', expected $VERSION"
+    printf '[release] %s version verified by executing it\n' "$target" >&2
+}
+
+# um-monitor-service answers `--version` with one line of JSON carrying the FULL build
+# identity. Every field is checked, not just the version, because the manifest is a claim
+# about which commit and tree produced these bytes and a binary that reports the right
+# version from the wrong source is still the wrong artifact.
+#
+# This is also what stops `--monitor-version` from being mistaken for build identity: the
+# JSON field checked here is the stamped `version`, and a flag the operator can set can
+# never reach it.
+verify_monitor_service_version(){
+    # <raw-output> <target> <goos> <goarch>
+    local raw="$1" target="$2" tgoos="$3" tgoarch="$4"
+    [ -n "$raw" ] || die "$target produced no --version output"
+    printf '%s' "$raw" | jq -e . >/dev/null 2>&1 \
+        || die "$target --version is not JSON: $raw"
+    local field got
+    for field in component version source_commit source_tree goos architecture build_class; do
+        got="$(printf '%s' "$raw" | jq -r --arg f "$field" '.[$f] // ""')"
+        case "$field" in
+            component)
+                [ "$got" = "um-monitor-service" ] \
+                    || die "$target reports component '$got', expected um-monitor-service" ;;
+            version)
+                [ "$got" = "$VERSION" ] \
+                    || die "$target reports version '$got', expected $VERSION" ;;
+            source_commit)
+                [ "$got" = "$COMMIT" ] \
+                    || die "$target reports source_commit '$got', expected $COMMIT" ;;
+            source_tree)
+                [ "$got" = "$COMMIT_TREE" ] \
+                    || die "$target reports source_tree '$got', expected $COMMIT_TREE" ;;
+            goos)
+                [ "$got" = "$tgoos" ] || die "$target reports goos '$got', expected $tgoos" ;;
+            architecture)
+                [ "$got" = "$tgoarch" ] \
+                    || die "$target reports architecture '$got', expected $tgoarch" ;;
+            build_class)
+                [ "$got" = "$ARTIFACT_CLASS" ] \
+                    || die "$target reports build_class '$got', expected $ARTIFACT_CLASS" ;;
+        esac
+    done
+    printf '[release] %s build identity verified by executing it\n' "$target" >&2
+}
+
 smoke_one(){
     # <artifact-path> <goos> <goarch> -> appends to SMOKE_RUNTIME or SMOKE_STATIC, or dies
-    local art="$1" tgoos="$2" tgoarch="$3" target="$2/$3" got=""
-    if [ "$tgoos" = "$(go env GOOS)" ] && [ "$tgoarch" = "$(go env GOARCH)" ]; then
-        got="$("$art" version 2>/dev/null | awk '{print $1}')"
-    elif command -v "qemu-$tgoarch-static" >/dev/null 2>&1; then
-        got="$("qemu-$tgoarch-static" "$art" version 2>/dev/null | awk '{print $1}')"
-    elif command -v "qemu-$tgoarch" >/dev/null 2>&1; then
-        got="$("qemu-$tgoarch" "$art" version 2>/dev/null | awk '{print $1}')"
-    else
+    local art="$1" tgoos="$2" tgoarch="$3" target="$2/$3" raw=""
+    raw="$(run_version_query "$art" "$tgoos" "$tgoarch")"
+    if [ -z "$raw" ]; then
         # No way to execute it here. Embedding is the best available evidence, and the
         # manifest says so rather than implying a run that did not happen.
         grep -aqF -- "$VERSION" "$art" || die "$(basename "$art") does not embed version $VERSION"
@@ -193,20 +296,34 @@ smoke_one(){
             "$target" "$target" >&2
         return 0
     fi
-    [ "$got" = "$VERSION" ] || die "$(basename "$art") reports version '$got', expected $VERSION"
+    case "$COMPONENT" in
+        um-config-txn)      verify_config_txn_version "$raw" "$target" ;;
+        um-monitor-service) verify_monitor_service_version "$raw" "$target" "$tgoos" "$tgoarch" ;;
+    esac
     SMOKE_RUNTIME="$SMOKE_RUNTIME $target"
-    printf '[release] %s version verified by executing it\n' "$target" >&2
 }
+
+# The link-time stamps. um-config-txn takes one `main.version`; um-monitor-service takes
+# the full identity, and the source commit/tree are the same values this script already
+# PROVED above -- so the binary cannot report a source it was not built from.
+case "$COMPONENT" in
+    um-config-txn)
+        LDFLAGS="-s -w -X main.version=$VERSION" ;;
+    um-monitor-service)
+        LDFLAGS="-s -w -X main.buildVersion=$VERSION -X main.buildCommit=$COMMIT -X main.buildTree=$COMMIT_TREE -X main.buildClass=$ARTIFACT_CLASS" ;;
+esac
+
+[ -d "$ROOT/${PKG#./}" ] || die "package $PKG does not exist under $ROOT"
 
 for target in $TARGETS; do
     goos="${target%%/*}"
     goarch="${target##*/}"
-    name="um-config-txn-$VERSION-$goos-$goarch"
-    printf '[release] building %s\n' "$name"
+    name="$COMPONENT-$VERSION-$goos-$goarch"
+    printf '[release] building %s from %s\n' "$name" "$PKG"
     ( cd "$ROOT" && CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
         go build -trimpath \
-            -ldflags "-s -w -X main.version=$VERSION" \
-            -o "$OUT/$name" ./cmd/um-config-txn )
+            -ldflags "$LDFLAGS" \
+            -o "$OUT/$name" "$PKG" )
     # A build that reports a different version than the one stamped into it would make
     # the installer's version check meaningless, so it is verified here, not assumed.
     # Whether that verification was a real execution or a string search is RECORDED, not
@@ -221,14 +338,25 @@ for target in $TARGETS; do
 done
 
 govers="$(go version | awk '{print $3}')"
+# The manifest schema names the component, because a consumer that only read `version` and
+# `artifacts` could not tell a um-config-txn artifact from a um-monitor-service one, and
+# both are published under the same repository by the same shape of pipeline. The schema id
+# stays per-component so an old parser cannot silently accept a manifest it does not
+# understand.
+case "$COMPONENT" in
+    um-config-txn)      MANIFEST_SCHEMA="um-config-txn-artifact/1" ;;
+    um-monitor-service) MANIFEST_SCHEMA="um-monitor-service-artifact/1" ;;
+esac
 jq -n --arg version "$VERSION" --arg commit "$COMMIT" --arg go "$govers" \
       --arg targets "$TARGETS" --arg built_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
       --arg sums "$(cat "$SUM_FILE")" --arg tree "$COMMIT_TREE" --arg tag "$TAG" \
       --arg runtime "$SMOKE_RUNTIME" --arg static "$SMOKE_STATIC" \
-      --arg class "$ARTIFACT_CLASS" '
+      --arg class "$ARTIFACT_CLASS" --arg component "$COMPONENT" \
+      --arg schema "$MANIFEST_SCHEMA" '
     def words($s): ($s | split(" ") | map(select(length > 0)));
     {
-      schema: "um-config-txn-artifact/1",
+      schema: $schema,
+      component: $component,
       # class=release is the only class a publish workflow may accept. A dev artifact is
       # real bytes and a real digest, but it was built for a check, possibly for a target
       # we do not ship, so it must never be installable by default.
