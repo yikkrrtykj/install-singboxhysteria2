@@ -1,0 +1,8 @@
+{
+    "started_utc":  "2026-12-06T11:51:27.2155796Z",
+    "finished_utc":  "2026-12-06T12:55:30.3207849Z",
+    "duration_minutes":  64.05,
+    "process_samples":  64,
+    "scope":  "service/HTTP plane; collector DARK (no sing-box service.api): snapshots are STALE",
+    "exit":  null
+}

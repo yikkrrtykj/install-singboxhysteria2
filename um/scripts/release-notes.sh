@@ -29,6 +29,25 @@ tag="$(jq -r '.tag // ""' "$MANIFEST")"
 gover="$(jq -r '.go' "$MANIFEST")"
 built="$(jq -r '.built_at' "$MANIFEST")"
 schema="$(jq -r '.schema' "$MANIFEST")"
+# Which component the manifest describes. Read from the manifest rather than assumed, so the
+# notes cannot claim a component the artifact is not: a note that named the wrong binary
+# would send an operator to install one component while believing they pinned the other.
+#
+# A manifest from before this field existed (um-config-txn-artifact/1) has no `component`,
+# and `jq -r` would print the literal "null" for it. That manifest can only be the config
+# engine -- it is the only component that ever shipped under that schema -- so it is mapped
+# explicitly rather than being treated as an error.
+component="$(jq -r '.component // "um-config-txn"' "$MANIFEST")"
+case "$component" in
+    um-config-txn)
+        ROLE="the Go engine behind the server-config transaction and the read paths in
+\\\`lib/client-management.sh\\\`" ;;
+    um-monitor-service)
+        ROLE="the Go Monitor service that replaces \\\`monitor-v2/webapp.py serve\\\` as the
+process the deployment starts" ;;
+    *)
+        printf '[notes] manifest names unknown component %s\n' "$component" >&2; exit 1 ;;
+esac
 
 # `jq -r` prints the literal string "null" for an absent field, which is not the same as an
 # absent version. Both are refusals here: notes about no version are notes about nothing.
@@ -40,13 +59,12 @@ if [ "$commit" = "null" ] || [ -z "$commit" ]; then
 fi
 
 cat <<EOF
-# um-config-txn ${version}
+# ${component} ${version}
 
 **This is a COMPONENT pre-release, not a product release.** It ships one binary —
-\`um-config-txn\`, the Go engine behind the server-config transaction and the read paths in
-\`lib/client-management.sh\`. It is published as a GitHub **pre-release** and is deliberately
-**not** the repository's \`Latest\` release, because the product itself is still on
-production hold and nothing here authorises a deployment.
+\\\`${component}\\\`, ${ROLE}. It is published as a GitHub **pre-release** and is
+deliberately **not** the repository's \\\`Latest\\\` release, because the product itself is
+still on production hold and nothing here authorises a deployment.
 
 EOF
 

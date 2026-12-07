@@ -28,6 +28,18 @@ const (
 	JournalHBName = "hb"
 )
 
+// journalPlane is the journal ingest subsystem's own degraded state.
+//
+// It exists as a separate field rather than reusing the store-level degraded flag
+// because the two answer different questions and must be able to disagree: the
+// store-level flag says "the ordinary sample write path is unhealthy", this one says
+// "journal ingest is unhealthy". Health() composes them; the writers below keep them
+// independent, so neither can clear the other.
+type journalPlane struct {
+	degraded      bool
+	lastErrorCode string
+}
+
 // JournalIngestResult is one ingest pass, as the health surface reports it.
 type JournalIngestResult struct {
 	Consumed  int64
@@ -57,7 +69,13 @@ type JournalStatus struct {
 	GapsTotal       int64
 	RejectedTotal   int64
 	BlockedAt       *int64
-	Reader          JournalReaderStatus
+	// Degraded and LastErrorCode are the journal's OWN plane, reported here so a
+	// reader does not have to infer ingest health from counters. Health() composes
+	// them with the ordinary and probe planes; this field set keeps the journal's
+	// contribution separately visible.
+	Degraded      bool
+	LastErrorCode string
+	Reader        JournalReaderStatus
 }
 
 // JournalReaderStatus is the reader-availability projection, derived only from the
@@ -93,7 +111,7 @@ func (s *Store) JournalIngest(exchangeDir string, now float64) JournalIngestResu
 	}
 	state, err := s.journalStateLocked()
 	if err != nil {
-		s.recordFailure(CodeReadFailed)
+		s.recordJournalFailure(CodeReadFailed)
 		result.ContractAvailable = false
 		return result
 	}
@@ -115,7 +133,7 @@ func (s *Store) JournalIngest(exchangeDir string, now float64) JournalIngestResu
 		// The exchange directory could not be enumerated. Nothing settled, no gap
 		// and no rejection was counted, and the caller must NOT read this as a
 		// clean pass: it is storage the Monitor never looked at.
-		s.recordFailure(CodeExchangeUnreadable)
+		s.recordJournalFailure(CodeExchangeUnreadable)
 		result.ContractAvailable = false
 		return result
 	}
@@ -125,9 +143,33 @@ func (s *Store) JournalIngest(exchangeDir string, now float64) JournalIngestResu
 	result.BlockedAt = settled.BlockedAt
 	result.Terminal = settled.Terminal
 	if settled.BlockedAt != nil {
-		s.recordFailure(CodeIngestApplyFailed)
+		s.recordJournalFailure(CodeIngestApplyFailed)
+		return result
 	}
+	// The explicit recovery condition, and the ONLY one: a pass that completed with
+	// nothing blocked. Not a settlement (a single applied file says nothing about
+	// the file after it), and certainly not an ordinary sample write -- which is
+	// why this state lives on its own plane.
+	s.clearJournalFailure()
 	return result
+}
+
+// clearJournalFailure records a clean pass. It touches only the journal plane.
+func (s *Store) clearJournalFailure() {
+	s.journal.degraded = false
+	s.journal.lastErrorCode = ""
+}
+
+// recordJournalFailure degrades the journal plane and nothing else.
+//
+// It DOES bump the shared failure count: that counter answers "how many writes
+// went wrong in this process", which a journal fault genuinely is. It does not
+// touch the ordinary write path's degraded flag or last_error_code, so a sample
+// write later in the same publication cannot swallow an ingest failure.
+func (s *Store) recordJournalFailure(code string) {
+	s.failureCount++
+	s.journal.degraded = true
+	s.journal.lastErrorCode = code
 }
 
 // journalState is the continuity row.
@@ -234,7 +276,6 @@ func (s *Store) journalApplyLocked(header map[string]any, records []map[string]a
 		return err
 	}
 	committed = true
-	s.noteSuccess(now)
 	return nil
 }
 
@@ -269,7 +310,6 @@ func (s *Store) journalGapLocked(fromSeq, toSeq int64, now float64) error {
 		return err
 	}
 	committed = true
-	s.noteSuccess(now)
 	return nil
 }
 
@@ -300,7 +340,6 @@ func (s *Store) journalRejectedLocked(seq int64, code string, now float64) error
 		return err
 	}
 	committed = true
-	s.noteSuccess(now)
 	return nil
 }
 
@@ -321,7 +360,7 @@ func (s *Store) JournalStatus(exchangeDir string, clock func() float64) JournalS
 	}
 	state, err := s.journalStateLocked()
 	if err != nil {
-		s.recordFailure(CodeReadFailed)
+		s.recordJournalFailure(CodeReadFailed)
 		return status
 	}
 	status.Enabled = true
@@ -329,6 +368,10 @@ func (s *Store) JournalStatus(exchangeDir string, clock func() float64) JournalS
 	status.LastConsumedSeq = state.lastConsumed
 	status.GapsTotal = state.gaps
 	status.RejectedTotal = state.rejected
+	// The journal's own plane, read under the same lock as the counters so the two
+	// cannot disagree within one projection.
+	status.Degraded = s.journal.degraded
+	status.LastErrorCode = s.journal.lastErrorCode
 	return status
 }
 
@@ -340,6 +383,15 @@ func (s *Store) JournalStatus(exchangeDir string, clock func() float64) JournalS
 // without echoing a path. The parent is what matters, because a root-owned parent
 // that this identity can stat is exactly the production shape where out/ itself is
 // unreachable.
+// ExchangeProvisioned reports whether a reader data root exists for this
+// exchange directory.
+//
+// It is exported because the publication gate needs the same fact the status
+// surface reports: a host that never activated the journal reader must not
+// consume a cadence stamp, and must not perform the "clean pass" that would
+// clear a real journal degradation.
+func ExchangeProvisioned(exchangeDir string) bool { return exchangeProvisioned(exchangeDir) }
+
 func exchangeProvisioned(exchangeDir string) bool {
 	if exchangeDir == "" {
 		return false

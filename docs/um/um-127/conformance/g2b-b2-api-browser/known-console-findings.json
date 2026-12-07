@@ -1,0 +1,12 @@
+[
+  {
+    "text": "Applying inline style violates the following Content Security Policy directive 'default-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-oJJaKPCjNH03t5E0AX2r5Wz1sontZpvKyfyFqStOGFo='), or a nonce ('nonce-...') is required to enable inline execution. Note that hashes do not apply to event handlers, style attributes and javascript: navigations unless the 'unsafe-hashes' keyword is present. Note also that 'style-src' was not explicitly set, so 'default-src' is used as a fallback. The action has been blocked.",
+    "location": {
+      "url": "http://127.0.0.1:19191/",
+      "line": 111,
+      "column": 0,
+      "lineNumber": 111,
+      "columnNumber": 0
+    }
+  }
+]

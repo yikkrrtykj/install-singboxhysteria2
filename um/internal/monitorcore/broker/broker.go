@@ -119,9 +119,22 @@ type Broker struct {
 
 	consumerAlive  bool
 	publisherAlive bool
+	// started records that Start already launched the pair, so a second call
+	// cannot double them up.
+	started bool
+	// stopped records that Stop ran; Start is refused afterwards.
+	stopped bool
 
 	stopOnce sync.Once
 	stopCh   chan struct{}
+	// cancel ends the child context handed to both goroutines. Closing stopCh
+	// alone leaves the COLLECTOR running until the caller's context ends, so a
+	// Stop that only closed the channel would return before the publisher did --
+	// and the service would then close the store and the export writer underneath
+	// a publish still in flight.
+	cancel context.CancelFunc
+	// done tracks both goroutines so Stop can JOIN them.
+	done sync.WaitGroup
 	// firstPublish is closed once, so a reader can wait without polling.
 	firstPublish chan struct{}
 
@@ -160,13 +173,47 @@ func New(c Source, opts Options) *Broker {
 }
 
 // Start launches the consumer and publisher goroutines. It returns immediately.
-func (b *Broker) Start(ctx context.Context) {
+//
+// It is IDEMPOTENT: a second call is a no-op that reports false. Without that
+// guard a double Start would run two consumers against one tracker (destroying
+// the continuity the package header promises to protect) and two publishers
+// bumping one version counter, while health still said HEALTHY -- the exact
+// failure mode this function must never allow. Callers that need to know
+// whether they are the ones who started it use the second return value.
+func (b *Broker) Start(ctx context.Context) bool {
+	if ctx == nil {
+		panic("broker: Start requires a context")
+	}
 	b.mu.Lock()
+	if b.started {
+		b.mu.Unlock()
+		return false
+	}
+	// Stop is terminal: stopOnce closes stopCh for good, so goroutines started
+	// afterwards would exit on their first loop while health reported "alive".
+	// Refusing here keeps Running()/Healthy() honest instead of briefly true.
+	if b.stopped {
+		b.mu.Unlock()
+		return false
+	}
+	// A cancelled context is the same lie in a different disguise: both
+	// goroutines would exit on their first loop, while Running() reported true
+	// until they got there. A caller that hands over a dead context is telling us
+	// it is shutting down, and the honest answer is "this broker did not start".
+	if ctx.Err() != nil {
+		b.mu.Unlock()
+		return false
+	}
+	childCtx, cancel := context.WithCancel(ctx)
+	b.started = true
+	b.cancel = cancel
 	b.consumerAlive = true
 	b.publisherAlive = true
+	b.done.Add(2)
 	b.mu.Unlock()
 
 	go func() {
+		defer b.done.Done()
 		// A panic in the consumer must not take the process down. It ends this
 		// goroutine, which is exactly what a dead consumer thread does in the
 		// oracle, and read-time health then reports STALE.
@@ -176,24 +223,34 @@ func (b *Broker) Start(ctx context.Context) {
 			b.consumerAlive = false
 			b.mu.Unlock()
 		}()
-		_ = b.collector.Run(ctx)
+		_ = b.collector.Run(childCtx)
 	}()
 
 	go func() {
+		defer b.done.Done()
 		defer func() {
 			_ = recover()
 			b.mu.Lock()
 			b.publisherAlive = false
 			b.mu.Unlock()
 		}()
-		b.publishLoop(ctx)
+		b.publishLoop(childCtx)
 	}()
+	return true
 }
 
-// Stop ends both goroutines and wakes every subscriber.
+// Stop ends both goroutines and wakes every subscriber. It is terminal: a
+// broker that has stopped cannot be started again.
 func (b *Broker) Stop() {
 	b.stopOnce.Do(func() {
+		b.mu.Lock()
+		b.stopped = true
+		cancel := b.cancel
+		b.mu.Unlock()
 		close(b.stopCh)
+		if cancel != nil {
+			cancel()
+		}
 		b.mu.Lock()
 		for ch := range b.subs {
 			delete(b.subs, ch)
@@ -201,6 +258,10 @@ func (b *Broker) Stop() {
 		}
 		b.mu.Unlock()
 	})
+	// Join the goroutines. EVERY call waits, not only the first: a second Stop is
+	// how a caller says "I need this to be over now", and returning early would be
+	// the same lie the first one refused to tell.
+	b.done.Wait()
 }
 
 func (b *Broker) stopping() bool {

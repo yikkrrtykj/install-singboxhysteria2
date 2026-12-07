@@ -119,9 +119,25 @@ jobs:
         run: |
           set -euxo pipefail
           go test -count=1 -v ./internal/monitorcore/... 2>&1 | tee "$RUNNER_TEMP/core-tests.log" | tail -n 200
-          if grep -qE '^\s*--- SKIP' "$RUNNER_TEMP/core-tests.log"; then
+          # The DAC authority tests cannot run as the unprivileged runner (they must
+          # create root-owned fixtures). They are NOT allowed to stand as skips: this
+          # reruns exactly those two names as root and requires a PASS from a log with
+          # no skips. Everything else that skips still fails the gate below.
+          sudo env "PATH=$PATH" "GOCACHE=$RUNNER_TEMP/gocache-root" \
+            "GOMODCACHE=$(go env GOMODCACHE)" "GOPATH=$(go env GOPATH)" \
+            go test -count=1 -v ./internal/monitorcore/p6 \
+            -run 'TestNativeArtifactReadSuccessAndRefusals|TestNativeWritableAncestorRefused' \
+            2>&1 | tee "$RUNNER_TEMP/core-root-tests.log" | tail -n 80
+          grep -qE '^--- PASS: TestNativeArtifactReadSuccessAndRefusals' "$RUNNER_TEMP/core-root-tests.log"
+          if grep -qE '^\s*--- SKIP' "$RUNNER_TEMP/core-root-tests.log"; then
+            echo "a root-gated DAC test skipped under root"
+            exit 1
+          fi
+          skips="$(grep -E '^\s*--- SKIP' "$RUNNER_TEMP/core-tests.log" \
+            | grep -vE 'TestNativeArtifactReadSuccessAndRefusals|TestNativeWritableAncestorRefused|TestDefaultBackendRefusesWithoutPosixAuthority' || true)"
+          if [ -n "$skips" ]; then
             echo "a test skipped; the oracle or a platform gate did not run:"
-            grep -E '^\s*--- SKIP' "$RUNNER_TEMP/core-tests.log"
+            echo "$skips"
             exit 1
           fi
       - run: go build -trimpath ./internal/monitorcore/... ./cmd/um-monitor-core-lab
@@ -289,8 +305,15 @@ jobs:
           #                     reached through modernc.org/libc on Linux only, which
           #                     is why the audit must be read on the target platform:
           #                     it does not appear in a Windows `go list -deps`.
-          #   golang.org/x/...  the OS shims it needs
-          allowed='^(github\.com/yikkrrtykj/install-singboxhysteria2/um|modernc\.org/(sqlite|libc|mathutil|memory)|github\.com/(google/uuid|remyoudompheng/bigfft|dustin/go-humanize|ncruces/go-strftime|mattn/go-isatty)|golang\.org/x/(sys|exp))'
+          #   golang.org/x/sys, x/exp
+          #                     the OS shims the SQLite driver needs
+          #   golang.org/x/crypto/{scrypt,pbkdf2}
+          #                     the Monitor auth KDF. auth.json stores scrypt records
+          #                     and the Python AuthStore must keep verifying them after
+          #                     the cutover, so the algorithm is a wire contract, not a
+          #                     choice: scrypt is reviewed here, pbkdf2 is its internal
+          #                     building block.
+          allowed='^(github\.com/yikkrrtykj/install-singboxhysteria2/um|modernc\.org/(sqlite|libc|mathutil|memory)|github\.com/(google/uuid|remyoudompheng/bigfft|dustin/go-humanize|ncruces/go-strftime|mattn/go-isatty)|golang\.org/x/(sys|exp|crypto/(scrypt|pbkdf2)))'
           go list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' \
             ./internal/monitorcore/... ./cmd/um-monitor-core-lab \
             | grep -v '^$' | sort -u > "$RUNNER_TEMP/deps.txt"

@@ -1,0 +1,413 @@
+name: UM-G2-B Active Data-Plane Soak
+
+# UM-G2-B Checkpoint D: the ACTIVE data-plane lane that the accepted 64-minute
+# service soak did NOT cover.
+#
+# The 64-minute evidence in docs/um/um-127/conformance/g2b-b2-soak/ says in its
+# own summary: "scope: service/HTTP plane; collector DARK (no sing-box
+# service.api): snapshots are STALE". This workflow runs the FORMAL Go service
+# (um/cmd/um-monitor-service) under a REAL collector and REAL load for >= 60
+# minutes:
+#
+#   * REAL collector: the pinned official sing-box 1.14.5 release (SHA-256
+#     verified, downloaded from the official GitHub release) with the official
+#     loopback services[].type=api endpoint enabled; the service's collector
+#     subscribes to it over gRPC-Web. No DARK collector, no synthetic substitute.
+#   * REAL traffic: two real sing-box clients (Reality/XTLS and Hysteria2/QUIC)
+#     expose loopback socks inbounds and curl opens/closes REAL proxy
+#     connections continuously (plus long-lived connections).
+#   * The active planes: history SQLite writes, the restricted traffic-export
+#     writer, the incident scanner, >= 2 concurrent HTTP readers, >= 1 SSE
+#     reader and login/logout churn.
+#   * Per-minute evidence: process CPU (utime/stime deltas), RSS, FD count, OS
+#     thread count (goroutine count is a documented Go-side blocker: no status
+#     endpoint exposes it), event counters, history DB size/WAL/journal and row
+#     counts, export sequence/freshness, incident cycles, and a CLOSED error
+#     vocabulary that must classify every non-zero error counter. A verdict is
+#     PASS only with zero unexpected/unclassified errors.
+#
+# THE `comparison` JOB is the second deliverable: the SAME real load for a much
+# shorter window against the Python monitor-v2 runtime and the formal Go
+# service, measuring the same externally visible counters, plus a near-capacity
+# history SQLite performance test (the real v5 schema/store pre-filled to ~87.5%
+# of the frozen 64 MiB ceiling, then query/write latencies measured at that
+# size). It is clearly shorter than the soak and is labelled as such.
+#
+# TRIGGERS. `workflow_dispatch` is the qualification entry point. The `push`
+# filter deliberately lists ONLY this lane's own files, so a routine push to the
+# repository never starts a 60-minute job; a change to the driver, its support
+# package or this workflow re-runs the lane, because the only way to verify a
+# long-running measurement change is to run it. `pull_request` is intentionally
+# absent for the same cost reason.
+#
+# HOW TO DISPATCH THE `--smoke 2` WIRING CHECK
+#   1. Actions -> "UM-G2-B Active Data-Plane Soak" -> Run workflow.
+#   2. Leave `minutes` at 60 for the qualification run, or set `smoke` = true to
+#      run `--smoke 2` (a ~2-minute load with the same stack and the same
+#      wiring assertions at smoke thresholds). A smoke run reports
+#      verdict "SMOKE PASS" and NEVER asserts the >= 60-minute gate.
+#   3. `comparison_minutes` only affects the shorter comparison lane.
+#
+# SKIP MUST FAIL. The driver has no skip path unless G2B_SOAK_ALLOW_SKIP=1 is
+# explicitly set (this workflow never sets it), and the final "Refuse a SKIP or
+# non-PASS verdict" step parses report.json and fails on anything except PASS
+# (or SMOKE PASS for a smoke dispatch). Missing preconditions exit 2 and are red.
+#
+# Isolation: loopback only, synthetic credentials, pinned SHA-256 sing-box
+# download only. No production host, paid resource or repository secret is
+# referenced; `permissions: contents: read` is the only capability requested.
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: >-
+          Soak duration in minutes. Keep 60 (or more) for the qualification
+          gate; the smoke input overrides this for a wiring check.
+        required: false
+        default: '60'
+      smoke:
+        description: >-
+          Fast wiring check: run `--smoke 2` instead of the minute gate. The
+          result is "SMOKE PASS" and never claims the >= 60-minute soak.
+        required: false
+        type: boolean
+        default: false
+      comparison_minutes:
+        description: 'Comparison lane: load minutes per runtime (Python and Go).'
+        required: false
+        default: '5'
+  # Push filter, ONLY this lane's own files (see the header for why).
+  push:
+    paths:
+      - 'um/deploy/lab/g2b_active_soak.py'
+      - 'um/deploy/lab/g2b_soak/**'
+      - '.github/workflows/um-g2b-active-soak.yml'
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+  GOPROXY: 'https://proxy.golang.org,direct'
+
+concurrency:
+  # Never let two >=60-minute measurements race on the same ref; never cancel a
+  # run that is already producing evidence (cancel-in-progress: false).
+  group: um-g2b-active-soak-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # -------------------------------------------------------------------------
+  # Deliverable 1: the ACTIVE data-plane soak (>= 60 minutes).
+  # -------------------------------------------------------------------------
+  soak:
+    name: active data-plane soak (>=60 min, ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: true
+          cache-dependency-path: um/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Verify the toolchain and host facts
+        shell: bash
+        run: |
+          set -euxo pipefail
+          go version
+          python3 --version
+          curl --version | head -n 2
+          openssl version || true
+          nproc
+          free -m || true
+          # A soak opens sockets/flags/files continuously; a low FD limit would
+          # be measured as a FD-count artifact rather than a runtime property.
+          ulimit -n || true
+          ulimit -n 65535 || true
+          ulimit -n
+      - name: Build the FORMAL service under test
+        shell: bash
+        working-directory: um
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/g2b-soak-bin"
+          go build -trimpath -o "$RUNNER_TEMP/g2b-soak-bin/um-monitor-service" \
+            ./cmd/um-monitor-service
+          ls -l "$RUNNER_TEMP/g2b-soak-bin"
+      - name: Static coherence gate (no network, fails fast)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 um/deploy/lab/g2b_active_soak.py --self-check
+      - name: Run the ACTIVE data-plane soak
+        shell: bash
+        env:
+          MINUTES_INPUT: ${{ github.event.inputs.minutes }}
+          SMOKE_INPUT: ${{ github.event.inputs.smoke }}
+        run: |
+          set -euo pipefail
+          ARTIFACTS="$RUNNER_TEMP/g2b-active-soak"
+          WORKDIR="$RUNNER_TEMP/g2b-active-soak-work"
+          mkdir -p "$ARTIFACTS"
+          ARGS=(
+            --artifacts "$ARTIFACTS"
+            --workdir "$WORKDIR"
+            --service-bin "$RUNNER_TEMP/g2b-soak-bin/um-monitor-service"
+            --churn-workers 3
+            --http-readers 2
+            --sse-readers 1
+            --pace 0.5
+          )
+          if [ "${SMOKE_INPUT:-false}" = "true" ]; then
+            echo "SMOKE wiring run: --smoke 2 (the >=60-minute gate is NOT asserted)"
+            ARGS+=(--smoke 2)
+          else
+            echo "QUALIFICATION run: --minutes ${MINUTES_INPUT:-60}"
+            ARGS+=(--minutes "${MINUTES_INPUT:-60}")
+          fi
+          # pipefail preserves the driver's exit code through tee; the driver
+          # also writes its own artifacts, so the log is a redundant copy.
+          python3 um/deploy/lab/g2b_active_soak.py "${ARGS[@]}" \
+            2>&1 | tee "$ARTIFACTS/driver.log"
+      - name: Print the summary and the child-log tails on failure
+        if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          ART="$RUNNER_TEMP/g2b-active-soak"
+          for name in summary.json report.json; do
+            if [ -f "$ART/$name" ]; then
+              echo "== $name"
+              python3 -m json.tool "$ART/$name" | head -n 400 || true
+            fi
+          done
+          for log in "$ART"/logs/*.log; do
+            if [ -f "$log" ]; then
+              echo "== $log"
+              tail -n 80 "$log" || true
+            fi
+          done
+      - name: Upload soak evidence (samples, summary, logs, DB copies)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: g2b-active-soak-evidence
+          path: ${{ runner.temp }}/g2b-active-soak
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Echo the verdict, findings and blockers
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/g2b-active-soak/report.json" <<'PY'
+          import json
+          import sys
+
+          try:
+              with open(sys.argv[1], "r", encoding="utf-8") as handle:
+                  report = json.load(handle)
+          except (OSError, ValueError) as exc:
+              print("no report.json to echo (%s)" % exc)
+              raise SystemExit(0)
+          print("verdict:", report.get("verdict"))
+          print("findings:")
+          for finding in report.get("findings") or []:
+              print("  - [%s] %s on %s: %s" % (
+                  finding.get("severity"), finding.get("id"),
+                  finding.get("route"), finding.get("observed")))
+          print("blockers:")
+          for blocker in report.get("blockers") or []:
+              print("  - %s" % str(blocker)[:400])
+          PY
+      - name: Refuse a SKIP or non-PASS verdict
+        if: always()
+        shell: bash
+        env:
+          SMOKE_INPUT: ${{ github.event.inputs.smoke }}
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/g2b-active-soak/report.json" "${SMOKE_INPUT:-false}" <<'PY'
+          import json
+          import sys
+
+          path, smoke = sys.argv[1], sys.argv[2] == "true"
+          try:
+              with open(path, "r", encoding="utf-8") as handle:
+                  report = json.load(handle)
+          except (OSError, ValueError) as exc:
+              print("NO REPORT: the run left no report.json (%s); refusing to "
+                    "report green" % exc)
+              raise SystemExit(1)
+          verdict = report.get("verdict")
+          allowed = {"SMOKE PASS"} if smoke else {"PASS"}
+          if verdict in allowed:
+              # A verdict is not enough: the QUALIFICATION claim is ">= 60
+              # minutes". Reject a PASS whose own report says it measured less,
+              # so an undersized dispatch can never stand as the soak.
+              if not smoke:
+                  required = float(report.get("required_minutes") or 0)
+                  measured = float(report.get("measured_minutes") or 0)
+                  if required < 60.0 or measured < 60.0:
+                      print("REFUSED: verdict %r but required=%.2f and "
+                            "measured=%.2f minutes; the qualification soak "
+                            "requires both >= 60" %
+                            (verdict, required, measured))
+                      raise SystemExit(1)
+              print("verdict %r accepted for smoke=%s" % (verdict, smoke))
+              raise SystemExit(0)
+          print("REFUSED verdict %r (allowed: %s). SKIP and preconditions are "
+                "never a pass in this lane." % (verdict, sorted(allowed)))
+          raise SystemExit(1)
+          PY
+
+  # -------------------------------------------------------------------------
+  # Deliverable 2: the SHORTER identical-load comparison + near-capacity test.
+  # Runs in parallel on its own runner; clearly labelled as a comparison, not a
+  # qualification soak.
+  # -------------------------------------------------------------------------
+  comparison:
+    name: comparison + near-capacity history (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: true
+          cache-dependency-path: um/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Verify the toolchain and host facts
+        shell: bash
+        run: |
+          set -euxo pipefail
+          go version
+          python3 --version
+          curl --version | head -n 2
+          openssl version || true
+          nproc
+          free -m || true
+          ulimit -n 65535 || true
+      - name: Build the FORMAL service under test
+        shell: bash
+        working-directory: um
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/g2b-soak-bin"
+          go build -trimpath -o "$RUNNER_TEMP/g2b-soak-bin/um-monitor-service" \
+            ./cmd/um-monitor-service
+      - name: Static coherence gate (no network, fails fast)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          python3 um/deploy/lab/g2b_active_soak.py --self-check
+      - name: Run the Python-vs-Go comparison and near-capacity test
+        shell: bash
+        env:
+          COMPARISON_MINUTES_INPUT: ${{ github.event.inputs.comparison_minutes }}
+        run: |
+          set -euo pipefail
+          ARTIFACTS="$RUNNER_TEMP/g2b-active-soak-comparison"
+          WORKDIR="$RUNNER_TEMP/g2b-active-soak-comparison-work"
+          mkdir -p "$ARTIFACTS"
+          python3 um/deploy/lab/g2b_active_soak.py \
+            --lane comparison \
+            --comparison-minutes "${COMPARISON_MINUTES_INPUT:-5}" \
+            --artifacts "$ARTIFACTS" \
+            --workdir "$WORKDIR" \
+            --service-bin "$RUNNER_TEMP/g2b-soak-bin/um-monitor-service" \
+            --churn-workers 3 \
+            --http-readers 2 \
+            --sse-readers 1 \
+            --pace 0.5 \
+            --capacity-fraction 0.875 \
+            --capacity-iterations 20 \
+            --query-iterations 15 \
+            2>&1 | tee "$ARTIFACTS/driver.log"
+      - name: Print the summary on failure
+        if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          ART="$RUNNER_TEMP/g2b-active-soak-comparison"
+          for name in summary.json report.json; do
+            if [ -f "$ART/$name" ]; then
+              echo "== $name"
+              python3 -m json.tool "$ART/$name" | head -n 400 || true
+            fi
+          done
+          for log in "$ART"/logs/*.log; do
+            if [ -f "$log" ]; then
+              echo "== $log"
+              tail -n 60 "$log" || true
+            fi
+          done
+      - name: Upload comparison evidence (samples, summary, capacity DBs)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: g2b-active-soak-comparison-evidence
+          path: ${{ runner.temp }}/g2b-active-soak-comparison
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Echo the verdict, findings and blockers
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/g2b-active-soak-comparison/report.json" <<'PY'
+          import json
+          import sys
+
+          try:
+              with open(sys.argv[1], "r", encoding="utf-8") as handle:
+                  report = json.load(handle)
+          except (OSError, ValueError) as exc:
+              print("no report.json to echo (%s)" % exc)
+              raise SystemExit(0)
+          print("verdict:", report.get("verdict"))
+          print("findings:")
+          for finding in report.get("findings") or []:
+              print("  - [%s] %s on %s: %s" % (
+                  finding.get("severity"), finding.get("id"),
+                  finding.get("route"), finding.get("observed")))
+          print("blockers:")
+          for blocker in report.get("blockers") or []:
+              print("  - %s" % str(blocker)[:400])
+          PY
+      - name: Refuse a SKIP or non-PASS verdict
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/g2b-active-soak-comparison/report.json" <<'PY'
+          import json
+          import sys
+
+          path = sys.argv[1]
+          try:
+              with open(path, "r", encoding="utf-8") as handle:
+                  report = json.load(handle)
+          except (OSError, ValueError) as exc:
+              print("NO REPORT: the comparison left no report.json (%s); "
+                    "refusing to report green" % exc)
+              raise SystemExit(1)
+          verdict = report.get("verdict")
+          if verdict == "PASS":
+              print("comparison verdict PASS accepted")
+              raise SystemExit(0)
+          print("REFUSED comparison verdict %r (PASS required)." % (verdict,))
+          raise SystemExit(1)
+          PY
