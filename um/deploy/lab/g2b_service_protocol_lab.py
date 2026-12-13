@@ -408,7 +408,7 @@ def verify_history_with_python_oracle(source_data_dir: str, dest_dir: str) -> di
     migrations/validation, and reports what the Python runtime thinks of a
     database the Go runtime wrote (the rollback direction).
     """
-    source_db = os.path.join(source_data_dir, "history.sqlite3")
+    source_db = os.path.join(source_data_dir, "diagnostics", "history.sqlite3")
     require(os.path.isfile(source_db),
             "the service wrote no history.sqlite3 in its data directory")
     for suffix in ("-journal", "-wal", "-shm"):
@@ -3124,8 +3124,8 @@ def stage_shutdown_acceptance(run: ServiceLab) -> dict:
             % (oracle.get("schema_version"),))
 
     # No lingering write lock: a fresh BEGIN IMMEDIATE must succeed instantly.
-    source_db = os.path.join(run.data_dir, "history.sqlite3")
-    connection = sqlite3.connect(source_db, timeout=2)
+    source_db = os.path.join(run.data_dir, "diagnostics", "history.sqlite3")
+    connection = sqlite3.connect("file:%s?mode=rw" % source_db, uri=True, timeout=2)
     try:
         connection.execute("BEGIN IMMEDIATE")
         connection.rollback()

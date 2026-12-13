@@ -115,14 +115,59 @@ def inspect(directory):
     return {"health": health, "schema_version": version}
 
 
+def business_rows(directory, rollback=False):
+    """Read every original column without creating a missing database."""
+    from pathlib import Path
+    path = Path(directory, ih.DB_NAME).resolve(strict=True)
+    if rollback:
+        history = ih.IncidentHistory(directory, run_id="rollback",
+                                     clock=lambda: 1757000000.0)
+        try:
+            history.open()
+            health = history.health()
+            if not health["enabled"] or health["degraded"]:
+                raise RuntimeError(health["last_error_code"])
+        finally:
+            history.close()
+    conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+    try:
+        if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            raise RuntimeError("history integrity check failed")
+        version = conn.execute(
+            "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
+        tables = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name != 'meta'"
+            " AND name NOT LIKE 'sqlite_%' ORDER BY name").fetchall()
+        rows = {}
+        for (name,) in tables:
+            quoted = name.replace('"', '""')
+            rows[name] = conn.execute(
+                'SELECT * FROM "' + quoted + '" ORDER BY rowid').fetchall()
+        return {"version": version, "rows": rows}
+    finally:
+        conn.close()
+
+
 def main(argv):
     if len(argv) < 3:
-        raise SystemExit("usage: make_db.py {make|dump|inspect} <dir> [version]")
+        raise SystemExit(
+            "usage: make_db.py {make|make-with-rows|dump|inspect|rows|rollback|bump} <dir> [version]")
     command, directory = argv[1], argv[2]
     if command == "make":
         version = int(argv[3]) if len(argv) > 3 else ih.SCHEMA_VERSION
         path = make(directory, version)
         sys.stdout.write(json.dumps({"path": path, "version": version}) + "\n")
+        return 0
+    if command == "make-with-rows":
+        from seed_takeover import seed
+        print(json.dumps(seed(directory, int(argv[3]))))
+        return 0
+    if command in ("rows", "rollback"):
+        print(json.dumps(business_rows(directory, command == "rollback")))
+        return 0
+    if command == "bump":
+        from seed_takeover import bump
+        bump(directory, argv[3])
         return 0
     if command == "dump":
         sys.stdout.write(json.dumps(dump(directory), indent=2, sort_keys=True) + "\n")

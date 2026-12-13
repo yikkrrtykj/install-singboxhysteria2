@@ -18,8 +18,10 @@ package monitorservice
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -118,13 +120,70 @@ func TestStartCreatesTheHistorySchema(t *testing.T) {
 	}
 	defer components.Stop()
 
-	path := filepath.Join(cfg.DataDir, "history.sqlite3")
+	path := filepath.Join(cfg.DataDir, "diagnostics", "history.sqlite3")
 	info, err := os.Stat(path)
 	if err != nil {
-		t.Fatalf("history database was not created: %v", err)
+		t.Fatalf("history database was not created at %s: %v", path, err)
 	}
 	if info.Size() == 0 {
 		t.Fatal("history database is empty")
+	}
+
+	if _, err := os.Stat(filepath.Join(cfg.DataDir, "history.sqlite3")); !os.IsNotExist(err) {
+		t.Fatalf("a second history database exists in the data dir root; the layout diverged")
+	}
+}
+
+func TestPythonHistoryUpgradeAndRollback(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.Clock = func() float64 { return 1757000000 }
+	dir := filepath.Join(cfg.DataDir, "diagnostics")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		python = "python"
+	}
+	fixture := func(mode string) []byte {
+		out, err := exec.Command(python, "../monitorcore/history/testdata/seed_takeover.py", mode, dir).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v: %s", mode, err, out)
+		}
+		return out
+	}
+	fixture("seed")
+	path := filepath.Join(dir, "history.sqlite3")
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	components, report, err := Start(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timeline := components.History.QueryTimeline(nil, 100)
+	components.Stop()
+	if !report.HistoryEnabled || len(timeline.Samples) < 3 || len(timeline.ProbeRows) != 1 {
+		t.Fatal("Go did not adopt Python history")
+	}
+	var result struct {
+		Runtime struct {
+			Samples   []float64
+			ProbeRows int `json:"probe_rows"`
+		}
+	}
+	if err := json.Unmarshal(fixture("verify"), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Runtime.Samples) < 3 || result.Runtime.ProbeRows != 1 {
+		t.Fatalf("Python rollback lost history: %+v", result)
+	}
+	if after, err := os.Stat(path); err != nil || !os.SameFile(before, after) {
+		t.Fatal("history database replaced")
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.DataDir, "history.sqlite3")); !os.IsNotExist(err) {
+		t.Fatal("unexpected second history database")
 	}
 }
 

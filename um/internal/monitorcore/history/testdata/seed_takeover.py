@@ -56,8 +56,8 @@ def _digest(path):
     return handle.hexdigest()
 
 
-def seed(directory):
-    make_db.make(directory, 5, NOW)
+def seed(directory, version=5):
+    make_db.make(directory, version, NOW)
     conn = sqlite3.connect(os.path.join(directory, ih.DB_NAME))
     try:
         for epoch in SAMPLE_EPOCHS:
@@ -72,52 +72,66 @@ def seed(directory):
                 " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (epoch, _iso(epoch), RUN_ID, epoch - NOW + 900, 1, _iso(epoch),
                  _iso(epoch), 0, "ok", 3, 1, 1, 1, 12.5, 34.5, 0, 0, 0, 0))
-        # One network-probe row inside the closed CHECK vocabulary.
-        conn.execute(
-            "INSERT INTO network_probe_samples (epoch, iso_utc, run_id, cycle_id,"
-            " result_version, dns_status, dns_latency_ms, dns_error_code,"
-            " https_status, https_latency_ms, https_error_code,"
-            " udp_status, udp_latency_ms, udp_error_code,"
-            " egress_status, egress_latency_ms, egress_error_code,"
-            " egress_ip, egress_change)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (NOW - 90, _iso(NOW - 90), RUN_ID, "a" * 32, 1, "ok", 12, "NONE",
-             "ok", 10, "NONE", "ok", 8, "NONE", "ok", 9, "NONE",
-             "1.1.1.1", "unchanged"))
-        for epoch in MARKER_EPOCHS:
+        if version < 5:
+            for index, epoch in enumerate(SAMPLE_EPOCHS):
+                conn.execute(
+                    "INSERT INTO device_protocol_states (epoch, iso_utc, run_id,"
+                    " device, inbound, active_connections, device_status, uplink_rate,"
+                    " downlink_rate, uplink_total, downlink_total, reason)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (epoch, _iso(epoch), RUN_ID, "device-%d" % index, "vless-in",
+                     index + 1, "online", 1.5 + index, 2.5 + index, 100 + index,
+                     200 + index, "heartbeat" if index == 1 else "change"))
+        if version >= 2:
+            for seq in (1, 2, 3):
+                conn.execute(
+                    "INSERT INTO journal_runs (seq, run, source_epoch, boundary, lines,"
+                    " eligible, info_dropped, nomatch_dropped, priority_unusable, pfail,"
+                    " limited, first_ts, last_ts, record_count, event_count,"
+                    " ingested_epoch, ingested_at)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (seq, RUN_ID, seq, "NONE", 1, 1, 0, 0, 0, 0, 0,
+                     NOW - 200 + seq, NOW - 200 + seq, 1, 1, NOW, _iso(NOW)))
+                conn.execute(
+                    "INSERT INTO journal_events (seq, ts, cls, proto, port, dcls, fp, n)"
+                    " VALUES (?,?,?,?,?,?,?,?)",
+                    (seq, NOW - 200 + seq, "dns", "Reality", 443, "https443", None, 1))
             conn.execute(
-                "INSERT INTO operator_markers (epoch, kind, created_epoch)"
-                " VALUES (?,?,?)",
-                (epoch, "operator_event", epoch))
-        conn.execute(
-            "INSERT INTO incident_windows (classifier_version, state, category,"
-            " analysis_start_epoch, first_signal_epoch, last_signal_epoch,"
-            " last_classified_end_epoch, closed_epoch, closure_reason, buckets,"
-            " evidence_bits, unknown_bits, created_epoch, updated_epoch)"
-            " VALUES (1, 'closed', 'vps_outbound', ?, ?, ?, ?, ?, 'clean_buckets',"
-            " 2, 0, 0, ?, ?)",
-            (INCIDENT_START, INCIDENT_SIGNAL, INCIDENT_SIGNAL + 30,
-             INCIDENT_CLASSIFIED, INCIDENT_CLOSED, INCIDENT_START,
-             INCIDENT_CLOSED))
-        conn.execute(
-            "UPDATE incident_runtime_state SET last_evaluated_end_epoch = ?,"
-            " rearm_required = 0 WHERE id = 1", (INCIDENT_CLOSED,))
-        for seq in (1, 2, 3):
+                "UPDATE journal_ingest_state SET terminal_seq = 3,"
+                " last_consumed_seq = 3, updated_epoch = ? WHERE id = 1", (NOW,))
+        if version >= 3:
+            # One network-probe row inside the closed CHECK vocabulary.
             conn.execute(
-                "INSERT INTO journal_runs (seq, run, source_epoch, boundary, lines,"
-                " eligible, info_dropped, nomatch_dropped, priority_unusable, pfail,"
-                " limited, first_ts, last_ts, record_count, event_count,"
-                " ingested_epoch, ingested_at)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (seq, RUN_ID, seq, "NONE", 1, 1, 0, 0, 0, 0, 0,
-                 NOW - 200 + seq, NOW - 200 + seq, 1, 1, NOW, _iso(NOW)))
+                "INSERT INTO network_probe_samples (epoch, iso_utc, run_id, cycle_id,"
+                " result_version, dns_status, dns_latency_ms, dns_error_code,"
+                " https_status, https_latency_ms, https_error_code,"
+                " udp_status, udp_latency_ms, udp_error_code,"
+                " egress_status, egress_latency_ms, egress_error_code,"
+                " egress_ip, egress_change)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (NOW - 90, _iso(NOW - 90), RUN_ID, "a" * 32, 1, "ok", 12, "NONE",
+                 "ok", 10, "NONE", "ok", 8, "NONE", "ok", 9, "NONE",
+                 "1.1.1.1", "unchanged"))
+        if version >= 4:
             conn.execute(
-                "INSERT INTO journal_events (seq, ts, cls, proto, port, dcls, fp, n)"
-                " VALUES (?,?,?,?,?,?,?,?)",
-                (seq, NOW - 200 + seq, "dns", "Reality", 443, "https443", None, 1))
-        conn.execute(
-            "UPDATE journal_ingest_state SET terminal_seq = 3,"
-            " last_consumed_seq = 3, updated_epoch = ? WHERE id = 1", (NOW,))
+                "INSERT INTO incident_windows (classifier_version, state, category,"
+                " analysis_start_epoch, first_signal_epoch, last_signal_epoch,"
+                " last_classified_end_epoch, closed_epoch, closure_reason, buckets,"
+                " evidence_bits, unknown_bits, created_epoch, updated_epoch)"
+                " VALUES (1, 'closed', 'vps_outbound', ?, ?, ?, ?, ?, 'clean_buckets',"
+                " 2, 0, 0, ?, ?)",
+                (INCIDENT_START, INCIDENT_SIGNAL, INCIDENT_SIGNAL + 30,
+                 INCIDENT_CLASSIFIED, INCIDENT_CLOSED, INCIDENT_START,
+                 INCIDENT_CLOSED))
+            conn.execute(
+                "UPDATE incident_runtime_state SET last_evaluated_end_epoch = ?,"
+                " rearm_required = 0 WHERE id = 1", (INCIDENT_CLOSED,))
+        if version >= 5:
+            for epoch in MARKER_EPOCHS:
+                conn.execute(
+                    "INSERT INTO operator_markers (epoch, kind, created_epoch)"
+                    " VALUES (?,?,?)",
+                    (epoch, "operator_event", epoch))
         conn.commit()
     finally:
         conn.close()
@@ -172,6 +186,16 @@ def verify(directory):
     return result
 
 
+def bump(directory, value):
+    conn = sqlite3.connect(os.path.join(directory, ih.DB_NAME))
+    try:
+        conn.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'",
+                     (value,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def main():
     mode, directory = sys.argv[1], sys.argv[2]
     if mode == "seed":
@@ -179,13 +203,7 @@ def main():
     elif mode == "verify":
         print(json.dumps(verify(directory)))
     elif mode == "bump":
-        conn = sqlite3.connect(os.path.join(directory, ih.DB_NAME))
-        try:
-            conn.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'",
-                         (sys.argv[3],))
-            conn.commit()
-        finally:
-            conn.close()
+        bump(directory, sys.argv[3])
         print(json.dumps({"bumped": sys.argv[3]}))
     else:
         raise SystemExit("unknown mode %r" % mode)

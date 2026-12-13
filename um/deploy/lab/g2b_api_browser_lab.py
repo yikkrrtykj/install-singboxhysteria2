@@ -1954,7 +1954,11 @@ def mode_persistence(lane, args):
                                          dir='/tmp'))
         service = None
         try:
-            produced = _python_make_db(data_dir, version)
+            diagnostics = data_dir / 'diagnostics'
+            diagnostics.mkdir(mode=0o700)
+            produced = _python_make_db(diagnostics, version)
+            db = diagnostics / 'history.sqlite3'
+            original = db.stat()
             lane.check('python builds schema v%d' % version,
                        produced.get('version') == version, produced)
             pwd, grp = service_ids()
@@ -1974,11 +1978,14 @@ def mode_persistence(lane, args):
             code = service.stop()
             lane.check('service exits 0 after opening v%d' % version,
                        code == 0, 'exit=%r' % (code,))
-            on_disk = _sqlite_meta(data_dir)
+            on_disk = _sqlite_meta(diagnostics)
             lane.check('Go migrated the v%d file to v5 on disk' % version,
                        on_disk.get('schema_version') == '5',
                        on_disk)
-            inspection = _python_inspect_db(data_dir)
+            inspection = _python_inspect_db(diagnostics)
+            lane.check('same database throughout upgrade and rollback',
+                       os.path.samestat(original, db.stat()) and
+                       not (data_dir / 'history.sqlite3').exists(), str(db))
             lane.check('python re-adopts v%d database after Go migration'
                        % version,
                        inspection.get('schema_version') == '5' and

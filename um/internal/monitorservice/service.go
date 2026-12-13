@@ -51,6 +51,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -265,8 +266,9 @@ func Start(ctx context.Context, cfg Config) (*Components, StartReport, error) {
 	// Store whose Health() carries the sanitized code, and every other plane
 	// keeps working. That is the oracle's rule and it is the right one: a
 	// diagnostics database is not a prerequisite for serving a dashboard.
+	// Reuse the Python deployment database across upgrade and rollback.
 	store, err := history.Open(history.Options{
-		Dir:                cfg.DataDir,
+		Dir:                filepath.Join(cfg.DataDir, "diagnostics"),
 		RunID:              runID,
 		MonitorVersion:     cfg.MonitorVersion,
 		Clock:              clock,

@@ -1598,7 +1598,7 @@ def run_soak(args, ev, plan):
 
     runtime = MonitorRuntime(
         "um-monitor-service", service_command, "http://127.0.0.1:%d" % go_port,
-        data_dir, os.path.join(data_dir, "history.sqlite3"), export_path,
+        data_dir, os.path.join(data_dir, "diagnostics", "history.sqlite3"), export_path,
         health_file, ev)
     counters = loadgen.Counters()
     controller = None
@@ -1784,10 +1784,7 @@ def run_soak(args, ev, plan):
         "service": {"binary_sha256": service_info["sha256"],
                     "source": service_info["source"],
                     "data_dir": "scratch data dir",
-                    "history_db_path_kind": "data-dir root (Go layout; the "
-                                            "Python runtime uses "
-                                            "data-dir/diagnostics - see "
-                                            "blockers)",
+                    "history_db_path_kind": "data-dir/diagnostics",
                     "exit_code": exit_code},
         "singbox": singbox_info,
         "measurements": {
@@ -1917,12 +1914,11 @@ def comparison_phase(args, ev, stack, singbox_info, service_info, secret_file,
         command = go_service_command(
             args, service_info, data_dir, port, stack.api_url(), secret_file,
             export_path, health_file)
-        history_db = os.path.join(data_dir, "history.sqlite3")
     else:
         command = python_service_command(
             args, data_dir, port, ports.service_api, secret_file,
             export_path, health_file)
-        history_db = os.path.join(data_dir, "diagnostics", "history.sqlite3")
+    history_db = os.path.join(data_dir, "diagnostics", "history.sqlite3")
     runtime = MonitorRuntime(label, command, "http://127.0.0.1:%d" % port,
                             data_dir, history_db, export_path, health_file, ev)
     counters = loadgen.Counters()
@@ -2042,11 +2038,8 @@ def run_capacity_measurements(args, ev, stack, singbox_info, service_info,
         export_path = os.path.join(
             _chmod_dir(os.path.join(cap_root, safe + "-export")), "traffic.json")
         health_file = os.path.join(cap_root, "health-%s.json" % safe)
-        if runtime_kind == "python":
-            diag_dir = _chmod_dir(os.path.join(data_dir, "diagnostics"))
-            history_db = os.path.join(diag_dir, "history.sqlite3")
-        else:
-            history_db = os.path.join(data_dir, "history.sqlite3")
+        diag_dir = _chmod_dir(os.path.join(data_dir, "diagnostics"))
+        history_db = os.path.join(diag_dir, "history.sqlite3")
         shutil.copyfile(base_db, history_db)
         os.chmod(history_db, 0o600)
         port = lab.free_port("tcp")
@@ -2349,12 +2342,6 @@ def run_comparison(args, ev, plan):
             findings.extend(result.get("findings") or [])
         blockers = [
             procmetrics.GOROUTINE_BLOCKER,
-            "the Go runtime writes its history database at <data-dir>/"
-            "history.sqlite3 while monitor-v2 writes <data-dir>/diagnostics/"
-            "history.sqlite3 (service.go passes cfg.DataDir to history.Open; "
-            "webapp.py joins 'diagnostics'). This lane copies the same "
-            "fixture to each runtime's own expected path and records the "
-            "path divergence; aligning them would be a Go change.",
         ]
         if any(finding.get("id") == "snapshot-route-returns-pyval-struct"
                for finding in findings):
@@ -2579,24 +2566,13 @@ def self_check():
           "RETENTION_TARGET_BYTES = 48 * 1024 * 1024" in monitor_source,
           "monitor-v2 RETENTION_TARGET_BYTES drifted")
 
-    # 6. The two runtimes' history-store paths are DIFFERENT; the driver copies
-    #    the near-capacity fixture to each expected path. If a future change
-    #    aligns them, the self-check fails so the driver is updated deliberately.
+    # 6. Both runtimes must use the same deployed database.
     must_match(os.path.join(UM_DIR, "internal", "monitorservice", "service.go"),
-               r"Dir:\s+cfg\.DataDir", "Go history store uses cfg.DataDir")
+               r'Dir:\s+filepath\.Join\(cfg\.DataDir, "diagnostics"\)',
+               "Go history store uses data-dir/diagnostics")
     must_contain(os.path.join(MONITOR_DIR, "webapp.py"),
                  'os.path.join(data_dir, "diagnostics")',
                  "python history store uses data-dir/diagnostics")
-    driver_source = ""
-    try:
-        driver_source = _read(os.path.abspath(__file__))
-    except OSError as exc:
-        check("driver source readable", False, str(exc))
-    check("history path divergence documented",
-          "diagnostics" in driver_source and "history.sqlite3" in driver_source
-          and "blockers" in driver_source,
-          "the Go/Python diagnostics path divergence must stay documented in "
-          "the comparison blockers")
 
     # 7. The shared lab helpers this driver reuses (never edits).
     for attribute in ("download_pinned_singbox", "assert_singbox_version",
