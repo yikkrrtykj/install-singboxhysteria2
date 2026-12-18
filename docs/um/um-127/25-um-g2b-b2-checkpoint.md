@@ -594,11 +594,99 @@ run `47728351669`（`458c8b27`）的 `CPython address differential (ubuntu-24.04
 ### 27.8 B3 继承的已登记限制（不得在 B3 中被扩大为 PASS）
 
 1. `um-monitor-service` 未暴露 goroutine 数（无 pprof、无 status 路由返回 `runtime.NumGoroutine()`），D lane 以 `/proc/<pid>/status Threads` 作代理。
-2. Go 与 monitor-v2 的历史库路径不同：Go `<data-dir>/history.sqlite3` vs Python `<data-dir>/diagnostics/history.sqlite3`。**B3-E 必须解决**（见 `26-um-g2b-b3-release-checklist.md`）。
-3. History v1–v4 夹具只含 schema 与 journal/incident 状态行，**不含业务行**；证明的是「迁移到 v5 且可被 Python 重新接管」，不是「每个版本的业务行都保留」。**B3-E 必须补齐业务行迁移证据。**
+2. Go 与 monitor-v2 的历史库路径不同：Go `<data-dir>/history.sqlite3` vs Python `<data-dir>/diagnostics/history.sqlite3`。**B3-E 必须解决**（见 `26-um-g2b-b3-release-checklist.md`）。 → **已由 §28.3（`aa2e6f75`）关闭**：Go 打开 `<data-dir>/diagnostics/history.sqlite3`，同一数据库。
+3. History v1–v4 夹具只含 schema 与 journal/incident 状态行，**不含业务行**；证明的是「迁移到 v5 且可被 Python 重新接管」，不是「每个版本的业务行都保留」。**B3-E 必须补齐业务行迁移证据。** → **已由 §28.3（`aa2e6f75` + `business_rows_test.go`）关闭**：v1..v4 业务行逐字节保留 + 保留期清理 + 未知版本拒绝不变。
 4. 并发在线切换未运行；`systemd` / installer / default switch / upgrade rollback 全部 **NOT RUN（B3 本轮范围）**。
 5. 保持不变：`PRODUCTION HOLD` / `R1 HOLD` / `singbox_api DISABLED` / `P1-10 FAIL / NOT PROVEN` / `UM-F DEFERRED` / `UM-E G1A-C1..C3` / Issue #127 OPEN / PR #146 Draft。
 
 ### 27.9 B3-A 结论
 
 **B3-A PASS**。B2 exact-code-head evidence 成立（`0dbaa6c0` / tree `a72bed68`）；docs-only 差异不含代码；exact docs HEAD 与 exact code HEAD 的 CI 均全绿；独立复审无未关闭 BLOCKER；CPython NOT RUN 口径已撤销；证据统计已按真实 diff 独立归类；PostgreSQL 最小权限矩阵保持未放宽。**记录修正 3 项**：Code Tree 偏差、CPython 口径、证据统计口径。
+
+---
+
+## 28. B3 进行记录（B3-A 之后）：组件发布身份（B3-B）与历史库升级一致性（B3-E）
+
+状态：**B3 IN PROGRESS**，不是 B3 COMPLETE。B2 的 exact-code-head 结论（§25，`0dbaa6c0`）与 B3-A 的有限核验（§27）不变。本节记录 B3-A 之后落地的两项工作与 exact evidence，并列出尚未完成的 B3 交付；未运行的项目一律写 NOT RUN。
+
+### 28.1 实际基线（2026-12-18 核验）
+
+| 项 | 值 |
+|---|---|
+| 分支 / PR | `codex/um-g2b-monitor-service` / PR #146 **Draft / OPEN / MERGEABLE**（不合并） |
+| origin/main | `e1648f25`（未动；branch ahead 92 / behind 0） |
+| B2 验收代码 HEAD（不变） | `0dbaa6c0` / tree `a72bed68` |
+| B3-A 记录 | `ec519b31`（`458c8b27` 的 docs-only 修订） |
+| B3-B 组件身份与发布代码 | `b77a6cda` |
+| B3-E 历史库升级一致性代码 | `aa2e6f75` |
+| 本轮 CI 修复 / 当前代码 HEAD | `651d12e8` |
+
+### 28.2 B3-B — `um-monitor-service` 构建身份与组件发布（代码已落地；tag release **NOT RUN**）
+
+`b77a6cda` 把 Monitor 服务从"有用例的无标识二进制"推进到"可发布组件"：
+
+| 变更 | 内容 |
+|---|---|
+| `um/cmd/um-monitor-service/buildinfo.go` | `--version` 在任何 flag/env 解析之前应答，输出单行 JSON 身份：component、version、source commit、source tree、goos/arch、Go toolchain、build class；无数据目录/监听/状态副作用（`TestVersionNeedsNoConfiguration` 断言数据目录仍不存在） |
+| `buildinfo.go` | release-class 构建缺少 commit/tree/version 戳时**拒绝**（exit 2、空 stdout），不打印半身份；dev 构建诚实回答 `build_class=dev` 与空 commit/tree；`--monitor-version`（数据兼容版本）不得冒充构建身份（`TestMonitorVersionIsNotBuildIdentity`） |
+| `um/scripts/build-release.sh` | 支持 `COMPONENT`；release-class ldflags 写入 commit/tree；target 白名单、clean-worktree、digest 复核、manifest 自洽共用；`um-config-txn` 的 `version` 输出格式不变 |
+| `um/scripts/release-notes.sh` | 从 manifest 读组件；旧无组件 manifest 映射到 `um-config-txn`；未知组件拒绝 |
+| `.github/workflows/um-monitor-service-release.yml` | 仅 `um-monitor-service-v*` tag 触发：preflight 校验 tag→commit 与版本格式、拒绝覆盖已有 release；pinned ubuntu-24.04 + qemu 实际执行 amd64/arm64；从外部重新核对上传字节的 `--version` 身份与 manifest；发布 **prerelease、绝不 Latest**；不改 pin 文件，digest 打印给后续 Integration Commit |
+
+本地验证（2026-12-18，Go 1.27.5）：`go test ./cmd/um-monitor-service -count=1 -v` → **PASS**（7 个顶层测试 / 12 个子测试，含 5 个 refusal 子测试）。
+
+**未验证边界（NOT RUN）**：该 release workflow 从未运行——仓库里没有 `um-monitor-service-v*` tag，也无法线产物。因此 tag→commit 绑定、qemu arm64 真实执行、manifest/digest 外部复核都还只是代码与本地测试，**不构成已发布构件或发布资格**。按 §26 §0 的发布门禁，必须先满足 exact-HEAD CI + 独立复审才允许产生 release candidate。
+
+### 28.3 B3-E — 与 Python 共享 diagnostics 历史库、v1–v4 业务行与保留期（代码已落地，CI 验证）
+
+`aa2e6f75` 关闭了 §27.8 的限制 2 与 3：
+
+| 变更 | 内容 |
+|---|---|
+| `um/internal/monitorservice/service.go` | history 打开路径改为 `<data-dir>/diagnostics`（与 `monitor-v2/webapp.py` 的 `os.path.join(data_dir, "diagnostics")` 对齐）。升级时 Go 打开的是 Python 写下的同一个库；回滚时 Python 读到的仍是同一个文件；data-dir 根下不再出现第二份数据库 |
+| `um/internal/monitorservice/service_test.go` | 新增 `TestPythonHistoryUpgradeAndRollback`：真实 Python 夹具 seed → Go `Start` 读到 timeline/probe 行 → Python 回读同一 inode 文件、根目录无第二库；`TestStartCreatesTheHistorySchema` 改断言 `diagnostics/history.sqlite3` 且根目录无库 |
+| `um/internal/monitorcore/history/business_rows_test.go` | v1..v4 每一版由 Python 写入**真实业务行**（timeline/device、journal、probe、incident）；Go 迁移到 v5 后 timeline 非降级且行仍在；Python `rows`/`rollback` 两种模式均见 schema 5 且所有业务行**逐字节**等于迁移前；时钟拨到保留期之外后过期业务行被清理、continuity 行（`journal_ingest_state`、`incident_runtime_state`）保留；不支持的版本号（6/0/−1/not-a-version）被拒绝且文件字节不变 |
+| `um/internal/monitorcore/history/testdata/{make_db.py,seed_takeover.py}` | `make-with-rows` 等模式：按精确历史版本建库并写入该版本真实存在的业务行（不在 v1 写 v3 才有的表）；`rows`/`rollback`/`bump` 检视模式 |
+| 三个 lane 驱动 | `g2b_active_soak.py` / `g2b_api_browser_lab.py` / `g2b_service_protocol_lab.py`：Go 与 Python 统一使用 `<data-dir>/diagnostics/history.sqlite3`；soak 自检从"记录路径分歧"改为"两边必须都是 data-dir/diagnostics"；持久化 lane 断言升级/回滚全程 `os.path.samestat` 同一数据库、根目录无第二库 |
+
+本地验证（2026-12-18，Go 1.27.5，Python 3.14 夹具）：`go test ./internal/monitorcore/history -run 'TestHistoricalBusinessRowsSurviveMigration|TestUnknownSchemaStillRefusedWithBusinessRows' -count=1 -v` → **PASS**（v1..v4 + 4 个拒绝子测试）；`./internal/monitorcore/history`、`./internal/monitorcore/resource`、指定 `./internal/monitorservice` 测试 → PASS。
+
+**边界**：v1..v4 行保留由 Python 生成的 fixture 在临时 `diagnostics/` 目录里验证；真正的"旧 Python 主机 → Go 服务"的 systemd/installer 级升级演练尚未做（见 28.5）。Windows 侧的 Python 解释器前置条件不变。
+
+### 28.4 `aa2e6f75` 的 CI 回归与 `651d12e8` 修复
+
+`aa2e6f75` 的两个 Unified Monitor Go run（push `49101635008` / PR `49101641921`）各 5 个 job FAIL：
+
+1. **数据目录准入回归（4 个 job 同因）**：`TestHostEvidenceAnswersFromTheResourcePlane` 报 `availability = unavailable`（native ubuntu、linux-race、coverage、postgres）。根因：monitor-v2 `ensure_data_dir()` 会在启动时 `os.chmod(data_dir, 0o700)`；Go 以前靠 `history.Open(cfg.DataDir)` 顺带把数据根目录 chmod 0700。历史库搬到 `diagnostics/` 后这一步消失，Linux 上 `t.TempDir()`（0755）的数据根被 host-evidence store 的 `checkPath`（"world-readable evidence directory is a privacy defect"）拒绝，host evidence 静默降级。**修复**：`monitorservice.Start` 先调用 `ensureDataDir`（`datadir.go`：MkdirAll 0700，POSIX chmod 0700，best effort 不致命，与 Python oracle 一致），新增 `datadir_test.go` 三个回归测试（端到端收窄+host evidence `recording`、helper 建目录/收窄、不可创建路径仍走降级契约）。Windows 的 natives 通过而 Linux 全挂，与 0755/0700 的 POSIX 检查一致。
+2. **govulncheck（1 个 job）**：Go 1.27.4 上报告 **4 个被调用的标准库漏洞**（GO-2026-7052 / 7051 / 7049 / 7038，均 Fixed in `go1.27.5`）。**修复**：`um/go.mod` 与全部 32 处 exact workflow pin 升到 `1.27.5`；ADR-UM-B1-001 记录四漏洞与升级原因；历史运行证据中的 `go1.27.4` 字符串是当时运行的记录，**不改写**。扫描本身未削弱（`govulncheck@v1.10.0`、`GOTOOLCHAIN=local` 不变）。
+
+**`651d12e8` 的 exact-HEAD CI**（2026-12-18/19，push + pull_request）：
+
+| 结论 | runs |
+|---|---|
+| **success** | push：`50372142522` Service Qualification、`50372142640` API and Browser、`50372142594` Service Protocol、`50372142614` UM-B3 isolated labs、`50372142530` UM-LT、`50372142531` UM-C、`50372142695` UM-G2-A、`50372142671` Unified Monitor Go（attempt 2：coverage 首轮 upload-artifact `ECONNRESET` 基础设施抖动，`gh run rerun --failed` 后 9/9 success）；pull_request：`50372151171` A、`50372151203` B、`50372151379` C、`50372151364` Unified Monitor Go 9/9、`50372151262` HY2 BBR、`50372151324` UM-LT、`50372151351` UM-C、`50372151422` monitor-packaging、`50372151178` p6b2-foundations、`50372151386` shell-tests、`50372151562` UM-G2-A |
+| **in_progress** | push `50372142520` Active Data-Plane Soak（comparison job 已 success；60 分钟 soak 进行中，结果见 28.6） |
+| **failure（与本分支改动无关）** | pull_request `50372151399` quality-receiver → `contracts (windows-2022)` 的 `test_expired_leaf_can_be_replaced`，`ValueError: certificate_operation`（`persistent.issue_leaf` 的 `openssl x509 -req ... -days 0`）。同 run 重跑一次仍同点失败；对照 2026-12-07（`b77a6cda`）同一 workflow success 时 runner image 为 `20261129.381.1` / `git 2.56.1.windows.1`，失败时为 `20261213.394.1` / `git 2.56.1.windows.2`。该失败的代码路径在本分支**从未改动**（`tools/quality_failover/**`、`tests/test_quality_persistent.py` 均不在 `origin/main..HEAD` 的 diff 中），属于 Windows runner 镜像更新后暴露的既有测试夹具问题（用 `-days 0` 造过期叶子）；不计入 Monitor 门禁，也不以"环境问题"名义当作绿。下一步单独处理（让过期叶子夹具不依赖 `-days 0`，例如 `openssl ca -startdate/-enddate`），本轮不改无关工具代码 |
+
+**在新历史路径上的真实负载复验**（`651d12e8` 的 soak comparison job `50372142520`，verdict PASS，32/32 断言）：
+- 两侧同负载：`load_ok` 1816 = 1816、`snapshot_200` 611 = 611、`sse_frames` 300 vs 299、`history_rows_written` 55 = 55。
+- RSS median 28.59 MB（Go）vs 101.13 MB（Python）；snapshot median 4.064 vs 3.066 ms；timeline median 2.010 vs 2.012 ms；CPU total 8.99 vs 7.07 s。
+- 近容量库 `58810368` bytes = ceiling 67108864 的 87.63%；两侧均在真实 store 上完成 query/write/live-write-rate 测量。
+- 两运行时现在都从 `<data-dir>/diagnostics/history.sqlite3` 读同一个库；不再是 §24 记录的路径分歧。
+
+### 28.5 B3 仍未完成的交付（NOT RUN / 不做 PASS 声明）
+
+1. **Monitor systemd unit**（`User=sboxweb`、`StateDirectoryMode=0700`、`ExecStart` flags、hardening、`systemd-analyze verify`）与 real systemd install/start/stop lab：**NOT IMPLEMENTED**（现有 `monitor-v2/deploy/singbox-monitor.service.in` 是 Python 原服务的，不能直接当作 Go 服务单元）。
+2. **Installer**（SHA256SUMS/artifact.json 校验、版本与静态文件清单、DAC、拒绝缺引擎降级、默认 DARK）：**NOT IMPLEMENTED**（`um/deploy/linux/install-agent.sh` 属 agent；monitor 服务尚无同类安装器）。
+3. **Upgrade / rollback 脚本与演练**（同主机组件级升级、备份、历史只升不降、回滚后 Python oracle 验证、P6 authority 回滚指针）：**NOT RUN**；本轮只完成了历史库布局对齐与夹具级 v1–v4 业务行/保留期证据。
+4. **默认切换**（DARK → 正式监控、显式 opt-in）：**NOT RUN**。
+5. **Release candidate**：`um-monitor-service-release.yml` 未运行；无 tag、无 release、无 artifact。
+6. **独立复审（B3-H）**：本轮新增的 `b77a6cda` / `aa2e6f75` / `651d12e8` 尚未经过独立审查（B2 的两轮复审只覆盖到 `f899128c`/`0dbaa6c0`）。
+7. **quality-receiver Windows 夹具**：见 28.4，属既有 runner 环境问题，待单独修。
+
+### 28.6 本轮结束时状态
+
+- B2：**COMPLETE**（`0dbaa6c0`，不变；带 §25 已登记限制）。
+- B3-A：**PASS**（不变）。
+- B3：**IN PROGRESS** —— B3-B（release identity）与 B3-E（history upgrade parity / v1–v4 rows / retention）代码已落地并在 `651d12e8` 的 CI 通过；systemd/installer/upgrade-rollback/default-switch/release-tag/独立复审仍 NOT RUN。
+- 结论继续为 `UM-G2-B B2 COMPLETE … / DRAFT PR / B3 IN PROGRESS`；不合并 #146、不发布、不启动 B4/UM-H/Final Release。全部既有 HOLD 保持不变。

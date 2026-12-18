@@ -1,9 +1,11 @@
 # UM-G2-B — B3 发布 / 安装 / 升级 / 回滚 / 默认切换清单
 
-- 状态：**B3 NOT STARTED**（本文件是执行清单，不是执行记录）
+- 状态：**B3 IN PROGRESS**（本文件是执行清单，不是执行记录；执行记录见 `25-um-g2b-b2-checkpoint.md` §27–§28）
 - 前置：B2 全部门禁 PASS（见 `25-um-g2b-b2-checkpoint.md`）
 - 保持：`PRODUCTION HOLD` / `R1 HOLD` / `singbox_api DISABLED` / `P1-10 FAIL / NOT PROVEN` / `UM-F DEFERRED` / `UM-E G1A-C1..C3` / Issue #127 OPEN / PR #146 Draft
 - 本文不授权部署；每一步都需要 Owner 在真实主机窗口内逐项确认。
+
+> **2026-12-18 进度快照（详见 checkpoint §28）**：B3-A PASS；B3-B 组件身份 + `um-monitor-service-release.yml` 已落地（**tag release 尚未运行**）；B3-E 共享 `<data-dir>/diagnostics` 历史库 + v1–v4 业务行/保留期证据已落地；`651d12e8` 修复了 aa2e6f75 的 CI 回归（数据目录 0700 对齐 + Go 1.27.5）。§1–§4 的 systemd/installer、升级回滚演练、默认切换仍为 **NOT RUN**；本清单的顺序与门禁不变。
 
 ## 0. 发布物（组件与身份）
 
