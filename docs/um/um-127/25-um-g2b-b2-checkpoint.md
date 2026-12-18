@@ -614,7 +614,7 @@ run `47728351669`（`458c8b27`）的 `CPython address differential (ubuntu-24.04
 | 项 | 值 |
 |---|---|
 | 分支 / PR | `codex/um-g2b-monitor-service` / PR #146 **Draft / OPEN / MERGEABLE**（不合并） |
-| origin/main | `e1648f25`（未动；`651d12e8` 时 ahead 92 / behind 0，本节文档提交后 ahead 93） |
+| origin/main | `e1648f25`（未动；`651d12e8` 时 ahead 92 / behind 0，§28 及文档提交后 ahead 95） |
 | B2 验收代码 HEAD（不变） | `0dbaa6c0` / tree `a72bed68` |
 | B3-A 记录 | `ec519b31`（`458c8b27` 的 docs-only 修订） |
 | B3-B 组件身份与发布代码 | `b77a6cda` |
