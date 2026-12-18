@@ -614,7 +614,7 @@ run `47728351669`（`458c8b27`）的 `CPython address differential (ubuntu-24.04
 | 项 | 值 |
 |---|---|
 | 分支 / PR | `codex/um-g2b-monitor-service` / PR #146 **Draft / OPEN / MERGEABLE**（不合并） |
-| origin/main | `e1648f25`（未动；branch ahead 92 / behind 0） |
+| origin/main | `e1648f25`（未动；`651d12e8` 时 ahead 92 / behind 0，本节文档提交后 ahead 93） |
 | B2 验收代码 HEAD（不变） | `0dbaa6c0` / tree `a72bed68` |
 | B3-A 记录 | `ec519b31`（`458c8b27` 的 docs-only 修订） |
 | B3-B 组件身份与发布代码 | `b77a6cda` |
@@ -665,7 +665,7 @@ run `47728351669`（`458c8b27`）的 `CPython address differential (ubuntu-24.04
 | 结论 | runs |
 |---|---|
 | **success** | push：`50372142522` Service Qualification、`50372142640` API and Browser、`50372142594` Service Protocol、`50372142614` UM-B3 isolated labs、`50372142530` UM-LT、`50372142531` UM-C、`50372142695` UM-G2-A、`50372142671` Unified Monitor Go（attempt 2：coverage 首轮 upload-artifact `ECONNRESET` 基础设施抖动，`gh run rerun --failed` 后 9/9 success）；pull_request：`50372151171` A、`50372151203` B、`50372151379` C、`50372151364` Unified Monitor Go 9/9、`50372151262` HY2 BBR、`50372151324` UM-LT、`50372151351` UM-C、`50372151422` monitor-packaging、`50372151178` p6b2-foundations、`50372151386` shell-tests、`50372151562` UM-G2-A |
-| **in_progress** | push `50372142520` Active Data-Plane Soak（comparison job 已 success；60 分钟 soak 进行中，结果见 28.6） |
+| **success（D lane）** | push `50372142520` Active Data-Plane Soak：soak job（`146?`）与 comparison job 均 success —— **60.00/60.00 min，61 样本，18/18 断言 PASS**；batch_count 末值 44030、真实代理请求 21640、snapshot_200 7091 / timeline_200 7094、SSE 3566 帧/30 连接、timeline_samples +702（DB 110592→352256 bytes）、export valid=241 / sequence_delta=3505 / max_age 1.213s / invalid 0 / monitor_stale=False、incident cycles +118、unexpected={}、worker_errors=0、SIGTERM exit 0、drain 时 sing-box 存活；`history_db_path_kind = data-dir/diagnostics`（新路径）。comparison job（verdict PASS，32/32 断言）见 28.4 |
 | **failure（与本分支改动无关）** | pull_request `50372151399` quality-receiver → `contracts (windows-2022)` 的 `test_expired_leaf_can_be_replaced`，`ValueError: certificate_operation`（`persistent.issue_leaf` 的 `openssl x509 -req ... -days 0`）。同 run 重跑一次仍同点失败；对照 2026-12-07（`b77a6cda`）同一 workflow success 时 runner image 为 `20261129.381.1` / `git 2.56.1.windows.1`，失败时为 `20261213.394.1` / `git 2.56.1.windows.2`。该失败的代码路径在本分支**从未改动**（`tools/quality_failover/**`、`tests/test_quality_persistent.py` 均不在 `origin/main..HEAD` 的 diff 中），属于 Windows runner 镜像更新后暴露的既有测试夹具问题（用 `-days 0` 造过期叶子）；不计入 Monitor 门禁，也不以"环境问题"名义当作绿。下一步单独处理（让过期叶子夹具不依赖 `-days 0`，例如 `openssl ca -startdate/-enddate`），本轮不改无关工具代码 |
 
 **在新历史路径上的真实负载复验**（`651d12e8` 的 soak comparison job `50372142520`，verdict PASS，32/32 断言）：
@@ -688,5 +688,5 @@ run `47728351669`（`458c8b27`）的 `CPython address differential (ubuntu-24.04
 
 - B2：**COMPLETE**（`0dbaa6c0`，不变；带 §25 已登记限制）。
 - B3-A：**PASS**（不变）。
-- B3：**IN PROGRESS** —— B3-B（release identity）与 B3-E（history upgrade parity / v1–v4 rows / retention）代码已落地并在 `651d12e8` 的 CI 通过；systemd/installer/upgrade-rollback/default-switch/release-tag/独立复审仍 NOT RUN。
+- B3：**IN PROGRESS** —— B3-B（release identity）与 B3-E（history upgrade parity / v1–v4 rows / retention）代码已落地并在 `651d12e8` 的 CI 通过；D lane 在 `651d12e8` 重新实测 **60.00/60.00 min、18/18 断言 PASS**（新历史路径）；systemd/installer/upgrade-rollback/default-switch/release-tag/独立复审仍 NOT RUN。
 - 结论继续为 `UM-G2-B B2 COMPLETE … / DRAFT PR / B3 IN PROGRESS`；不合并 #146、不发布、不启动 B4/UM-H/Final Release。全部既有 HOLD 保持不变。
