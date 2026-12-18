@@ -84,7 +84,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: true
           cache-dependency-path: um/go.sum
       - uses: actions/setup-python@v5
@@ -202,7 +202,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: true
           cache-dependency-path: um/go.sum
       - uses: actions/setup-python@v5
@@ -231,7 +231,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: true
           cache-dependency-path: um/go.sum
       - uses: actions/setup-python@v5
@@ -285,7 +285,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: true
           cache-dependency-path: um/go.sum
       - run: go mod verify
@@ -345,7 +345,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: true
           cache-dependency-path: um/go.sum
       - uses: actions/setup-python@v5

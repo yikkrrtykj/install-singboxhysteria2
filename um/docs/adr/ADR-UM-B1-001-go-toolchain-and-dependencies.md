@@ -1,4 +1,4 @@
-﻿# ADR-UM-B1-001 — Go toolchain and dependency policy for UM-B1
+# ADR-UM-B1-001 — Go toolchain and dependency policy for UM-B1
 
 - Status: **Accepted for the UM-B1 Draft PR** (implementation-stage ADR); does
   not authorize deployment or production use.
@@ -9,12 +9,31 @@
 
 ### Toolchain
 
-- Minimum/locked language version: `go 1.27.4` in `um/go.mod`.
-- CI pins the exact toolchain patch `1.27.4` with `actions/setup-go@v5` and uses
+- Minimum/locked language version: `go 1.27.5` in `um/go.mod`.
+- CI pins the exact toolchain patch `1.27.5` with `actions/setup-go@v5` and uses
   `GOTOOLCHAIN=local` so the CI cannot silently download another toolchain.
-- Local development may use the same `go 1.27.4` toolchain. Any patch/minor bump is
+- Local development may use the same `go 1.27.5` toolchain. Any patch/minor bump is
   a separate reviewed change; go.mod, CI and this ADR must move together.
 - `-trimpath` is required for builds; CI records the Go version in the job log.
+
+**2026-12-13 bump `1.27.4` → `1.27.5`.** `govulncheck` (same pinned tool
+`v1.10.0`, same dependency graph) reported 4 called standard-library advisories
+on the previous pin, all fixed in Go 1.27.5:
+
+| Advisory | Package | Called from (examples) |
+| --- | --- | --- |
+| GO-2026-7052 | `net/http/internal/http2` | `linuxobs.ServiceAPIProbe.Close`, `registry.LiveProof`, `management.Client.Call` |
+| GO-2026-7051 | `net/http` | `linuxobs.ServiceAPIProbe.Close`, `registry.LiveProof` |
+| GO-2026-7049 | `net/http` (HTTPS proxy HTTP/2 connection pooling) | `linuxobs.ServiceAPIProbe.Close`, `registry.LiveProof` |
+| GO-2026-7038 | `encoding/json` | `registry.LiveProof`, `store.Tx.ConfigAtTx`, `um-pg-maintain` |
+
+The failed run at `aa2e6f75` (run `49101635008`, job `151040858502`) is the
+evidence; the fix is the patch toolchain bump in `um/go.mod` and every exact CI
+pin, not a skipped or relaxed scan. The historical `go1.27.4 windows/amd64`
+strings inside run-evidence documents (`um/docs/um-b3-lab-evidence.md`,
+`um/docs/um-b3-singbox-serviceapi-audit.md`, `um/docs/um-e/e5-windows-probe.md`,
+`docs/um/um-127/conformance/**`) are records of the runtime that produced those
+measurements and are intentionally not rewritten.
 
 ### Dependencies (pinned, checksum-locked)
 

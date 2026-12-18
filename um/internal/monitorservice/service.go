@@ -194,6 +194,11 @@ func Start(ctx context.Context, cfg Config) (*Components, StartReport, error) {
 	if ctx == nil {
 		return nil, StartReport{}, errors.New("monitorservice: Start requires a context")
 	}
+	// Step -1: the private state directory. Best effort and not fatal, matching
+	// monitor-v2's ensure_data_dir(): the host-evidence store (and the history
+	// directory check) require an owner-only 0700 data root, and Python has always
+	// created/narrowed it at startup. See datadir.go.
+	ensureDataDir(cfg.DataDir)
 	clock := cfg.Clock
 	if clock == nil {
 		clock = wallClock

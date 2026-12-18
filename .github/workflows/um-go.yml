@@ -39,7 +39,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: true
           cache-dependency-path: um/go.sum
       # The configengine parity suite runs as part of `./...`, and it asserts the jq
@@ -109,7 +109,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: true
           cache-dependency-path: um/go.sum
       - name: create a least-privilege runtime role and verify the privilege split
@@ -560,7 +560,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: true
           cache-dependency-path: um/go.sum
 
@@ -696,7 +696,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: true
           cache-dependency-path: um/go.sum
 
@@ -753,7 +753,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: true
           cache-dependency-path: um/go.sum
 
@@ -851,7 +851,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: true
           cache-dependency-path: um/go.sum
       - uses: ./.github/actions/pinned-jq
@@ -874,7 +874,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: true
           cache-dependency-path: um/go.sum
       - uses: ./.github/actions/pinned-jq
@@ -903,7 +903,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: true
           cache-dependency-path: um/go.sum
       - run: go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
