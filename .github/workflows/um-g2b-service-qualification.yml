@@ -240,3 +240,50 @@ jobs:
             echo "== $log"
             tail -n 120 "$log" || true
           done
+
+  # The REAL systemd unit lab for the Go Monitor service (B3). Installs the unit and
+  # launcher at their canonical paths, starts singbox-monitor.service as sboxweb via
+  # systemd, and drives the DARK loopback HTTP surface. Distinct from the `service`
+  # and `business-e2e` jobs above, which run the binary directly rather than through a
+  # unit.
+  monitor-systemd:
+    name: monitor systemd unit lab (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: true
+          cache-dependency-path: um/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Run the real systemd monitor lab
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo env "PATH=$PATH" \
+            "MONITOR_LAB_WORK=$RUNNER_TEMP/um-monitor-systemd-lab" \
+            "MONITOR_LAB_ARTIFACTS=$RUNNER_TEMP/um-monitor-systemd-artifacts" \
+            bash um/deploy/lab/linux-monitor-systemd-lab.sh
+      - name: Upload systemd-lab evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: g2b-monitor-systemd-evidence
+          path: ${{ runner.temp }}/um-monitor-systemd-artifacts
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Print the systemd-lab report on failure
+        if: failure()
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cat "$RUNNER_TEMP/um-monitor-systemd-artifacts/monitor-systemd-report.json" || true
+          cat "$RUNNER_TEMP/um-monitor-systemd-artifacts/journal.txt" || true
+          cat "$RUNNER_TEMP/um-monitor-systemd-artifacts/systemd-analyze-verify.txt" || true

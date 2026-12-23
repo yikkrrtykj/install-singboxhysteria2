@@ -1,0 +1,50 @@
+#!/bin/sh
+# UM-G2-B B3: deployment launcher for the FORMAL Go Monitor service.
+#
+# Installed root-owned 0755 at /usr/local/libexec/um-monitor-service-run and invoked by
+# singbox-monitor.service (User=sboxweb). It exists so the unit's ExecStart stays ONE
+# auditable line while two optional, file-based capabilities are toggled by presence:
+#
+#   /etc/singbox-monitor/service-api.secret   service.api bearer token (0640 root:sboxweb)
+#   /etc/singbox-monitor/probe-targets.json   opt-in probe target document (DARK when absent)
+#
+# Both are FILE-based on purpose. The Python monitor-service shim deliberately removed
+# BOX_API_SECRET from the environment; the Go launcher never puts a token in an
+# environment variable or in argv-visible flags other than the --secret-file path.
+#
+# Everything else is fixed: loopback-only listener 127.0.0.1:9191, loopback-only
+# service.api URL http://127.0.0.1:9091, the sbox-cm AF_UNIX socket, the released
+# static shell, and the state root under /var/lib/singbox-monitor. No environment
+# variable can move the listener off loopback or change the data root (systemd's
+# Environment= supplies SINGBOX_MONITOR_DATA_DIR and it is the only value read here,
+# defaulting to the same fixed path if run by hand).
+#
+# DARK by default: with no secret file the collector has no token and reports its own
+# degraded state; with no probe target file the probe scheduler is DARK; there is no
+# traffic-export file and no journal exchange directory, so both features stay off.
+set -eu
+
+DATA_DIR="${SINGBOX_MONITOR_DATA_DIR:-/var/lib/singbox-monitor}"
+BIN="/usr/local/libexec/um-monitor-service"
+STATIC_DIR="/usr/local/share/singbox-monitor/static"
+SECRET_FILE="/etc/singbox-monitor/service-api.secret"
+PROBE_TARGETS="/etc/singbox-monitor/probe-targets.json"
+MANAGEMENT_SOCKET="/run/sbox-cm/sbox-cm.sock"
+
+set -- \
+    --data-dir "$DATA_DIR" \
+    --listen 127.0.0.1 \
+    --port 9191 \
+    --url http://127.0.0.1:9091 \
+    --poll 1.0 \
+    --interval 2.0 \
+    --closed-ttl 600 \
+    --static-dir "$STATIC_DIR" \
+    --management-socket "$MANAGEMENT_SOCKET" \
+    --probe-targets-file "$PROBE_TARGETS"
+
+if [ -r "$SECRET_FILE" ]; then
+    set -- "$@" --secret-file "$SECRET_FILE"
+fi
+
+exec "$BIN" "$@"

@@ -1,0 +1,89 @@
+# UM-G2-B B3: systemd unit for the FORMAL Go Monitor service (`um-monitor-service`).
+#
+# Installed as /etc/systemd/system/singbox-monitor.service by
+# um/deploy/linux/install-monitor-service.sh (root-owned, mode 0644). The unit has
+# FIXED paths on purpose: a deployment where flags come from an arbitrary environment
+# is a deployment whose loopback-only and DARK-by-default properties are only as
+# strong as whoever can edit that environment.
+#
+# What it is: the collector for the local official sing-box `service.api` stream and
+# the loopback dashboard (`/api/v1/*` + the existing static shell on 127.0.0.1:9191).
+# What it is NOT: it never writes the proxy configuration tree, never restarts
+# sing-box and never speaks to the privileged sbox-cm worker except by reading the
+# already-listening AF_UNIX socket at /run/sbox-cm/sbox-cm.sock.
+#
+# DARK BY DEFAULT. The unit starts with:
+#   * probe plane DARK  -- the packaged ExecStart always names the frozen target path
+#     /etc/singbox-monitor/probe-targets.json, but nothing ever creates that file; an
+#     operator opts in by placing a reviewed document there (target_file_absent is the
+#     ordinary dark state, zero cycles, zero outbound probes);
+#   * P6 delivery DARK  -- no artifact/windows/quality authority published yet, so the
+#     eight P6 routes answer their closed E_P6_* refusals;
+#   * remote ingest DARK -- no registry, so POST /api/v1/remote-probes/ingest is 404;
+#   * management read DEGRADED while /run/sbox-cm/sbox-cm.sock is absent -- the socket
+#     is an optional read path, not a Requires=: absence never blocks the dashboard;
+#   * no `--traffic-export-file` and no `--journal-exchange-dir`: restricted traffic
+#     export and journal ingest are OFF until a later explicit opt-in change names them.
+#
+# The optional service.api bearer token is passed FILE-BASED, never through the
+# environment or argv: the launcher adds --secret-file only when the root-owned
+# 0640 root:sboxweb file /etc/singbox-monitor/service-api.secret exists. Python's
+# monitor-service shim deliberately removed BOX_API_SECRET from the environment; the
+# Go unit keeps that property.
+
+[Unit]
+Description=UM Monitor - Go service (sing-box collector + loopback dashboard)
+# Ordering only: an unreachable sing-box or an absent sbox-cm socket must not stop the
+# dashboard from serving -- the collector reports stale/degraded instead.
+After=network-online.target sing-box.service
+Wants=network-online.target
+After=sbox-cm.socket
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=sboxweb
+Group=sboxweb
+# The data root is passed explicitly. systemd creates it owner-only when missing and
+# keeps it owned by sboxweb (the Go runtime also narrows the root to 0700 at Start,
+# matching monitor-v2's ensure_data_dir()).
+Environment=SINGBOX_MONITOR_DATA_DIR=/var/lib/singbox-monitor
+StateDirectory=singbox-monitor
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/singbox-monitor
+ExecStart=/usr/local/libexec/um-monitor-service-run
+Restart=on-failure
+RestartSec=5s
+# The Go service's own drain budget is 15 s; give systemd room to observe a completed
+# drain before it escalates.
+TimeoutStopSec=30s
+UMask=0077
+
+# --- hardening: each line maps to a real need of the monitor ---
+# Needs: connect 127.0.0.1:9091 (service.api), listen 127.0.0.1:9191 (dashboard),
+# connect /run/sbox-cm/sbox-cm.sock (AF_UNIX, optional read), read /etc/singbox-monitor
+# (secret/probe target when present), read the static shell, write ONLY its data root.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/singbox-monitor
+ProtectHome=yes
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+SystemCallArchitectures=native
+# Loopback TCP (service.api + dashboard) and AF_UNIX (sbox-cm RPC, NSS). This is
+# deliberately NOT AF_UNIX-only: the dashboard listener and the collector client are
+# TCP on loopback. sbox-cm's own unit keeps the narrower AF_UNIX-only contract.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target
