@@ -1,0 +1,1 @@
+install-monitor-service: version 0.10.0-rc.1 is already installed; nothing to upgrade

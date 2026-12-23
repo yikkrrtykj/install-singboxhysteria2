@@ -1,0 +1,1 @@
+install-monitor-service: refusing an upgrade to older version 0.10.0-rc.1 (installed: 0.10.0-rc.2; SemVer precedence); use rollback

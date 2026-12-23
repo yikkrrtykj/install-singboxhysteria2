@@ -1,0 +1,1 @@
+install-monitor-service: no previous release recorded (this install was the Python cutover); rolling back to Python is a manual restore of /var/lib/um-monitor-service-install/python-unit.backup, not an installer rollback

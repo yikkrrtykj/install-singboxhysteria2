@@ -1,0 +1,313 @@
+{
+  "checks": [
+    {
+      "name": "anonymous session is 200 JSON",
+      "ok": true,
+      "detail": "status=200 body=b'{\"authenticated\":false,\"current_ip\":\"127.0.0.1\",\"history_code\":\"\",\"history_enabled\":true,\"management_active\":false,\"monitor_running\":true,\"password_configured\":true,\"recovery_configured\":false,\"remote'"
+    },
+    {
+      "name": "anonymous session: authenticated=false",
+      "ok": true,
+      "detail": "False"
+    },
+    {
+      "name": "anonymous session: password_configured=true",
+      "ok": true,
+      "detail": "True"
+    },
+    {
+      "name": "anonymous session: monitor_running=true",
+      "ok": true,
+      "detail": "True"
+    },
+    {
+      "name": "anonymous session: history_enabled=true",
+      "ok": true,
+      "detail": "True"
+    },
+    {
+      "name": "snapshot without a session is 401 login required",
+      "ok": true,
+      "detail": "status=401 body=b'{\"error\":\"login required\"}'"
+    },
+    {
+      "name": "login with the Python-oracle password is 200",
+      "ok": true,
+      "detail": "status=200 body=b'{\"status\":\"ok\"}'"
+    },
+    {
+      "name": "login sets monitor_session",
+      "ok": true,
+      "detail": "cookie-len=43"
+    },
+    {
+      "name": "authenticated session reports authenticated=true",
+      "ok": true,
+      "detail": "status=200 authenticated=True"
+    },
+    {
+      "name": "session exposes a csrf_token",
+      "ok": true,
+      "detail": "csrf-len=43"
+    },
+    {
+      "name": "session version equals monitor-v2 VERSION (0.10.0)",
+      "ok": true,
+      "detail": "version='0.10.0'"
+    },
+    {
+      "name": "authenticated snapshot is 200 JSON",
+      "ok": true,
+      "detail": "status=200 body=b'{\"abandoned_on_reset\": 0, \"active_connections\": 0, \"api_status\": \"STALE\", \"batch_count\": 0, \"collector_uptime_seconds\": 1.006, \"connections\": [], \"devices\": {}, \"duplicate_events\": 0, \"generated_at\": '"
+    },
+    {
+      "name": "snapshot carries the tracker document keys",
+      "ok": true,
+      "detail": "keys=['abandoned_on_reset', 'active_connections', 'api_status', 'batch_count', 'collector_uptime_seconds', 'connections', 'devices', 'duplicate_events', 'generated_at', 'identity_conflicts', 'last_error', 'last_publish_at']"
+    },
+    {
+      "name": "snapshot is not a pyval struct dump",
+      "ok": true,
+      "detail": "keys=['abandoned_on_reset', 'active_connections', 'api_status', 'batch_count', 'collector_uptime_seconds', 'connections', 'devices', 'duplicate_events']"
+    },
+    {
+      "name": "snapshot web_status is closed-healthy vocabulary in DARK",
+      "ok": true,
+      "detail": "HEALTHY"
+    },
+    {
+      "name": "SSE answers retry preamble",
+      "ok": true,
+      "detail": "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Security-Policy: default-src 'self'\r\nContent-Type: "
+    },
+    {
+      "name": "SSE emits an event: snapshot frame",
+      "ok": true,
+      "detail": "closed\": 0, \"skipped_events\": 0, \"snapshot_generated_at\": \"2026-12-23T08:54:41.553659+00:00\", \"snapshot_version\": 3, \"stale\": true, \"web_status\": \"HEALTHY\"}\n\n\r\n"
+    },
+    {
+      "name": "timeline is 200 JSON",
+      "ok": true,
+      "detail": "status=200 body=b'{\"device_states\":null,\"history\":{\"degraded\":false,\"enabled\":true,\"failure_count\":0,\"last_error_code\":null,\"last_success_at\":\"2026-12-23T08:54:39.551611+00:00\",\"run_id\":\"a54848a786151faffcc65fb08a51d9f'"
+    },
+    {
+      "name": "timeline reports history.enabled=true",
+      "ok": true,
+      "detail": "history={'degraded': False, 'enabled': True, 'failure_count': 0, 'last_error_code': None, 'last_success_at': '2026-12-23T08:54:39.551611+00:00', 'run_id': 'a54848a786151faffcc65fb08a51d9f2'}"
+    },
+    {
+      "name": "timeline reports probes DARK (enabled=false, startup target_file_absent, 0 cycles)",
+      "ok": true,
+      "detail": "probes={'cadence_seconds': 60, 'cycles_completed': 0, 'cycles_rejected': 0, 'enabled': False, 'last_cycle_epoch': None, 'last_store_epoch': None, 'running': False, 'runtime_failures': 0, 'startup_error': 'target_file_absent', 'target_source': 'dark'}"
+    },
+    {
+      "name": "DARK remote ingest is plain 404",
+      "ok": true,
+      "detail": "status=404 body=b'{\"error\":\"not found\"}'"
+    },
+    {
+      "name": "DARK P6 probes/list is a closed refusal (E_P6_* / e3_unavailable), not success",
+      "ok": true,
+      "detail": "status=503 code='e3_unavailable' body=b'{\"code\":\"e3_unavailable\",\"error\":\"no fresh management.status; export refused\",\"ok\":false,\"retriable\":true}'"
+    },
+    {
+      "name": "DARK P6 probes/enroll is a closed refusal (E_P6_* / e3_unavailable), not success",
+      "ok": true,
+      "detail": "status=400 code='E_P6_SCHEMA' body=b'{\"code\":\"E_P6_SCHEMA\",\"error\":\"P6 operation unavailable\",\"ok\":false,\"retriable\":false}'"
+    },
+    {
+      "name": "DARK P6 probes/revoke is a closed refusal (E_P6_* / e3_unavailable), not success",
+      "ok": true,
+      "detail": "status=503 code='e3_unavailable' body=b'{\"code\":\"e3_unavailable\",\"error\":\"no fresh management.status; export refused\",\"ok\":false,\"retriable\":true}'"
+    },
+    {
+      "name": "DARK P6 probes/resume is a closed refusal (E_P6_* / e3_unavailable), not success",
+      "ok": true,
+      "detail": "status=503 code='e3_unavailable' body=b'{\"code\":\"e3_unavailable\",\"error\":\"no fresh management.status; export refused\",\"ok\":false,\"retriable\":true}'"
+    },
+    {
+      "name": "DARK P6 bundle is a closed refusal (E_P6_* / e3_unavailable), not success",
+      "ok": true,
+      "detail": "status=503 code='e3_unavailable' body=b'{\"code\":\"e3_unavailable\",\"error\":\"no fresh management.status; export refused\",\"ok\":false,\"retriable\":true}'"
+    },
+    {
+      "name": "DARK P6 windows is a closed refusal (E_P6_* / e3_unavailable), not success",
+      "ok": true,
+      "detail": "status=503 code='e3_unavailable' body=b'{\"code\":\"e3_unavailable\",\"error\":\"no fresh management.status; export refused\",\"ok\":false,\"retriable\":true}'"
+    },
+    {
+      "name": "DARK P6 windows-bundle is a closed refusal (E_P6_* / e3_unavailable), not success",
+      "ok": true,
+      "detail": "status=503 code='e3_unavailable' body=b'{\"code\":\"e3_unavailable\",\"error\":\"no fresh management.status; export refused\",\"ok\":false,\"retriable\":true}'"
+    },
+    {
+      "name": "DARK P6 quality-bundle is a closed refusal (E_P6_* / e3_unavailable), not success",
+      "ok": true,
+      "detail": "status=503 code='e3_unavailable' body=b'{\"code\":\"e3_unavailable\",\"error\":\"no fresh management.status; export refused\",\"ok\":false,\"retriable\":true}'"
+    },
+    {
+      "name": "static route / serves the released index.html bytes",
+      "ok": true,
+      "detail": "status=200 len=22070 expected=22070"
+    },
+    {
+      "name": "static route /static/app.js serves the released app.js bytes",
+      "ok": true,
+      "detail": "status=200 len=122232 expected=122232"
+    },
+    {
+      "name": "static route /static/style.css serves the released style.css bytes",
+      "ok": true,
+      "detail": "status=200 len=11146 expected=11146"
+    },
+    {
+      "name": "static route /favicon.svg serves the released favicon.svg bytes",
+      "ok": true,
+      "detail": "status=200 len=280 expected=280"
+    },
+    {
+      "name": "history database is at <data-dir>/diagnostics/history.sqlite3",
+      "ok": true,
+      "detail": "/var/lib/singbox-monitor/diagnostics/history.sqlite3"
+    },
+    {
+      "name": "no second history database exists at the data-dir root",
+      "ok": true,
+      "detail": "/var/lib/singbox-monitor/history.sqlite3"
+    },
+    {
+      "name": "history database integrity_check is ok",
+      "ok": true,
+      "detail": "('ok',)"
+    },
+    {
+      "name": "history database schema_version is 5",
+      "ok": true,
+      "detail": "('5',)"
+    },
+    {
+      "name": "data directory exists",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "data directory is owner-only 0700 sboxweb",
+      "ok": true,
+      "detail": "mode=700 uid=999 gid=986"
+    },
+    {
+      "name": "auth.json exists with a hashed credential",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "access.json exists",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "failures": 0,
+  "responses": {
+    "session_anonymous": {
+      "authenticated": false,
+      "current_ip": "127.0.0.1",
+      "history_code": "",
+      "history_enabled": true,
+      "management_active": false,
+      "monitor_running": true,
+      "password_configured": true,
+      "recovery_configured": false,
+      "remote_mode": false,
+      "step_up_active": false,
+      "version": "0.10.0",
+      "whitelist_allowed": true
+    },
+    "login": {
+      "status": "ok"
+    },
+    "session_authenticated": {
+      "authenticated": true,
+      "csrf_token": "HsmeCuYiibFCSNGcNVwz6rTClCNCZiidvKkHkaLPbK4",
+      "current_ip": "127.0.0.1",
+      "history_code": "",
+      "history_enabled": true,
+      "idle_remaining_seconds": 899.999402762,
+      "management_active": false,
+      "monitor_running": true,
+      "password_configured": true,
+      "recovery_configured": false,
+      "remote_mode": false,
+      "step_up_active": true,
+      "version": "0.10.0",
+      "whitelist_allowed": true
+    },
+    "snapshot": {
+      "keys": [
+        "abandoned_on_reset",
+        "active_connections",
+        "api_status",
+        "batch_count",
+        "collector_uptime_seconds",
+        "connections",
+        "devices",
+        "duplicate_events",
+        "generated_at",
+        "identity_conflicts",
+        "last_error",
+        "last_publish_at",
+        "last_success_at",
+        "monitor_started_at",
+        "recently_closed",
+        "skipped_events",
+        "snapshot_generated_at",
+        "snapshot_version",
+        "stale",
+        "web_status"
+      ],
+      "web_status": "HEALTHY"
+    },
+    "sse_head": "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Security-Policy: default-src 'self'\r\nContent-Type: text/event-stream\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nDate: Wed, 23 Dec 2026 08:54:41 GMT\r\nTransfer-Encoding: chunked\r\n\r\nd\r\nretry: 3000\n\n\r\n2c6\r\nevent: snapshot\ndata: {\"abandoned_on_reset\": 0, \"active_connections\": 0, \"api_status\"",
+    "timeline_history": {
+      "degraded": false,
+      "enabled": true,
+      "failure_count": 0,
+      "last_error_code": null,
+      "last_success_at": "2026-12-23T08:54:39.551611+00:00",
+      "run_id": "a54848a786151faffcc65fb08a51d9f2"
+    },
+    "p6_routes": {
+      "/api/v1/clients/probes/list": {
+        "status": 503,
+        "code": "e3_unavailable"
+      },
+      "/api/v1/clients/probes/enroll": {
+        "status": 400,
+        "code": "E_P6_SCHEMA"
+      },
+      "/api/v1/clients/probes/revoke": {
+        "status": 503,
+        "code": "e3_unavailable"
+      },
+      "/api/v1/clients/probes/resume": {
+        "status": 503,
+        "code": "e3_unavailable"
+      },
+      "/api/v1/clients/bundle": {
+        "status": 503,
+        "code": "e3_unavailable"
+      },
+      "/api/v1/clients/windows": {
+        "status": 503,
+        "code": "e3_unavailable"
+      },
+      "/api/v1/clients/windows-bundle": {
+        "status": 503,
+        "code": "e3_unavailable"
+      },
+      "/api/v1/clients/quality-bundle": {
+        "status": 503,
+        "code": "e3_unavailable"
+      }
+    }
+  }
+}

@@ -1,0 +1,7 @@
+c5be7eefd42aa4c56d9aa44bef5795990b2b551edcae3d98a7dcf81910d7aad1  /usr/local/libexec/um-monitor-service
+dc4dfa7b84adb868bf69f3c8c11ae6cc833c1551332d576dd87660d7335872b0  /usr/local/libexec/um-monitor-service-run
+5b18a44f77271798ae764538a6e5bb7974c38a94e5297c25e0164bcec6c7459c  /etc/systemd/system/singbox-monitor.service
+13ecc56b39f1189f17622ccb2b0ad0c4210d20001ee556f54df10640678eb3bf  /usr/local/share/singbox-monitor/static/app.js
+478cac0a7d2e47fe5ee5c7a2754143377cf2150b4f1b9cde78c9a666801f1992  /usr/local/share/singbox-monitor/static/favicon.svg
+4c6dfbb0b164462465e1ebe9906da90c92ef3e25a283f184f9d0b54316228b14  /usr/local/share/singbox-monitor/static/index.html
+0cb5eeb035c8721831ea609bb20f8e9c0b7e51d74e62fce56bba59b703718b75  /usr/local/share/singbox-monitor/static/style.css

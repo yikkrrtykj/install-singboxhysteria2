@@ -1,0 +1,1 @@
+{"component":"um-monitor-service","version":"0.10.0-rc.1","source_commit":"1f8d305370a4875924a0c0ccf77e2a8d345b8b74","source_tree":"0b82d4d92374323809c1302bc2bd596d4436255c","goos":"linux","architecture":"amd64","go_toolchain":"go1.27.5","build_class":"release"}

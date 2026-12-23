@@ -1,0 +1,1 @@
+[monitor-install] uninstalled; data root /var/lib/singbox-monitor and config /etc/singbox-monitor kept

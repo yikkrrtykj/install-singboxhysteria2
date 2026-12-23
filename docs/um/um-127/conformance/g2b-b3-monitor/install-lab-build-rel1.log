@@ -1,0 +1,15 @@
+[release] source-bound: commit=1f8d305370a4875924a0c0ccf77e2a8d345b8b74 tree=0b82d4d92374323809c1302bc2bd596d4436255c tag=none worktree=clean
+[release] version=0.10.0-rc.1 commit=1f8d305370a4875924a0c0ccf77e2a8d345b8b74 targets=linux/amd64
+[release] building um-monitor-service-0.10.0-rc.1-linux-amd64 from ./cmd/um-monitor-service
+go: downloading golang.org/x/sys v0.34.0
+go: downloading golang.org/x/crypto v0.34.0
+go: downloading modernc.org/sqlite v1.38.2
+go: downloading modernc.org/libc v1.66.3
+go: downloading modernc.org/mathutil v1.7.1
+go: downloading github.com/google/uuid v1.6.0
+go: downloading golang.org/x/exp v0.0.0-20250620022241-b7579e27df2b
+go: downloading github.com/dustin/go-humanize v1.0.1
+go: downloading modernc.org/memory v1.11.0
+go: downloading github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec
+[release] linux/amd64 build identity verified by executing it
+[release] wrote /home/runner/work/_temp/um-monitor-install-lab/rel1, /home/runner/work/_temp/um-monitor-install-lab/rel1/SHA256SUMS, artifact.json (1 artifacts, source-bound to 1f8d305370a4875924a0c0ccf77e2a8d345b8b74)

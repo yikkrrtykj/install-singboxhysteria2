@@ -596,7 +596,7 @@ run `47728351669`（`458c8b27`）的 `CPython address differential (ubuntu-24.04
 1. `um-monitor-service` 未暴露 goroutine 数（无 pprof、无 status 路由返回 `runtime.NumGoroutine()`），D lane 以 `/proc/<pid>/status Threads` 作代理。
 2. Go 与 monitor-v2 的历史库路径不同：Go `<data-dir>/history.sqlite3` vs Python `<data-dir>/diagnostics/history.sqlite3`。**B3-E 必须解决**（见 `26-um-g2b-b3-release-checklist.md`）。 → **已由 §28.3（`aa2e6f75`）关闭**：Go 打开 `<data-dir>/diagnostics/history.sqlite3`，同一数据库。
 3. History v1–v4 夹具只含 schema 与 journal/incident 状态行，**不含业务行**；证明的是「迁移到 v5 且可被 Python 重新接管」，不是「每个版本的业务行都保留」。**B3-E 必须补齐业务行迁移证据。** → **已由 §28.3（`aa2e6f75` + `business_rows_test.go`）关闭**：v1..v4 业务行逐字节保留 + 保留期清理 + 未知版本拒绝不变。
-4. 并发在线切换未运行；`systemd` / installer / default switch / upgrade rollback 全部 **NOT RUN（B3 本轮范围）**。
+4. 并发在线切换未运行；`systemd` / installer / default switch / upgrade rollback 全部 **NOT RUN（B3-A 当时）**。→ 其中 **systemd 单元 + 真实 systemd lab、installer、upgrade/rollback 演练** 已于 §29（`1f8d3053`）落地并真实执行 PASS；**Python→Go 真实主机 cutover、默认切换、tag release** 仍 **NOT RUN**。并发在线切换仍 NOT RUN。
 5. 保持不变：`PRODUCTION HOLD` / `R1 HOLD` / `singbox_api DISABLED` / `P1-10 FAIL / NOT PROVEN` / `UM-F DEFERRED` / `UM-E G1A-C1..C3` / Issue #127 OPEN / PR #146 Draft。
 
 ### 27.9 B3-A 结论
@@ -619,7 +619,7 @@ run `47728351669`（`458c8b27`）的 `CPython address differential (ubuntu-24.04
 | B3-A 记录 | `ec519b31`（`458c8b27` 的 docs-only 修订） |
 | B3-B 组件身份与发布代码 | `b77a6cda` |
 | B3-E 历史库升级一致性代码 | `aa2e6f75` |
-| 本轮 CI 修复 / 当前代码 HEAD | `651d12e8` |
+| 本轮 CI 修复（§28 基线） | `651d12e8`（此后 §29 的代码 HEAD 为 `1f8d3053`） |
 
 ### 28.2 B3-B — `um-monitor-service` 构建身份与组件发布（代码已落地；tag release **NOT RUN**）
 
@@ -676,9 +676,9 @@ run `47728351669`（`458c8b27`）的 `CPython address differential (ubuntu-24.04
 
 ### 28.5 B3 仍未完成的交付（NOT RUN / 不做 PASS 声明）
 
-1. **Monitor systemd unit**（`User=sboxweb`、`StateDirectoryMode=0700`、`ExecStart` flags、hardening、`systemd-analyze verify`）与 real systemd install/start/stop lab：**NOT IMPLEMENTED**（现有 `monitor-v2/deploy/singbox-monitor.service.in` 是 Python 原服务的，不能直接当作 Go 服务单元）。
-2. **Installer**（SHA256SUMS/artifact.json 校验、版本与静态文件清单、DAC、拒绝缺引擎降级、默认 DARK）：**NOT IMPLEMENTED**（`um/deploy/linux/install-agent.sh` 属 agent；monitor 服务尚无同类安装器）。
-3. **Upgrade / rollback 脚本与演练**（同主机组件级升级、备份、历史只升不降、回滚后 Python oracle 验证、P6 authority 回滚指针）：**NOT RUN**；本轮只完成了历史库布局对齐与夹具级 v1–v4 业务行/保留期证据。
+1. **Monitor systemd unit**（`User=sboxweb`、`StateDirectoryMode=0700`、`ExecStart` flags、hardening、`systemd-analyze verify`）与 real systemd install/start/stop lab：**已于 §29 落地并真实 PASS**（`b39a5bd1` 单元+lab；`1f8d3053` 复审修复后 12/12 + 41/0）。
+2. **Installer**（摘要/pin、版本与 static 清单、release-class 校验、默认 DARK）：**已于 §29 落地并真实 drill PASS**（`28b90b53`、`1f8d3053` 修复复审发现；`--cutover-from-python` 显式接管）。注：installer 不安装/不校验 config engine（`install.sh`/`install-sbox-cm.sh` 负责引擎）；它管理 Monitor 组件本身。
+3. **Upgrade / rollback 脚本与演练**：**升级/回滚脚本与 systemd 级演练已于 §29 落地并 PASS**（pending→previous 槽、launcher/static/unit 一并恢复、失败自动恢复两种注入、SemVer、数据/凭据/历史库同 inode）。**真实主机演练、历史库备份整库恢复演练、P6 authority 回滚指针演练**仍 NOT RUN。
 4. **默认切换**（DARK → 正式监控、显式 opt-in）：**NOT RUN**。
 5. **Release candidate**：`um-monitor-service-release.yml` 未运行；无 tag、无 release、无 artifact。
 6. **独立复审（B3-H）**：本轮新增的 `b77a6cda` / `aa2e6f75` / `651d12e8` 尚未经过独立审查（B2 的两轮复审只覆盖到 `f899128c`/`0dbaa6c0`）。
@@ -688,5 +688,99 @@ run `47728351669`（`458c8b27`）的 `CPython address differential (ubuntu-24.04
 
 - B2：**COMPLETE**（`0dbaa6c0`，不变；带 §25 已登记限制）。
 - B3-A：**PASS**（不变）。
-- B3：**IN PROGRESS** —— B3-B（release identity）与 B3-E（history upgrade parity / v1–v4 rows / retention）代码已落地并在 `651d12e8` 的 CI 通过；D lane 在 `651d12e8` 重新实测 **60.00/60.00 min、18/18 断言 PASS**（新历史路径）；systemd/installer/upgrade-rollback/default-switch/release-tag/独立复审仍 NOT RUN。
+- B3：**IN PROGRESS** —— B3-B（release identity）与 B3-E（history upgrade parity / v1–v4 rows / retention）代码已落地并在 `651d12e8` 的 CI 通过；D lane 在 `651d12e8` 重新实测 **60.00/60.00 min、18/18 断言 PASS**（新历史路径）。§29 之后：systemd 单元+lab、installer、upgrade/rollback drill 已 PASS；default-switch / release-tag / 真实主机 仍 NOT RUN。
 - 结论继续为 `UM-G2-B B2 COMPLETE … / DRAFT PR / B3 IN PROGRESS`；不合并 #146、不发布、不启动 B4/UM-H/Final Release。全部既有 HOLD 保持不变。
+
+---
+
+## 29. B3 进行记录（二）：Monitor systemd 单元、真实 installer 与升级/回滚演练（代码 HEAD `1f8d3053`）
+
+状态：**B3 IN PROGRESS**，不是 B3 COMPLETE；B2 结论（§25，`0dbaa6c0`）与 B3-A（§27）不变。本节记录 §28 之后的落地、B3-H 独立复审与修复、exact evidence；未运行项一律 NOT RUN。
+
+### 29.1 实际基线（2026-12-23 核验）
+
+| 项 | 值 |
+|---|---|
+| 分支 / PR | `codex/um-g2b-monitor-service` / PR #146 **Draft / OPEN**（不合并） |
+| origin/main | `e1648f25`（未动；`1f8d3053` 时 ahead 102 / behind 0） |
+| 代码 HEAD（本节 evidence） | **`1f8d3053`** / tree `0b82d4d92374323809c1302bc2bd596d4436255c`；其后仅 docs 提交 |
+| 本轮提交（按时间） | `b39a5bd1`（systemd 单元 + 真实 systemd lab）、`28b90b53`（installer + pin/static manifest + drill + CI job）、`9d907f5c`（候选可执行/回退锚点修复 + runbook）、`3c4e27df`（static manifest 改用已提交 LF blob 摘要）、`f5c17808`（quality-receiver Windows 证书夹具修复，独立事项）、`1f8d3053`（B3-H 复审全部发现修复） |
+| 此前 §28 提交 | `b77a6cda`（构建身份/发布 workflow）/ `aa2e6f75`（共享 diagnostics 历史 + v1–v4 业务行）/ `651d12e8`（数据目录 0700 + Go 1.27.5） |
+
+### 29.2 新增交付物
+
+| 文件 | 内容 |
+|---|---|
+| `um/deploy/linux/singbox-monitor.service` | Go Monitor 的 systemd 单元：`User=sboxweb`/`Group=sboxweb`、`StateDirectory=singbox-monitor`(0700)、`ExecStart=/usr/local/libexec/um-monitor-service-run`、`TimeoutStopSec=30s`、hardening（NoNewPrivileges、PrivateTmp/Devices、ProtectSystem=strict + 仅数据根可写、ProtectHome、空 Capability 集、RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX、UMask=0077） |
+| `um/deploy/linux/um-monitor-service-run` | 固定参数 launcher：loopback `127.0.0.1:9191` / service.api `127.0.0.1:9091`、固定 sbox-cm socket 与 static 目录；仅当 root-owned 0640 `service-api.secret` 可读时加 `--secret-file`（token 不入环境/argv）；恒传 `--probe-targets-file /etc/singbox-monitor/probe-targets.json`（文件缺失即 DARK `target_file_absent`）；不传 export/journal 参数（两功能保持 OFF） |
+| `um/deploy/linux/install-monitor-service.sh` | `install`/`upgrade`/`rollback`/`status`/`uninstall`。pin 以 `sed` 读取（不 source）；摘要校验在**执行前**；随后 `--version` 身份逐字段比对（component/version/goos/arch/build_class 及 **source_commit/source_tree 对比 reviewed pin 的 PIN_COMMIT/PIN_TREE**，`--release-dir` 时并比 manifest commit/tree/toolchain）；static 清单校验；SemVer 2.0.0 版本序；**pending → previous** 两槽（binary+launcher+static+unit）；任何 staging 之后失败（文件/启动/健康）从 pending 恢复并重启旧版、不消耗 rollback 槽；promote 或 state 写入失败时回滚到旧版；`wait_healthy` 要求 unit 的 MainPID `/proc/<pid>/exe` == 已安装 Go 二进制；`--cutover-from-python` 显式接管未托管单元；从不写 auth/access、从不碰数据根/历史库；非 root 拒绝 |
+| `lib/um-monitor-service-pin.sh` | 可信 pin（数据文件）：STATE/VERSION/COMMIT/TREE/BASE_URL/SHA256_AMD64/SHA256_ARM64；当前 **PIN_STATE=unpublished**（无 tag/release）→ installer fail-closed 拒绝 |
+| `lib/um-monitor-service-static.sha256` | 4 个 static 文件的已审核 SHA-256，取自已提交 LF blob（`git cat-file blob`） |
+| `um/deploy/lab/linux-monitor-systemd-lab.sh` + `monitor_systemd_checks.py` | 真实 systemd lab：规范路径安装、sboxweb 用户、真实 Python oracle 写 auth/access、`systemd-analyze verify`、systemctl enable/start、MainPID 必须为 sboxweb、DARK 全 HTTP/磁盘检查（含**全部 8 条 P6 路由**关闭、`probes.startup_error=target_file_absent`、0 cycles）、stop `ExecMainStatus=0` 无残留、restart 恢复、证据上传 |
+| `um/deploy/lab/linux-monitor-install-lab.sh` | 真实 install/cutover/upgrade/rollback drill：从 checkout 构建 4 个 release-class 构件（rc.1/rc.2/rc.3/final 0.10.0）+ 1 个 dev-class，写含 commit/tree 的真实摘要测试 pin；覆盖见 §29.4 |
+| `um/docs/um-b3-monitor-deploy-runbook.md` | DARK 默认、发布信任模型（pin 仍 unpublished）、install/upgrade/rollback 语义、Python cutover 与回转步骤、数据库回滚规则、显式 opt-in 默认切换清单（NOT RUN）、已验证/未验证与失败注入粒度边界 |
+| `.github/workflows/um-g2b-service-qualification.yml` | 新增 `monitor-systemd` 与 `monitor-install-lab` 两个真实 job（push + PR；path filter 增 `monitor-v2/web/static/**`、`monitor-v2/VERSION`） |
+| `um/scripts/build-release.sh` / `um/scripts/release-notes.sh` / `.github/workflows/um-monitor-service-release.yml` | B3-H 复审修复：按 component 选 version 查询（engine `version` / monitor `--version`）；notes 反引号不再过度转义；pin block 打印 COMMIT/TREE/BASE_URL |
+| `tests/test-release-binding.sh` | 新增回归：native `um-config-txn` 必在 `version_executed`；渲染 notes 无 `\`` |
+
+### 29.3 真实 systemd 单元证据（`1f8d3053`，push run `51291464103`，job `158443501008`）
+
+- `systemd-lab-report.json`：**PASS 12/12**（exit 0）；`systemd-lab-http.json`：**41 checks / 0 failures**（原 34，新增 7 条 P6 路由 + probes token）。
+- 关键断言：`systemd-analyze verify` 接受（静默 exit 0，输出为空，job 日志 PASS 行记录）；unit active；`User/Group=sboxweb`；MainPID 以 sboxweb 运行且 `/proc/<pid>/exe`=已安装 Go 二进制；匿名 session 200（authenticated:false、password_configured:true、monitor_running:true、history_enabled:true）；未认证 snapshot 401 `login required`；Python oracle 密码 login 200+`monitor_session`；认证 session 有 `csrf_token`、`version=0.10.0`；认证 snapshot 200 是 tracker 文档（非 pyval）；SSE `retry:` + `event: snapshot`；timeline `history.enabled:true`、probes DARK（`enabled:false`、`startup_error:"target_file_absent"`、0 cycles）；DARK ingest 404；**8 条 P6 路由全部关闭拒绝**（`E_P6_*` 或 `e3_unavailable`，无 200）；4 条 static 字节与发布树一致；history `<data-dir>/diagnostics/history.sqlite3`、无根目录第二库、`integrity_check=ok`、schema 5；数据根 `700 sboxweb:sboxweb`；auth/access 存在；stop1/stop2 `ExecMainStatus=0`、无残留进程、restart 恢复健康。
+- 首轮暴露的**证据上传**缺陷（run `51268365412` job `158366913086`）：lab 在 sudo 下把 sboxweb 所有 0600 DB 副本放进 artifacts → upload-artifact zip `EACCES`（lab 当时已 12/12 PASS）。修复：`report()` 中 `chmod -R a+rX "$ARTIFACTS"`。
+
+### 29.4 真实 installer / cutover / upgrade / rollback 演练证据（`1f8d3053`，push run `51291464103`，job `158443500711`）
+
+- `install-lab-report.json`：**PASS 142/142**（exit 0）；四套 HTTP suite `http-cutover` / `http-install` / `http-upgrade` / `http-after-rollback` 各 **41 checks / 0 failures**。
+- **安装前拒绝（全部在写入前）**：非 root（`must run as root`）；unpublished pin（`not published`）；digest 不匹配（`bytes NOT executed`）；dev-class manifest（`class is not release`）；篡改 static（`does not match the reviewed manifest`）；未安装时 upgrade（`not installed`）；`--cutover-from-python` 但无既有单元（`no existing`）；存在未托管单元而**未**给 flag（`unmanaged`；既有单元与进程原样未动，未安装任何文件）。
+- **Python → Go cutover（活跃未托管单元）**：lab 建的 fake unit 在 9191 回答 `authenticated:false, monitor_running:true`（与 Python 运行时同形）。隐式 `install` 被拒且 fake MainPID 未变；`install --cutover-from-python`：旧单元被停、原 unit 保存到 `STATE_DIR/python-unit.backup`（内容含 fake 描述）、state `installed=0.10.0-rc.1` + `cutover_from:python`、**MainPID exe 证实为已安装 Go 二进制**、fake 进程消失、session 健康、HTTP suite 41/0 通过；`rollback` 被拒并提示 `manual restore`；`uninstall` 干净移除 unit/binary/state 且保留数据根与共享 history。
+- **install rc.1**（release-class 构件，含 PIN_COMMIT/PIN_TREE）：state/digest；`--version` = rc.1、`build_class=release`、`source_commit/source_tree` = HEAD/tree；static 4 文件匹配审核清单；unit User=sboxweb、MainPID sboxweb 且 exe=Go 二进制；session 健康；HTTP suite 41/0；history at diagnostics、integrity ok、schema 5；auth.json/access.json SHA-256 未被改写；`status` 报 rc.1。
+- **安装资产标记**：在 rc.1 安装后给**已安装的** launcher/static `style.css`/unit 追加注释 marker（仅注释、服务仍 active），使后续 rollback 能证明恢复的是**上一版本自己的文件**而非当前树同形副本。
+- **upgrade rc.1 → rc.2**：state `installed=rc.2 / previous=rc.1`；新二进制 digest=pin 摘要、`--version`=rc.2；unit active、MainPID exe=Go；marker 消失（替换为 rc.2 的 launcher/static/unit）；数据根未动：auth/access 哈希不变、history **同 inode**、integrity ok、schema 5；HTTP suite 41/0；降级到 rc.1 被 `older version` 拒绝且 rc.2/服务保持。
+- **失败升级 A（文件安装阶段）**：调用期间移走 launcher 源文件 → `upgrade to 0.10.0-rc.3 failed and was rolled back to 0.10.0-rc.2`；state（失败后快照）仍 `installed=rc.2 / previous=rc.1`；二进制/launcher/static/unit 恢复为 rc.2 且等于审核值；unit active、MainPID exe=Go、session 健康；history 同 inode；auth 不改；未消耗 rollback 槽。
+- **失败升级 B（启动阶段）**：调用期间把 repo launcher 换为 `exit 1` 的坏脚本 → 安装坏 launcher 后 unit 无法以 Go 二进制健康运行；installer 恢复 pending（含**可用 rc.2 launcher**）并重启 → 仍报 `was rolled back`；state 仍 `rc.2 / previous rc.1`；二进制/launcher/static/unit 均为 rc.2（坏 launcher 不在）；unit active、MainPID exe=Go、session 健康；history 同 inode。
+- **手动 rollback rc.2 → rc.1**：state `installed=rc.1 / previous=null`；二进制 digest=rc.1 摘要；**launcher/static/unit 均恢复为带 rc.1 marker 的上一槽文件**（哈希=rc.1 标记后哈希）；unit active、MainPID exe=Go、session 健康；HTTP suite 41/0；auth 不变；history 同 inode/integrity ok/schema 5；再次 rollback 被 `no previous release` 拒绝；同版本 upgrade 被 `already installed` 拒绝。
+- **SemVer**：rc.1 → final `0.10.0` upgrade 被接受（state installed=final / previous=rc.1、二进制 final、服务 active/session 健康）；final → rc.2 upgrade 被 `older version` 拒绝且 final 仍在；rollback final → rc.1 成功且恢复带 marker 的 rc.1 launcher。
+- **卸载**：`uninstall` 移除 unit/binary/launcher/static/state 并保留数据根；`uninstall --purge-state` 移除数据根与配置。
+- 证据归档 `docs/um/um-127/conformance/g2b-b3-monitor/`（51 文件）：两份 report、四套 P6 HTTP JSON、systemd http JSON、全部 ok/refusal 文本、state 快照（rc1/rc2/两次失败后/rollback 后）、sha256 清单、binary identity、installed-state/journal/db-verify 等。
+
+### 29.5 本轮发现并修复的缺陷（真实缺陷与 harness 缺陷区分）
+
+| 提交 | 性质 | 内容 |
+|---|---|---|
+| `b39a5bd1` | harness/evidence | systemd lab artifacts 对 runner 上传用户不可读（DB 0600 sboxweb）→ `chmod -R a+rX` |
+| `9d907f5c` | **installer 缺陷** | 候选二进制 0600 后被 `verify_identity` 执行 → Permission denied；改为摘要校验后 `chmod 0700` 再执行 |
+| `9d907f5c` | lab harness | 非 root 测试从 `/home/runner` 直接跑（sboxweb 不可穿越，exit 126）→ `/tmp` 世界可读副本；cleanup 引用未定义 `UNIT_BACKUP`（`set -u`）→ 补定义 |
+| `9d907f5c` | **installer 设计缺陷** | 初版每次 upgrade 开头覆盖 `.prev`：失败升级后再手动 rollback 会恢复到失败候选 → 改为 **pending → previous** 两槽（在演练首次实际运行前由设计复核发现） |
+| `3c4e27df` | manifest 缺陷 | `lib/um-monitor-service-static.sha256` 初版取自 Windows CRLF 工作树 → Linux LF 文件哈希不同；改为从 `git cat-file blob` 计算 |
+| `f5c17808` | 独立既有测试夹具 | `tests/test_quality_persistent.py` 过期叶子夹具依赖 `openssl x509 -req -days 0`，新 Windows runner 拒绝非正 days → 支持 `-not_before/-not_after` 时用显式过去日期，旧版回退；产品代码未动。`quality-receiver` 的 `contracts (windows-2022)` 转绿（run `51283190138` job `158415622183` success；ubuntu `158415622165` success） |
+| `1f8d3053` | **installer 缺陷（B3-H MAJOR）** | `sort -V` 非 SemVer：`0.10.0-rc.2` 被排在 `0.10.0` 之上 → rc→final 被拒、final→rc 被接受。加入 SemVer 2.0.0 比较器并演练 rc→final/final→rc/rollback |
+| `1f8d3053` | **release 脚本缺陷（B3-H MAJOR）** | `run_version_query` 恒用 `--version`；engine 只有 `version` 子命令 → native engine 目标被记为 embedding-only（发布 notes 称 executed:none）但 workflow 仍通过。按 component 选择查询；`test-release-binding.sh` 断言 native engine 在 `version_executed` |
+| `1f8d3053` | **installer 缺陷（B3-H MAJOR）** | upgrade 先换 launcher 但不暂存/恢复 launcher → rollback 后旧二进制配新 launcher。launcher 纳入 pending/previous 槽并演练 marker 恢复 |
+| `1f8d3053` | **installer 缺陷（B3-H MAJOR）** | Python→Go cutover 未实现：既有活跃 Python 单元在同一路径时 `systemctl start` 无操作且 session 探测会误判成功。未托管单元默认拒绝；`--cutover-from-python` 显式停旧单元/保存 unit/要求 MainPID exe=已安装 Go 二进制；rollback 提示手动恢复；runbook 写明回转步骤 |
+| `1f8d3053` | **installer 缺陷（B3-H MINOR/稳定性）** | restore_pending 在 rc!=0 时仍删 pending、调用方忽略 rc、promote/state_write 失败只警告 → pending 只在完全恢复后删除；检查 rc；promote/state 失败回滚旧版；`start_unit` `reset-failed`（避免崩溃候选触发 start-limit 阻断恢复） |
+| `1f8d3053` | release notes 缺陷（B3-H MINOR） | 反引号被三重转义，输出字面 `\`` → 规范化；渲染 notes 本地验证并由 test-release-binding 断言 |
+| `1f8d3053` | 触发面（B3-H MINOR） | workflow path filter 未含 `monitor-v2/web/static/**`、`monitor-v2/VERSION` → 补齐 |
+| `1f8d3053` | 证据/覆盖（B3-H MINOR） | 单元 lab 只测 1 条 P6 路由、未断言 `startup_error` → 8 条全测 + token 断言；drill 只注入首步失败 → 新增启动阶段失败注入、跨版本差异资产 marker、cutover 与 SemVer 场景、失败后 state 快照 |
+| `1f8d3053` | 文档/信任（B3-H MINOR/NOTE） | runbook pin 读取命令改为 `grep`（pin 是数据）；ADR 日期改 2026-12-18；pin 增 PIN_COMMIT/PIN_TREE 并由 installer 校验，release workflow 打印；runbook 写明默认 URL 路径只比 pin、manifest 仅 `--release-dir` 交叉核对及失败注入粒度边界 |
+
+### 29.6 独立复审（B3-H）
+
+- 第一次 B3-H 复审（对象 `b77a6cda..3c4e27df`，评审者 `b3-review`）：**B3-H REVIEW FAIL** —— 5 MAJOR（SemVer 排序、build-release engine 版本查询回归、launcher 未回滚、Python cutover 未实现、§29/证据未提交）、6 MINOR（失败路径记账、release-notes 过度转义、workflow path filter、drill 失败注入与差异资产、P6 仅测一条、runbook pin 命令/ADR 日期）、1 NOTE（默认 URL 路径 manifest 来源绑定）。**无 BLOCKER**。发现全部在 `1f8d3053` 修复。
+- 单次 B3-H 复审（对象 `3c4e27df..1f8d3053`，评审者 `b3-rereview`）：**B3-H RE-REVIEW PASS WITH CAVEATS（无新增 BLOCKER/MAJOR）** —— 独立复审判定 13 项发现全部已修复/已闭环（M5a/M5b 为 docs+证据提交前状态，本提交即完成）；评审者另行执行 bash -n（installer/launcher/labs/build-release/release-notes/release-binding/pin）、py_compile、两 workflow YAML 解析、semver_compare 15/15 边界用例（含 rc.2<rc.10、rc.1<rc.1.1、alpha<beta）、tests/test-release-binding.sh PASS=41 FAIL=0 SKIP=0，并核对 CI 日志 install 142/0、systemd 12/0、HTTP 41/0。
+
+- 复审新增 3 项 MINOR（无新增 BLOCKER/MAJOR），处置如下：
+  - **N1（错误路径状态/槽一致性，MINOR）**：升级已成功启动新版本后若 promote 槽轮换或 state 写入失败，installer 会恢复运行中的旧版，但 `state.previous` 可能仍指向其备份已被轮换的旧版本；之后 rollback 可能拒绝或重装同版本。仅在升级本身已失败时出现、无数据丢失、正常路径与注入演练不受影响。**本轮不改代码**，作为已知残留边界记入 runbook 末尾与本节；后续把旧 `.prev` 暂存到 state 写入提交后再交换。
+  - **N2（操作文档，MINOR）**：失败的 `--cutover-from-python` 不会自动恢复（旧 Python 已停）；`uninstall` 会删除含 `python-unit.backup` 的 STATE_DIR，而 runbook 原先说“任一步失败就 uninstall”。**已在 runbook §3 加例外警告**：失败 cutover 后先保存/恢复 backup 再 uninstall。
+  - **N3（文档，MINOR）**：发布步骤字段清单未含新必填 `PIN_COMMIT`/`PIN_TREE`；`all four values` 表述过时；lab 日志文案仍写 “34 checks”（实际 41，报告 JSON 为准）；§5 同 inode 表述未区分 cutover 阶段。**均已在 runbook 修正/注明**。
+
+### 29.7 仍未闭合 / NOT RUN
+
+1. **`quality-receiver` 的 `windows-exe` job 仍红**（与本分支改动无关的既有冻结 EXE UI lab）：run `51283190138` attempt 1 `quality_windows_lab.ProcessEnumerationError: cannot read process … identity: winerror=5`；attempt 2（重跑）`process tree exceeds the 64-process acceptance bound`（`tests/quality-windows-exe-lab.py` → `tests/quality_windows_lab.py` 的 `descendants()`/`_verified_table`）。`tests/quality_windows_lab.py`、`tests/quality-windows-exe-lab.py`、`tools/build-quality-windows.py` 均不在 `origin/main..HEAD` diff 中；新 Windows runner 镜像（20261213.394.1）下该 UI lab 自 12-13 起不稳定。**不把它计作 Monitor 门禁，也不当作绿**；需单独审计该 UI lab 的进程枚举/PID 复用与树上限假设。
+2. **`um-monitor-service-release.yml` 未运行**：无 tag、无 release、无发布构件；`lib/um-monitor-service-pin.sh` 保持 `unpublished`；默认下载路径端到端未运行（drill 用 `--release-dir` + 相同摘要/身份/pin 校验）。
+3. **默认切换 NOT RUN**：无真实主机 DARK→active；无 P6/quality 经单元的真实发布；无 traffic-export/journal opt-in（launcher 未提供参数，需另行评审的变更）。
+4. **真实主机 / Python→Go 真实 cutover** 未接触；cutover 只在 CI 的 fake Python unit 上演练。PR #146 仍 Draft；全部既有 HOLD 不变。
+
+### 29.8 本轮结束时状态
+
+`UM-G2-B B3 IN PROGRESS`：代码 HEAD `1f8d3053`（tree `0b82d4d9…`）上 Service Qualification push run `51291464103` **4/4 job success**：install lab 142/142 + 四套 41/0；systemd lab 12/12 + 41/0；business-e2e 22/22；service pass。B3-H 首审 FAIL 的 5 MAJOR/6 MINOR 全部修复并有回归演练；复审结论见 §29.6。仍缺：tag release、真实主机与默认切换（NOT RUN）、质量接收 Windows 冻结 EXE UI lab 的既有不稳定性（与 Monitor 无关、未当作绿）。

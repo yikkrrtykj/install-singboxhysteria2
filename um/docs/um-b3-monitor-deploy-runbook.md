@@ -64,10 +64,13 @@ the pin says `published` with real digests. A publish sequence is:
    identities (qemu for arm64), re-proves identity from outside the build, verifies
    `SHA256SUMS`, and publishes a **pre-release** (never Latest). It does not edit the
    pin.
-3. The workflow's Step Summary prints the real digests. Paste them into
-   `lib/um-monitor-service-pin.sh` in the follow-up Integration Commit, set
-   `PIN_STATE="published"`, `PIN_VERSION`, `PIN_BASE_URL`, `PIN_SHA256_AMD64`,
-   `PIN_SHA256_ARM64`. That edit is reviewed source.
+3. The workflow's Step Summary prints the pin block. Paste **all six** values into
+   `lib/um-monitor-service-pin.sh` in the follow-up Integration Commit:
+   `PIN_STATE="published"`, `PIN_VERSION`, `PIN_COMMIT` (40-hex commit),
+   `PIN_TREE` (40-hex tree), `PIN_BASE_URL`, `PIN_SHA256_AMD64`, `PIN_SHA256_ARM64`
+   (and the arm64 digest only if that arch was published). The installer requires
+   `PIN_COMMIT`/`PIN_TREE` for a published pin and compares them to the binary's own
+   `source_commit`/`source_tree`. That edit is reviewed source.
 
 At install/upgrade time the order is: pin shape/state → download (or `--release-dir`)
 → SHA-256 vs pin → `artifact.json` schema/component/class/version/digest (when a
@@ -82,7 +85,8 @@ Source binding from the default (URL) path: the digest is the anchor; commit/tre
 verified against the reviewed pin, so the binary cannot merely *claim* some other
 source. The artifact manifest itself is not downloaded on that path (it is only
 cross-checked when a release directory carries it); the pin is the reviewed trust
-anchor. The pin's State Summary block from the release workflow prints all four values.
+anchor. The pin's summary block from the release workflow prints every value to paste
+(state, version, commit, tree, base URL and both digests).
 
 ## 3. Install (fresh host or Python → Go cutover)
 
@@ -130,7 +134,12 @@ data root is `sboxweb:sboxweb 0700`; `systemctl stop` exits 0 (`ExecMainStatus=0
 with no surviving process; restart comes back healthy.
 
 If any step fails: `sudo bash um/deploy/linux/install-monitor-service.sh uninstall`
-(keeps data) and investigate; do not "observe a sick host".
+(keeps data) and investigate; do not "observe a sick host". **Exception — a failed
+`--cutover-from-python` install:** the old Python unit has already been stopped and
+`saved at /var/lib/um-monitor-service-install/python-unit.backup`. `uninstall` removes
+that state directory (including the backup). Before uninstalling after a failed
+cutover, copy the backup somewhere safe and restore the old unit from it; a failed
+cutover is not auto-reversed by the installer (it has no running Python to roll back to).
 
 **Python → Go cutover details.** A host coming from monitor-v2 has an unmanaged
 `/etc/systemd/system/singbox-monitor.service` (and often an active Python process). The
@@ -204,7 +213,10 @@ config. `uninstall --purge-state` removes `/var/lib/singbox-monitor` and
 - History is never downgraded in place. The install/upgrade/rollback commands never
   edit or delete the database. Rolling back to a release that understands schema 5 is
   safe (the CI drill asserts the same inode/integrity/schema across upgrade, both
-  failed-upgrade restores, rollback and a cutover).
+  failed-upgrade restores and rollback; for the Python cutover it asserts the
+  `diagnostics/history.sqlite3` path, integrity and schema 5 and that the data root
+  survives uninstall, not a pre-cutover inode because the database is first created by
+  rc.1 after the cutover phase).
 - If an operator must restore an older history file, stop the unit, restore the whole
   `/var/lib/singbox-monitor` from the root-only pre-upgrade backup, verify with the
   Python oracle (`inspect`: v5, `PRAGMA integrity_check=ok`, no `-journal`/`-wal`
@@ -284,3 +296,15 @@ Verified in real CI (see checkpoint §29 for runs/artifacts):
   covered by `tests/test-release-binding.sh` (native engine target recorded as
   version_executed; rendered notes contain no over-escaped backticks), run in
   `shell-tests`.
+
+- Known residual edge (B3-H re-review N1, MINOR): if an upgrade gets as far as starting
+  the new release and then fails while rotating the rollback slot or writing the state
+  file, the installer restores the *running* previous release, but the `previous` slot
+  in `state.json` can name a release whose backups were already rotated. A later
+  `rollback` could then refuse on a missing slot or reinstall the same version. This
+  requires an already-failing upgrade; normal paths and the injected failure drills
+  are unaffected, no data is lost. To be hardened in the follow-up (stage the old
+  `.prev` until the state write commits).
+- The lab's pass messages say "34 checks" in a few places; the suite now performs 41
+  checks (all eight P6 routes + the probes token). The reports (`monitor-systemd-http.json`
+  `checks` count, `failures: 0`) are authoritative; the message text is cosmetic.

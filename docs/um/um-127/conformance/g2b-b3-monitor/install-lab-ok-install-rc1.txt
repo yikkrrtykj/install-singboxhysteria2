@@ -1,0 +1,6 @@
+[monitor-install] candidate digest matches the pin (c5be7eefd42aa4c56d9aa44bef5795990b2b551edcae3d98a7dcf81910d7aad1)
+[monitor-install] binary identity verified against the pin: 0.10.0-rc.1 commit 1f8d305370a4 tree 0b82d4d92374
+[monitor-install] static shell matches lib/um-monitor-service-static.sha256
+[monitor-install] installed files; credentials are NOT written by this installer (kept as they are)
+[monitor-install] singbox-monitor.service active and healthy as the installed Go binary (DARK by default)
+[monitor-install] installed um-monitor-service 0.10.0-rc.1

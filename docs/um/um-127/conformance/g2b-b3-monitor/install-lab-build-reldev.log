@@ -1,0 +1,5 @@
+[release] source-bound: commit=1f8d305370a4875924a0c0ccf77e2a8d345b8b74 tree=0b82d4d92374323809c1302bc2bd596d4436255c tag=none worktree=clean
+[release] version=0.10.0-rc.1 commit=1f8d305370a4875924a0c0ccf77e2a8d345b8b74 targets=linux/amd64
+[release] building um-monitor-service-0.10.0-rc.1-linux-amd64 from ./cmd/um-monitor-service
+[release] linux/amd64 build identity verified by executing it
+[release] wrote /home/runner/work/_temp/um-monitor-install-lab/reldev, /home/runner/work/_temp/um-monitor-install-lab/reldev/SHA256SUMS, artifact.json (1 artifacts, source-bound to 1f8d305370a4875924a0c0ccf77e2a8d345b8b74)

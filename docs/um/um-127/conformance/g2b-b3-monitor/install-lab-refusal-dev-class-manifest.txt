@@ -1,0 +1,2 @@
+[monitor-install] candidate digest matches the pin (2f0639d56e8d61c9b3920556526707d56ae08e7e7c264c65f57bae7afd514daf)
+install-monitor-service: artifact.json class is not release: dev artifacts are not installable
