@@ -16,7 +16,7 @@
   a separate reviewed change; go.mod, CI and this ADR must move together.
 - `-trimpath` is required for builds; CI records the Go version in the job log.
 
-**2026-12-13 bump `1.27.4` → `1.27.5`.** `govulncheck` (same pinned tool
+**2026-12-18 bump `1.27.4` → `1.27.5`** (the advisories were first seen on 2026-12-13 at `aa2e6f75`; the bump is `651d12e8`). `govulncheck` (same pinned tool
 `v1.10.0`, same dependency graph) reported 4 called standard-library advisories
 on the previous pin, all fixed in Go 1.27.5:
 

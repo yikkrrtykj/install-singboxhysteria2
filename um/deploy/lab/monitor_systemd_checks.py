@@ -264,10 +264,12 @@ def main():
     c.check("timeline reports history.enabled=true",
             isinstance(history, dict) and history.get("enabled") is True,
             "history=%r" % (history,))
-    c.check("timeline reports probes DARK (target_file_absent)",
-            isinstance(timeline.get("probes"), dict) and
-            timeline["probes"].get("enabled") is False,
-            "probes=%r" % (timeline.get("probes"),))
+    probes = timeline.get("probes")
+    c.check("timeline reports probes DARK (enabled=false, startup target_file_absent, 0 cycles)",
+            isinstance(probes, dict) and probes.get("enabled") is False and
+            probes.get("startup_error") == "target_file_absent" and
+            int(probes.get("cycles_completed") or 0) == 0,
+            "probes=%r" % (probes,))
     c.responses["timeline_history"] = history or {}
 
     # ---- DARK remote ingest ---------------------------------------------------
@@ -276,26 +278,44 @@ def main():
     c.check("DARK remote ingest is plain 404", status == 404,
             "status=%s body=%r" % (status, raw[:200]))
 
-    # ---- P6 is closed (no root-owned authority has been published) -----------
-    status, _headers, raw = request(
-        port, "POST", "/api/v1/clients/probes/list", {"name": "lab-device"},
-        cookie=cookie, csrf=csrf)
-    refusal = json_of(raw) if raw else None
-    code = ""
-    if isinstance(refusal, dict):
-        error = refusal.get("error")
-        if isinstance(error, dict) and isinstance(error.get("code"), str):
-            code = error["code"]
-        elif isinstance(refusal.get("code"), str):
-            code = refusal["code"]
-    # With the packaged unit the sbox-cm socket is named but the daemon is
-    # DARK/inactive, so the honest closed answer is either the helper-unreachable
-    # 503 (code e3_unavailable) or an E_P6_* refusal -- never a 200 success.
-    p6_closed = code.startswith("E_P6_") or code == "e3_unavailable"
-    c.check("DARK P6 probe.list is a closed refusal (E_P6_* / e3_unavailable), not success",
-            status != 200 and p6_closed,
-            "status=%s code=%r body=%r" % (status, code, raw[:240]))
-    c.responses["p6_probe_list"] = {"status": status, "code": code}
+    # ---- ALL EIGHT P6 routes are closed (no root-owned authority published) ----
+    # With the packaged unit the sbox-cm socket is named but the daemon is DARK/inactive,
+    # so the honest closed answer is either the helper-unreachable 503 (code
+    # e3_unavailable) or an E_P6_* refusal -- never a 200 success. Each body is a valid
+    # minimum request shape so the refusal is the DARK gate's, not a schema error...
+    # which is itself a closed refusal, so any non-200 closed code of the two closed
+    # vocabularies is accepted; a 200/302 or an unclassified error is not.
+    p6_bodies = {
+        "/api/v1/clients/probes/list":    {"name": "lab-device"},
+        "/api/v1/clients/probes/enroll":  {"name": "lab-device", "device": "lab-device",
+                                           "site_label": "lab site", "path_label": "lab path"},
+        "/api/v1/clients/probes/revoke":  {"name": "lab-device", "device": "lab-device",
+                                           "probe_id": "lab-probe-1"},
+        "/api/v1/clients/probes/resume":  {"name": "lab-device", "device": "lab-device"},
+        "/api/v1/clients/bundle":         {"name": "lab-device", "device": "lab-device"},
+        "/api/v1/clients/windows":        {},
+        "/api/v1/clients/windows-bundle": {"name": "lab-device", "device": "lab-device"},
+        "/api/v1/clients/quality-bundle": {"name": "lab-device", "device": "lab-device"},
+    }
+    p6_results = {}
+    for route, body in p6_bodies.items():
+        status, _headers, raw = request(port, "POST", route, body,
+                                        cookie=cookie, csrf=csrf)
+        refusal = json_of(raw) if raw else None
+        code = ""
+        if isinstance(refusal, dict):
+            error = refusal.get("error")
+            if isinstance(error, dict) and isinstance(error.get("code"), str):
+                code = error["code"]
+            elif isinstance(refusal.get("code"), str):
+                code = refusal["code"]
+        closed = status != 200 and (code.startswith("E_P6_") or
+                                    code in ("e3_unavailable", "result_unknown"))
+        c.check("DARK P6 %s is a closed refusal (E_P6_* / e3_unavailable), not success"
+                % route.split("/clients/", 1)[-1],
+                closed, "status=%s code=%r body=%r" % (status, code, raw[:200]))
+        p6_results[route] = {"status": status, "code": code}
+    c.responses["p6_routes"] = p6_results
 
     # ---- the static shell is served from the released directory --------------
     for route, name in (("/", "index.html"), ("/static/app.js", "app.js"),

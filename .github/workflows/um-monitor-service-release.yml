@@ -303,8 +303,11 @@ jobs:
             echo '```'
             echo 'SBXCM_UM_MONITOR_SERVICE_PIN_STATE="published"'
             echo "SBXCM_UM_MONITOR_SERVICE_PIN_VERSION=\"${VERSION}\""
+            echo "SBXCM_UM_MONITOR_SERVICE_PIN_BASE_URL=\"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG\""
             echo "SBXCM_UM_MONITOR_SERVICE_PIN_SHA256_AMD64=\"$AMD64\""
             echo "SBXCM_UM_MONITOR_SERVICE_PIN_SHA256_ARM64=\"$ARM64\""
+            echo "SBXCM_UM_MONITOR_SERVICE_PIN_COMMIT=\"$COMMIT\""
+            echo "SBXCM_UM_MONITOR_SERVICE_PIN_TREE=\"$TREE\""
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

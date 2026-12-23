@@ -41,9 +41,9 @@ component="$(jq -r '.component // "um-config-txn"' "$MANIFEST")"
 case "$component" in
     um-config-txn)
         ROLE="the Go engine behind the server-config transaction and the read paths in
-\\\`lib/client-management.sh\\\`" ;;
+\`lib/client-management.sh\`" ;;
     um-monitor-service)
-        ROLE="the Go Monitor service that replaces \\\`monitor-v2/webapp.py serve\\\` as the
+        ROLE="the Go Monitor service that replaces \`monitor-v2/webapp.py serve\` as the
 process the deployment starts" ;;
     *)
         printf '[notes] manifest names unknown component %s\n' "$component" >&2; exit 1 ;;
@@ -62,8 +62,8 @@ cat <<EOF
 # ${component} ${version}
 
 **This is a COMPONENT pre-release, not a product release.** It ships one binary —
-\\\`${component}\\\`, ${ROLE}. It is published as a GitHub **pre-release** and is
-deliberately **not** the repository's \\\`Latest\\\` release, because the product itself is
+\`${component}\`, ${ROLE}. It is published as a GitHub **pre-release** and is
+deliberately **not** the repository's \`Latest\` release, because the product itself is
 still on production hold and nothing here authorises a deployment.
 
 EOF

@@ -22,6 +22,8 @@ on:
   push:
     paths:
       - 'um/**'
+      - 'monitor-v2/web/static/**'
+      - 'monitor-v2/VERSION'
       - 'monitor-v2/web/auth.py'
       - 'monitor-v2/web/access.py'
       - 'monitor-v2/p6_artifact.py'
@@ -35,6 +37,8 @@ on:
   pull_request:
     paths:
       - 'um/**'
+      - 'monitor-v2/web/static/**'
+      - 'monitor-v2/VERSION'
       - 'monitor-v2/web/auth.py'
       - 'monitor-v2/web/access.py'
       - 'monitor-v2/p6_artifact.py'

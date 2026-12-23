@@ -70,12 +70,19 @@ the pin says `published` with real digests. A publish sequence is:
    `PIN_SHA256_ARM64`. That edit is reviewed source.
 
 At install/upgrade time the order is: pin shape/state → download (or `--release-dir`)
-→ SHA-256 vs pin → `artifact.json` schema/component/class/version/digest (when
-present) → ONLY THEN execute `--version` and compare component, version, goos/arch,
-build_class, source commit, source tree, toolchain → static shell vs
-`lib/um-monitor-service-static.sha256` → mutate files. An unpublished pin, wrong
-digest, dev-class manifest or tampered static file is refused **before any file is
-installed** and before any candidate byte is executed.
+→ SHA-256 vs pin → `artifact.json` schema/component/class/version/digest (when a
+release directory carries one) → ONLY THEN execute `--version` and compare component,
+version, goos/arch, build_class, and source commit/tree against the **reviewed pin**
+(`PIN_COMMIT`/`PIN_TREE`; with `--release-dir` also the manifest's commit/tree/toolchain)
+→ static shell vs `lib/um-monitor-service-static.sha256` → mutate files. An unpublished
+pin, wrong digest, dev-class manifest or tampered static file is refused **before any
+file is installed** and before any candidate byte is executed.
+
+Source binding from the default (URL) path: the digest is the anchor; commit/tree are
+verified against the reviewed pin, so the binary cannot merely *claim* some other
+source. The artifact manifest itself is not downloaded on that path (it is only
+cross-checked when a release directory carries it); the pin is the reviewed trust
+anchor. The pin's State Summary block from the release workflow prints all four values.
 
 ## 3. Install (fresh host or Python → Go cutover)
 
@@ -84,17 +91,22 @@ holds the Python history) and `/etc/singbox-monitor` if present; keep `sing-box`
 untouched; `singbox_api DISABLED`.
 
 ```bash
-# 1. verify the reviewed source and pin state
-sudo lib/um-monitor-service-pin.sh 2>/dev/null || true   # data only; read the file
-grep -E '^SBXCM_UM_MONITOR_SERVICE_PIN_(STATE|VERSION|BASE_URL|SHA256)' lib/um-monitor-service-pin.sh
+# 1. read the reviewed source and pin state (the pin is DATA ONLY — never executed)
+grep -E '^SBXCM_UM_MONITOR_SERVICE_PIN_(STATE|VERSION|COMMIT|TREE|BASE_URL|SHA256)' \
+  lib/um-monitor-service-pin.sh
 
 # 2. (fresh host only) write credentials with the Python oracle — installer never does
 #    e.g. sudo python3 monitor-v2/webapp.py setup --data-dir /var/lib/singbox-monitor
 #    or: AuthStore(data_dir).set_password(...) + AccessPolicy(data_dir).add('127.0.0.1')
 #    On a Python cutover host the files already exist; do not rewrite them.
 
-# 3. install (DARK; starts the unit)
+# 3a. fresh host: install (DARK; starts the unit)
 sudo bash um/deploy/linux/install-monitor-service.sh install
+
+# 3b. Python -> Go cutover on a host with an existing hand-managed/Python
+#     singbox-monitor.service: the plain install REFUSES to overwrite an unmanaged
+#     unit. The explicit opt-in stops that unit, saves its unit file and adopts it:
+sudo bash um/deploy/linux/install-monitor-service.sh install --cutover-from-python
 
 # 4. inspect
 sudo systemctl status singbox-monitor.service --no-pager
@@ -110,6 +122,8 @@ tracker document (`snapshot_version`, `web_status`, `batch_count`, ...) and not 
 pyval dump; `/api/v1/stream` gives `retry:` + `event: snapshot`; timeline reports
 `history.enabled:true` and probes DARK; `POST /api/v1/remote-probes/ingest` is 404;
 P6 routes are closed refusals; static shell bytes equal the reviewed manifest;
+ALL EIGHT P6 routes are closed refusals (`E_P6_*` or helper-unreachable
+`e3_unavailable`; `probes.enabled:false` with `startup_error:"target_file_absent"`);
 history DB at `/var/lib/singbox-monitor/diagnostics/history.sqlite3` with
 `PRAGMA integrity_check=ok` and `schema_version=5`, no second DB at the data-root;
 data root is `sboxweb:sboxweb 0700`; `systemctl stop` exits 0 (`ExecMainStatus=0`)
@@ -117,6 +131,27 @@ with no surviving process; restart comes back healthy.
 
 If any step fails: `sudo bash um/deploy/linux/install-monitor-service.sh uninstall`
 (keeps data) and investigate; do not "observe a sick host".
+
+**Python → Go cutover details.** A host coming from monitor-v2 has an unmanaged
+`/etc/systemd/system/singbox-monitor.service` (and often an active Python process). The
+installer refuses an unmanaged unit on a plain `install`. With `--cutover-from-python`:
+
+1. It refuses first if the data root is not `sboxweb:sboxweb 0700` (existing Python
+   installs are expected to use the service user; do not rewrite the credentials).
+2. Saves the old unit verbatim at
+   `/var/lib/um-monitor-service-install/python-unit.backup`, stops the old unit if
+   active, then installs the Go release and starts the unit.
+3. Success requires the running unit's `MainPID` executable to be the installed Go
+   binary **and** `/api/v1/session` to be healthy. This is the guard that prevents a
+   still-running Python process (whose `/api/v1/session` answers the same
+   `authenticated:false, monitor_running:true`) from being mistaken for the Go service.
+4. State records `cutover_from: "python"`. There is no Go rollback slot for a cutover,
+   so `rollback` refuses with a message pointing at the saved unit. **Switching back to
+   Python is a manual restore:** stop `singbox-monitor.service`, copy
+   `python-unit.backup` back to `/etc/systemd/system/singbox-monitor.service`,
+   `systemctl daemon-reload && systemctl start singbox-monitor.service`. The data root,
+   credentials and the shared `diagnostics/history.sqlite3` were not modified by the
+   cutover (schema stays 5, which monitor-v2 also reads).
 
 ## 4. Upgrade and rollback
 
@@ -127,25 +162,38 @@ sudo bash um/deploy/linux/install-monitor-service.sh upgrade
 - Refuses when not installed, refuses an older version (use rollback), refuses the
   same version, refuses an unpublished pin or any digest/identity/static mismatch
   before touching the host.
-- Stops only `singbox-monitor.service`; stages the current binary/static/unit in the
-  pending slot; installs launcher/static/binary/unit in that order; starts the unit
-  and requires `/api/v1/session` healthy.
-- **Any failure after staging** (a file step, the start, the health probe) restores the
-  staged previous release, restarts it, and exits non-zero. The rollback slot is not
-  consumed by a failed upgrade.
-- On success the staged copy becomes the rollback slot (`.prev` files); the data root,
-  credentials and history DB are not touched; state file records `installed` and
-  `previous`.
+- Version order is **SemVer 2.0.0 precedence**, not `sort -V`: `0.10.0-rc.N` is older
+  than `0.10.0` (so an rc.N → final upgrade is accepted and a final → rc.N upgrade is
+  refused as a downgrade). Equal versions are refused as already installed.
+- Stops only `singbox-monitor.service`; stages the current **binary, launcher, static
+  tree and unit** in the pending slot; installs launcher/static/binary/unit in that
+  order; starts the unit and requires the unit's MainPID executable to be the installed
+  Go binary and `/api/v1/session` to be healthy.
+- **Any failure after staging** — a file step, the start, or the health probe — restores
+  the staged previous release (numbers, launcher, static, unit), restarts it and exits
+  non-zero. The rollback slot is not consumed by a failed upgrade. The launcher is
+  staged too because an older binary must never be left running under a newer launcher
+  that passes flags it does not know.
+- On success the staged copy becomes the rollback slot (`.prev` files for binary,
+  launcher, static tree and unit); the data root, credentials and history DB are not
+  touched; the state file records `installed` and `previous` (and preserves
+  `cutover_from`).
+- If the rollback slot cannot be rotated, or the new state cannot be written, the
+  upgrade is itself rolled back to the previous release rather than left half-recorded.
+  A restore that cannot complete keeps the pending copy
+  (`/var/lib/um-monitor-service-install/pending`) and says so; it does not claim success.
 
 ```bash
 sudo bash um/deploy/linux/install-monitor-service.sh rollback
 ```
 
-Restores the previous slot (binary + static tree + unit), restarts, requires health,
-clears the previous slot. Data root and schema untouched. If there is no previous slot
-it refuses. A rollback to a release that cannot read the current schema cannot be
-performed by this installer (schema is never downgraded); restore the whole data root
-from the pre-upgrade backup instead (see §5).
+Restores the previous slot (binary + launcher + static tree + unit), restarts, requires
+the MainPID executable to be the installed binary and session healthy, then clears the
+previous slot. Data root and schema untouched. If there is no previous slot it refuses
+(for a Python cutover it points at the manual unit restore above). A rollback to a
+release that cannot read the current schema cannot be performed by this installer
+(schema is never downgraded); restore the whole data root from the pre-upgrade backup
+instead (see §5).
 
 `uninstall` removes unit/binary/launcher/static/state and **keeps** the data root and
 config. `uninstall --purge-state` removes `/var/lib/singbox-monitor` and
@@ -155,8 +203,8 @@ config. `uninstall --purge-state` removes `/var/lib/singbox-monitor` and
 
 - History is never downgraded in place. The install/upgrade/rollback commands never
   edit or delete the database. Rolling back to a release that understands schema 5 is
-  safe (the CI drill asserts the same inode/integrity/schema across upgrade,
-  failed-upgrade restore and rollback).
+  safe (the CI drill asserts the same inode/integrity/schema across upgrade, both
+  failed-upgrade restores, rollback and a cutover).
 - If an operator must restore an older history file, stop the unit, restore the whole
   `/var/lib/singbox-monitor` from the root-only pre-upgrade backup, verify with the
   Python oracle (`inspect`: v5, `PRAGMA integrity_check=ok`, no `-journal`/`-wal`
@@ -207,11 +255,17 @@ Python runtime during the B3 window).
 ## 7. What is verified and what is not
 
 Verified in real CI (see checkpoint §29 for runs/artifacts):
-- real systemd unit start/stop/restart as sboxweb with the DARK HTTP/disk suite;
+- real systemd unit start/stop/restart as sboxweb with the DARK HTTP/disk suite
+  (session, login, snapshot, SSE, timeline, all eight P6 routes closed, static bytes);
 - real installer refusals (non-root, unpublished, bad digest not executed, dev
-  manifest, tampered static, absent upgrade, downgrade), install, upgrade, automatic
-  restore after a failed file-install phase, manual rollback, uninstall/purge — with
-  release-class artifacts built from the checkout and real Python-oracle credentials;
+  manifest, tampered static, absent upgrade, downgrade, unmanaged unit without the
+  cutover flag, cutover flag without a unit); explicit Python → Go cutover over an
+  ACTIVE unmanaged unit whose session endpoint imitates Python; install, upgrade,
+  automatic restore after a failed file-install phase AND after a failed start phase
+  (broken launcher), manual rollback restoring the previous release's own launcher /
+  static / unit copies, rc.N → final accepted, final → rc.N refused, uninstall/purge —
+  with release-class artifacts built from the checkout and real Python-oracle
+  credentials;
 - real release workflow code paths: build-identity tests in Go; **the tag-triggered
   release workflow has not run** (no tag, no release, no artifact; pin stays
   unpublished);
@@ -219,3 +273,14 @@ Verified in real CI (see checkpoint §29 for runs/artifacts):
   host, actual P6/quality publication through the unit, traffic-export/journal
   opt-in, the default switch itself, and the symlink/tamper cases a compromised root
   could create on the host (out of the installer's threat model: it runs as root).
+
+- Failure injection granularity (honest): the drill injects a failure at the first
+  file-install step and a failure at the start phase; it does not separately inject a
+  failure at each intermediate install_static / install_binary / install_unit step or
+  a start-fails-but-binary-is-right health-probe timeout. Those paths share the same
+  guarded `apply_release_files && start_unit && wait_healthy` condition and the same
+  pending-restore code.
+- `release-notes.sh` / `build-release.sh` regressions found by the B3-H review are
+  covered by `tests/test-release-binding.sh` (native engine target recorded as
+  version_executed; rendered notes contain no over-escaped backticks), run in
+  `shell-tests`.

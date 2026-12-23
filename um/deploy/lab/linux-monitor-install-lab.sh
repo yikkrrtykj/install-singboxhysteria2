@@ -1,24 +1,38 @@
 #!/usr/bin/env bash
-# UM-G2-B B3: REAL install / upgrade / rollback drill for `um-monitor-service`.
+# UM-G2-B B3: REAL install / cutover / upgrade / rollback drill for `um-monitor-service`.
 #
-# Runs only on a disposable ubuntu-24.04 CI runner (root via sudo). It builds three
-# RELEASE-CLASS component artifacts (rc.1, rc.2, rc.3) from the checkout, writes test
-# pin files with the real digests, and drives the real `install-monitor-service.sh`
-# against the real systemd unit and a real Python-oracle credential store.
+# Runs only on a disposable ubuntu-24.04 CI runner (root via sudo). It builds four
+# RELEASE-CLASS component artifacts (0.10.0-rc.1, rc.2, rc.3 and final 0.10.0) from the
+# checkout, writes test pin files with the real digests + source commit/tree, and drives
+# the real `install-monitor-service.sh` against the real systemd unit and a real
+# Python-oracle credential store.
 #
 # What this proves:
 #   * refusals before any mutation: non-root; unpublished pin; digest mismatch (bytes
 #     NOT executed); dev-class manifest; tampered static shell; upgrade when absent;
-#     downgrade attempt;
-#   * install: verified release binary + static + unit land at canonical paths;
-#     identity is the pinned release; unit runs as sboxweb; DARK HTTP surface answers
-#     (oracle checks reused); history lives at <data-dir>/diagnostics;
-#   * upgrade rc.1 -> rc.2: new binary identity, previous recorded, data root and
-#     history database untouched (same inode, schema 5, credentials unchanged);
-#   * automatic rollback: a file-install failure during an upgrade (launcher source
-#     removed for the duration of that call) restores the previous release and brings
-#     it back active -- state still says rc.2;
-#   * manual rollback: rc.2 -> rc.1, data untouched;
+#     unmanaged existing unit without the explicit flag; --cutover-from-python with no
+#     unit to adopt;
+#   * Python -> Go cutover with an ACTIVE unmanaged unit whose session endpoint imitates
+#     the Python runtime (authenticated:false, monitor_running:true): refused implicitly,
+#     then adopted with --cutover-from-python -- old unit stopped and saved, MainPID of
+#     the running unit proven to be the installed Go binary, full DARK HTTP suite on the
+#     Go service, cutover_from recorded, rollback to Python refused with the manual
+#     restore hint;
+#   * install rc.1: verified release binary + launcher + static + unit at canonical
+#     paths; identity is the pinned release (version, commit, tree); unit runs as
+#     sboxweb; full DARK HTTP/disk suite; history at <data-dir>/diagnostics;
+#   * upgrade rc.1 -> rc.2: new binary identity, previous recorded, data root, auth.json
+#     and the history file untouched (same inode/schema); launcher/static/unit replaced
+#     by the new release's copies (rc.1's installed copies carried markers);
+#   * failed upgrade at the FILE-INSTALL phase (launcher source missing): saved
+#     binary/launcher/static/unit restored, rc.2 active, state stays rc.2/previous rc.1;
+#   * failed upgrade at the START phase (launcher installed but exits non-zero): after
+#     the unit fails to start/become healthy as the Go binary, the staged rc.2 files
+#     (including the launcher) are restored and rc.2 comes back healthy;
+#   * manual rollback rc.2 -> rc.1 restores the MARKED rc.1 binary/launcher/static/unit
+#     from the previous slot (not the identical-looking current tree), data untouched;
+#   * SemVer precedence: rc.1 -> final 0.10.0 is accepted; final 0.10.0 -> rc.2 is
+#     refused as older; rollback final -> rc.1 works;
 #   * uninstall keeps data; uninstall --purge-state removes it.
 #
 # Env: MONITOR_INSTALL_WORK (scratch), MONITOR_INSTALL_ARTIFACTS (uploaded evidence).
@@ -29,7 +43,9 @@ ARTIFACTS="${MONITOR_INSTALL_ARTIFACTS:-${RUNNER_TEMP:-/tmp}/um-monitor-install-
 REPO="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
 INSTALLER="$REPO/um/deploy/linux/install-monitor-service.sh"
 LAUNCHER="$REPO/um/deploy/linux/um-monitor-service-run"
+UNIT_SRC="$REPO/um/deploy/linux/singbox-monitor.service"
 STATIC_SRC="$REPO/monitor-v2/web/static"
+STATIC_MANIFEST="$REPO/lib/um-monitor-service-static.sha256"
 DATA_DIR="/var/lib/singbox-monitor"
 CONF_DIR="/etc/singbox-monitor"
 STATIC_PARENT="/usr/local/share/singbox-monitor"
@@ -37,10 +53,12 @@ BIN_DEST="/usr/local/libexec/um-monitor-service"
 RUN_DEST="/usr/local/libexec/um-monitor-service-run"
 UNIT_DEST="/etc/systemd/system/singbox-monitor.service"
 BIN_BACKUP="$BIN_DEST.prev"
+RUN_BACKUP="$RUN_DEST.prev"
 UNIT_BACKUP="/etc/systemd/system/singbox-monitor.service.prev"
-UNIT_NAME="singbox-monitor.service"
 STATE_DIR="/var/lib/um-monitor-service-install"
 STATE_FILE="$STATE_DIR/state.json"
+CUTOVER_UNIT_BACKUP="$STATE_DIR/python-unit.backup"
+UNIT_NAME="singbox-monitor.service"
 PORT=9191
 PASSWORD="g2b-b3-install-lab-2026"
 EXPECTED_VERSION="$(cat "$REPO/monitor-v2/VERSION" 2>/dev/null || echo 0.10.0)"
@@ -48,12 +66,15 @@ EXPECTED_VERSION="$(cat "$REPO/monitor-v2/VERSION" 2>/dev/null || echo 0.10.0)"
 V1="0.10.0-rc.1"
 V2="0.10.0-rc.2"
 V3="0.10.0-rc.3"
+VF="0.10.0"
 
 PASS=0
 FAIL=0
 CREATED_USER=0
 CREATED_GROUP=0
 LAUNCHER_MOVED=0
+BROKEN_LAUNCHER=0
+LAUNCHER_ORIG="$ROOT/launcher.orig"
 
 pass() { PASS=$((PASS + 1)); printf '  PASS %s\n' "$*"; }
 fail() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$*"; }
@@ -83,8 +104,12 @@ cleanup() {
         mv -f -- "$LAUNCHER.moved-aside" "$LAUNCHER"
         LAUNCHER_MOVED=0
     fi
+    if [ "$BROKEN_LAUNCHER" = 1 ] && [ -f "$LAUNCHER_ORIG" ]; then
+        cp -p -- "$LAUNCHER_ORIG" "$LAUNCHER"
+        BROKEN_LAUNCHER=0
+    fi
     systemctl disable --now "$UNIT_NAME" >/dev/null 2>&1
-    rm -f -- "$UNIT_DEST" "$UNIT_BACKUP" "$BIN_DEST" "$BIN_BACKUP" "$RUN_DEST"
+    rm -f -- "$UNIT_DEST" "$UNIT_BACKUP" "$BIN_DEST" "$BIN_BACKUP" "$RUN_DEST" "$RUN_BACKUP"
     rm -rf -- "$STATIC_PARENT" "$STATE_DIR" "$DATA_DIR" "$CONF_DIR"
     if [ "$CREATED_USER" = 1 ]; then userdel sboxweb >/dev/null 2>&1; fi
     if [ "$CREATED_GROUP" = 1 ]; then groupdel sboxweb >/dev/null 2>&1; fi
@@ -120,7 +145,7 @@ expect_ok() { # <name> <cmd...>
         pass "$name (exit 0)"
         return 0
     fi
-    fail "$name failed (exit $rc): $(tail -6 "$out" | tr '\n' ' ' | cut -c1-900)"
+    fail "$name failed (exit $rc): $(tail -8 "$out" | tr '\n' ' ' | cut -c1-1200)"
     return 1
 }
 
@@ -132,59 +157,71 @@ session_ok() {
     body="$(curl -fsS --max-time 4 "http://127.0.0.1:$PORT/api/v1/session" 2>/dev/null || true)"
     printf '%s' "$body" | jq -e '.monitor_running == true and .authenticated == false and .history_enabled == true' >/dev/null 2>&1
 }
+manifest_sha() { awk -v n="$1" '$2==n {print $1}' "$STATIC_MANIFEST"; }
+mainpid_exe() { readlink -f "/proc/$(systemctl show -p MainPID --value "$UNIT_NAME")/exe" 2>/dev/null || true; }
+run_http_suite() { # <subdir>
+    mkdir -p "$ARTIFACTS/$1"
+    python3 "$REPO/um/deploy/lab/monitor_systemd_checks.py" \
+        --data-dir "$DATA_DIR" --static-dir "$STATIC_PARENT/static" \
+        --password "$PASSWORD" --port "$PORT" --expected-version "$EXPECTED_VERSION" \
+        --artifacts "$ARTIFACTS/$1"
+}
 
 mkdir -p "$ROOT" "$ARTIFACTS"
-trap 'report' EXIT
 
-echo "== build three release-class component artifacts from the checkout =="
-for spec in "1:$V1" "2:$V2" "3:$V3"; do
-    n="${spec%%:*}"; v="${spec#*:}"
-    out="$ROOT/rel$n"
+echo "== build release-class component artifacts from the checkout =="
+build_one() { # <outname> <version> <class>
+    local out="$ROOT/$1" v="$2" cls="$3"
     if ! ( cd "$REPO/um" && COMPONENT=um-monitor-service VERSION="$v" \
-            TARGETS="linux/amd64" ARTIFACT_CLASS=release OUT="$out" \
-            bash scripts/build-release.sh ) > "$ARTIFACTS/build-rel$n.log" 2>&1; then
-        die "build of $v failed: $(tail -12 "$ARTIFACTS/build-rel$n.log" | tr '\n' ' ')"
+            TARGETS="linux/amd64" ARTIFACT_CLASS="$cls" OUT="$out" \
+            bash scripts/build-release.sh ) > "$ARTIFACTS/build-$1.log" 2>&1; then
+        die "build of $v/$cls failed: $(tail -12 "$ARTIFACTS/build-$1.log" | tr '\n' ' ')"
     fi
-    art="$out/um-monitor-service-$v-linux-amd64"
-    [ -f "$art" ] || die "build produced no artifact for $v"
-    pass "built release-class $v artifact ($(stat -c %s "$art") bytes)"
-done
-# a dev-class build for the manifest-class refusal
-if ! ( cd "$REPO/um" && COMPONENT=um-monitor-service VERSION="$V1" \
-        TARGETS="linux/amd64" ARTIFACT_CLASS=dev OUT="$ROOT/reldev" \
-        bash scripts/build-release.sh ) > "$ARTIFACTS/build-reldev.log" 2>&1; then
-    die "dev-class build failed: $(tail -6 "$ARTIFACTS/build-reldev.log" | tr '\n' ' ')"
-fi
+    pass "built $cls artifact $v ($(stat -c %s "$out/um-monitor-service-$v-linux-amd64") bytes)"
+}
+build_one rel1 "$V1" release
+build_one rel2 "$V2" release
+build_one rel3 "$V3" release
+build_one relf "$VF" release
+build_one reldev "$V1" dev
 
 # ------------------------------------------------------------ test pins -----
-# A test pin is the reviewed-file shape the installer reads; the digests are the real
-# digests of the artifacts just built from the checkout.
-write_pin() { # <file> <state> <version> <sha>
+# A test pin is the reviewed-file shape the installer reads; the digests, commit and tree
+# are the real values of the artifacts just built from the checkout.
+HEAD_COMMIT="$(git -C "$REPO" rev-parse HEAD)"
+HEAD_TREE="$(git -C "$REPO" rev-parse 'HEAD^{tree}')"
+write_pin() { # <file> <state> <version> <sha> [commit] [tree]
     cat > "$1" <<EOF
 SBXCM_UM_MONITOR_SERVICE_PIN_STATE="$2"
 SBXCM_UM_MONITOR_SERVICE_PIN_VERSION="$3"
+SBXCM_UM_MONITOR_SERVICE_PIN_COMMIT="${5:-}"
+SBXCM_UM_MONITOR_SERVICE_PIN_TREE="${6:-}"
 SBXCM_UM_MONITOR_SERVICE_PIN_BASE_URL="https://invalid.example/unused-because-release-dir-is-given"
 SBXCM_UM_MONITOR_SERVICE_PIN_SHA256_AMD64="$4"
 SBXCM_UM_MONITOR_SERVICE_PIN_SHA256_ARM64=""
 EOF
     chmod 0644 "$1"
 }
-sha1="$(sha256sum "$ROOT/rel1/um-monitor-service-$V1-linux-amd64" | awk '{print $1}')"
-sha2="$(sha256sum "$ROOT/rel2/um-monitor-service-$V2-linux-amd64" | awk '{print $1}')"
-sha3="$(sha256sum "$ROOT/rel3/um-monitor-service-$V3-linux-amd64" | awk '{print $1}')"
-shadev="$(sha256sum "$ROOT/reldev/um-monitor-service-$V1-linux-amd64" | awk '{print $1}')"
+sha_of() { sha256sum "$1" | awk '{print $1}'; }
+sha1="$(sha_of "$ROOT/rel1/um-monitor-service-$V1-linux-amd64")"
+sha2="$(sha_of "$ROOT/rel2/um-monitor-service-$V2-linux-amd64")"
+sha3="$(sha_of "$ROOT/rel3/um-monitor-service-$V3-linux-amd64")"
+shaf="$(sha_of "$ROOT/relf/um-monitor-service-$VF-linux-amd64")"
+shadev="$(sha_of "$ROOT/reldev/um-monitor-service-$V1-linux-amd64")"
 PIN1="$ROOT/pin-rc1.sh"; PIN2="$ROOT/pin-rc2.sh"; PIN3="$ROOT/pin-rc3.sh"
-PINDEV="$ROOT/pin-dev.sh"; PINUNPUB="$ROOT/pin-unpublished.sh"; PINBAD="$ROOT/pin-bad.sh"
-write_pin "$PIN1" published "$V1" "$sha1"
-write_pin "$PIN2" published "$V2" "$sha2"
-write_pin "$PIN3" published "$V3" "$sha3"
-write_pin "$PINDEV" published "$V1" "$shadev"
+PINF="$ROOT/pin-final.sh"; PINDEV="$ROOT/pin-dev.sh"; PINUNPUB="$ROOT/pin-unpublished.sh"
+PINBAD="$ROOT/pin-bad.sh"
+write_pin "$PIN1" published "$V1" "$sha1" "$HEAD_COMMIT" "$HEAD_TREE"
+write_pin "$PIN2" published "$V2" "$sha2" "$HEAD_COMMIT" "$HEAD_TREE"
+write_pin "$PIN3" published "$V3" "$sha3" "$HEAD_COMMIT" "$HEAD_TREE"
+write_pin "$PINF" published "$VF" "$shaf" "$HEAD_COMMIT" "$HEAD_TREE"
+write_pin "$PINDEV" published "$V1" "$shadev" "$HEAD_COMMIT" "$HEAD_TREE"
 write_pin "$PINUNPUB" unpublished "" ""
-write_pin "$PINBAD" published "$V1" "$(printf '0%.0s' $(seq 1 64))"
-chmod 0644 "$PIN1" "$PIN2" "$PIN3" "$PINDEV" "$PINUNPUB" "$PINBAD"
-chmod 0755 "$ROOT" "$ROOT/rel1" "$ROOT/rel2" "$ROOT/rel3" "$ROOT/reldev"
+write_pin "$PINBAD" published "$V1" "$(printf '0%.0s' $(seq 1 64))" "$HEAD_COMMIT" "$HEAD_TREE"
+chmod 0644 "$PIN1" "$PIN2" "$PIN3" "$PINF" "$PINDEV" "$PINUNPUB" "$PINBAD"
+chmod 0755 "$ROOT" "$ROOT/rel1" "$ROOT/rel2" "$ROOT/rel3" "$ROOT/relf" "$ROOT/reldev"
 
-# A tampered static source: everything valid except app.js has one extra byte.
+# A tampered static source: everything valid except app.js has extra bytes.
 cp -a "$STATIC_SRC" "$ROOT/static-tampered"
 printf '\n/* tampered */\n' >> "$ROOT/static-tampered/app.js"
 chmod -R a+rX "$ROOT/static-tampered"
@@ -213,14 +250,11 @@ AccessPolicy(data_dir).add("127.0.0.1")
 PY
 chown sboxweb:sboxweb "$DATA_DIR/auth.json" "$DATA_DIR/access.json"
 chmod 0600 "$DATA_DIR/auth.json" "$DATA_DIR/access.json"
-AUTH_SHA_BEFORE="$(sha256sum "$DATA_DIR/auth.json" | awk '{print $1}')"
-ACCESS_SHA_BEFORE="$(sha256sum "$DATA_DIR/access.json" | awk '{print $1}')"
+AUTH_SHA_BEFORE="$(sha_of "$DATA_DIR/auth.json")"
+ACCESS_SHA_BEFORE="$(sha_of "$DATA_DIR/access.json")"
 
 # ------------------------------------------------------------ pre-install refusals
 echo "== refusals before any mutation =="
-# The checkout lives under /home/runner, which the non-root sboxweb user cannot
-# traverse; bash itself could not read the installer there (exit 126 in the first
-# drill run). Run a world-readable copy from /tmp for the root-refusal check.
 NR_DIR="$(mktemp -d /tmp/um-monitor-nonroot.XXXXXX)"
 cp -- "$INSTALLER" "$NR_DIR/installer.sh"; chmod 0755 "$NR_DIR" "$NR_DIR/installer.sh"
 runuser -u sboxweb -- env PATH="$PATH" bash "$NR_DIR/installer.sh" install \
@@ -264,6 +298,117 @@ expect_refusal "upgrade-not-installed" "not installed" \
     bash "$INSTALLER" upgrade --release-dir "$ROOT/rel2" --pin-file "$PIN2" \
     --static-source "$STATIC_SRC"
 
+expect_refusal "cutover-without-unit" "no existing" \
+    bash "$INSTALLER" install --cutover-from-python --release-dir "$ROOT/rel1" \
+    --pin-file "$PIN1" --static-source "$STATIC_SRC"
+[ ! -e "$BIN_DEST" ] && [ ! -e "$STATE_FILE" ] \
+    && pass "cutover flag with no existing unit installed nothing" \
+    || fail "cutover flag with no existing unit left files behind"
+
+# ------------------------------------------------------------ Python cutover --
+echo "== explicit Python -> Go cutover (active unmanaged unit) =="
+cat > "$ROOT/fake-python-monitor.py" <<'PY'
+# Stand-in for an ACTIVE monitor-v2 deployment during the cutover drill. It answers only
+# the shape an old process would: /api/v1/session returns authenticated:false and
+# monitor_running:true. That is exactly what the Go health probe checks, so without the
+# MainPID-is-the-installed-binary assertion the installer could report success while this
+# process kept serving on 9191.
+import http.server, json
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def do_GET(self):
+        if self.path == '/api/v1/session':
+            body = json.dumps({'authenticated': False, 'monitor_running': True,
+                               'password_configured': True}).encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(404)
+            self.end_headers()
+http.server.ThreadingHTTPServer(('127.0.0.1', 9191), Handler).serve_forever()
+PY
+chmod 0644 "$ROOT/fake-python-monitor.py"
+cat > "$UNIT_DEST" <<EOF
+[Unit]
+Description=fake python monitor for the cutover drill
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 $ROOT/fake-python-monitor.py
+Restart=no
+[Install]
+WantedBy=multi-user.target
+EOF
+chmod 0644 "$UNIT_DEST"
+systemctl daemon-reload
+systemctl start "$UNIT_NAME" || die "could not start the fake python unit"
+FAKE_OK=0
+for _ in $(seq 1 60); do
+    if curl -fsS --max-time 2 http://127.0.0.1:$PORT/api/v1/session 2>/dev/null \
+            | jq -e '.monitor_running == true and .authenticated == false' >/dev/null 2>&1; then
+        FAKE_OK=1; break
+    fi
+    sleep 0.25
+done
+[ "$FAKE_OK" = 1 ] && pass "fake Python-like unit is active and answers the session shape" \
+    || die "fake python unit never answered /api/v1/session"
+FAKE_PID="$(systemctl show -p MainPID --value "$UNIT_NAME")"
+FAKE_EXE="$(readlink -f "/proc/$FAKE_PID/exe" 2>/dev/null || true)"
+[ "$FAKE_EXE" != "$BIN_DEST" ] && pass "the pre-existing unit is running a non-Go executable ($FAKE_EXE)" \
+    || fail "fake pre-existing unit executable unexpectedly equals BIN_DEST"
+
+expect_refusal "unmanaged-unit" "unmanaged" \
+    bash "$INSTALLER" install --release-dir "$ROOT/rel1" --pin-file "$PIN1" \
+    --static-source "$STATIC_SRC"
+[ "$(systemctl is-active "$UNIT_NAME" 2>&1 || true)" = "active" ] \
+    && [ "$(systemctl show -p MainPID --value "$UNIT_NAME")" = "$FAKE_PID" ] \
+    && pass "implicit install refusal left the existing unit and its process untouched" \
+    || fail "implicit install refusal changed the existing unit/process"
+[ ! -e "$BIN_DEST" ] && [ ! -e "$STATE_FILE" ] && pass "implicit refusal installed nothing" \
+    || fail "implicit refusal left files behind"
+
+expect_ok "cutover-install" bash "$INSTALLER" install --cutover-from-python \
+    --release-dir "$ROOT/rel1" --pin-file "$PIN1" --static-source "$STATIC_SRC" \
+    || die "explicit cutover install failed"
+[ "$(state_val installed.version)" = "$V1" ] && [ "$(state_val cutover_from)" = "python" ] \
+    && pass "state records installed $V1 with cutover_from=python" \
+    || fail "state after cutover: installed=$(state_val installed.version) cutover_from=$(state_val cutover_from)"
+[ -f "$CUTOVER_UNIT_BACKUP" ] && grep -q "fake python monitor for the cutover drill" "$CUTOVER_UNIT_BACKUP" \
+    && pass "the old unit was saved at $CUTOVER_UNIT_BACKUP" \
+    || fail "the old unit was not saved"
+CUTOVER_EXE="$(mainpid_exe)"
+[ "$CUTOVER_EXE" = "$BIN_DEST" ] \
+    && pass "cutover MainPID executable is the installed Go binary ($CUTOVER_EXE)" \
+    || fail "cutover MainPID executable is '$CUTOVER_EXE', not $BIN_DEST"
+if pgrep -f 'fake-python-monitor.py' >/dev/null 2>&1; then
+    fail "the pre-existing Python stand-in is still running after cutover"
+else
+    pass "the pre-existing Python stand-in is gone after cutover"
+fi
+sleep 1
+session_ok && pass "session endpoint healthy on the Go service after cutover" \
+    || fail "session unhealthy after cutover"
+if run_http_suite "http-cutover"; then
+    pass "full DARK HTTP/disk suite (34 checks) passed on the Go service after cutover"
+else
+    fail "HTTP/disk suite failed after cutover"
+fi
+expect_refusal "rollback-after-python-cutover" "manual restore" \
+    bash "$INSTALLER" rollback
+[ "$(binary_version | jq -r '.version // ""')" = "$V1" ] \
+    && pass "cutover binary still $V1 after the refused Python rollback" \
+    || fail "binary changed after refused Python rollback"
+expect_ok "uninstall-after-cutover" bash "$INSTALLER" uninstall
+[ ! -e "$UNIT_DEST" ] && [ ! -e "$BIN_DEST" ] && [ ! -e "$STATE_FILE" ] \
+    && pass "cutover install uninstalled cleanly (unit/binary/state removed)" \
+    || fail "cutover uninstall left unit/binary/state behind"
+[ -f "$DATA_DIR/auth.json" ] && [ -f "$DATA_DIR/diagnostics/history.sqlite3" ] \
+    && pass "cutover uninstall kept the data root and its shared history" \
+    || fail "cutover uninstall removed data"
+
 # ------------------------------------------------------------ install rc.1 ---
 echo "== install $V1 =="
 expect_ok "install-rc1" bash "$INSTALLER" install --release-dir "$ROOT/rel1" \
@@ -273,29 +418,29 @@ expect_ok "install-rc1" bash "$INSTALLER" install --release-dir "$ROOT/rel1" \
     || fail "state installed.version = $(state_val installed.version)"
 [ "$(state_val installed.sha256)" = "$sha1" ] && pass "state digest equals the built artifact digest" \
     || fail "state digest $(state_val installed.sha256) != $sha1"
+[ -z "$(state_val cutover_from)" ] && pass "fresh install records no cutover_from" \
+    || fail "fresh install unexpectedly recorded cutover_from=$(state_val cutover_from)"
 cur_identity="$(binary_version)"
 [ "$(printf '%s' "$cur_identity" | jq -r '.version // ""')" = "$V1" ] \
     && pass "installed binary --version reports $V1" \
     || fail "installed binary version: $cur_identity"
 [ "$(printf '%s' "$cur_identity" | jq -r '.build_class // ""')" = "release" ] \
     && pass "installed binary is build_class=release" || fail "build_class: $cur_identity"
-HEAD_COMMIT="$(git -C "$REPO" rev-parse HEAD)"
-HEAD_TREE="$(git -C "$REPO" rev-parse 'HEAD^{tree}')"
 [ "$(printf '%s' "$cur_identity" | jq -r '.source_commit // ""')" = "$HEAD_COMMIT" ] \
     && pass "binary source_commit equals the checkout HEAD ($HEAD_COMMIT)" \
     || fail "source_commit mismatch: $cur_identity"
 [ "$(printf '%s' "$cur_identity" | jq -r '.source_tree // ""')" = "$HEAD_TREE" ] \
     && pass "binary source_tree equals HEAD tree ($HEAD_TREE)" \
     || fail "source_tree mismatch"
-[ "$(sha256sum "$BIN_DEST" | awk '{print $1}')" = "$sha1" ] \
+[ "$(sha_of "$BIN_DEST")" = "$sha1" ] \
     && pass "installed binary digest equals the pinned digest" || fail "installed digest mismatch"
 printf '%s\n' "$cur_identity" > "$ARTIFACTS/binary-identity-rc1.json"
 
 [ -x "$RUN_DEST" ] && [ -f "$UNIT_DEST" ] && pass "launcher and unit installed at canonical paths" \
     || fail "launcher/unit missing"
 for name in index.html app.js style.css favicon.svg; do
-    got="$(sha256sum "$STATIC_PARENT/static/$name" | awk '{print $1}')"
-    want="$(awk -v n="$name" '$2==n {print $1}' "$REPO/lib/um-monitor-service-static.sha256")"
+    got="$(sha_of "$STATIC_PARENT/static/$name")"
+    want="$(manifest_sha "$name")"
     if [ "$got" = "$want" ]; then pass "installed static/$name matches the reviewed manifest"; else fail "static/$name mismatch"; fi
 done
 [ "$(systemctl show -p User --value "$UNIT_NAME")" = "sboxweb" ] \
@@ -303,15 +448,13 @@ done
 MPID="$(systemctl show -p MainPID --value "$UNIT_NAME")"
 [ -n "$MPID" ] && [ "$MPID" -gt 1 ] && [ "$(awk '/^Uid:/{print $2}' "/proc/$MPID/status")" = "$(id -u sboxweb)" ] \
     && pass "MainPID $MPID runs as sboxweb" || fail "MainPID $MPID is not sboxweb"
+[ "$(mainpid_exe)" = "$BIN_DEST" ] \
+    && pass "MainPID executable is the installed Go binary" || fail "MainPID exe = $(mainpid_exe)"
 sleep 1
 session_ok && pass "session endpoint healthy after install" || fail "session unhealthy after install"
 
-mkdir -p "$ARTIFACTS/http-install"
-if python3 "$REPO/um/deploy/lab/monitor_systemd_checks.py" \
-        --data-dir "$DATA_DIR" --static-dir "$STATIC_PARENT/static" \
-        --password "$PASSWORD" --port "$PORT" --expected-version "$EXPECTED_VERSION" \
-        --artifacts "$ARTIFACTS/http-install"; then
-    pass "full DARK HTTP/disk suite passed on the installed release"
+if run_http_suite "http-install"; then
+    pass "full DARK HTTP/disk suite (34 checks: session/login/snapshot/SSE/timeline/all 8 P6 routes/static/DB) passed on the installed release"
 else
     fail "DARK HTTP/disk suite reported failures on the installed release"
 fi
@@ -326,15 +469,31 @@ assert con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 assert str(con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]) == "5"
 con.close()
 PY
-[ "$(sha256sum "$DATA_DIR/auth.json" | awk '{print $1}')" = "$AUTH_SHA_BEFORE" ] \
+[ "$(sha_of "$DATA_DIR/auth.json")" = "$AUTH_SHA_BEFORE" ] \
     && pass "installer did not rewrite auth.json" || fail "auth.json changed during install"
+[ "$(sha_of "$DATA_DIR/access.json")" = "$ACCESS_SHA_BEFORE" ] \
+    && pass "installer did not rewrite access.json" || fail "access.json changed during install"
 expect_ok "status-after-install" bash "$INSTALLER" status
 grep -q "\"version\": \"$V1\"" "$ARTIFACTS/ok-status-after-install.txt" \
     && pass "status reports installed $V1" || fail "status did not report $V1"
 
-# save installed-state evidence
+# ------------------------------------------------------------ rc.1 assets differ from the repo tree
+# Mark the INSTALLED rc.1 launcher, static file and unit so a later rollback can prove it
+# restored the previous release's own copies instead of leaving the (identical-looking)
+# current tree in place. The markers are comments; the running unit is unaffected.
+printf '\n# rc1-asset-marker\n' >> "$RUN_DEST"
+printf '\n/* rc1-asset-marker */\n' >> "$STATIC_PARENT/static/style.css"
+printf '\n# rc1-asset-marker\n' >> "$UNIT_DEST"
+systemctl daemon-reload
+sleep 0.5
+RUN1_SHA="$(sha_of "$RUN_DEST")"
+STYLE1_SHA="$(sha_of "$STATIC_PARENT/static/style.css")"
+UNIT1_SHA="$(sha_of "$UNIT_DEST")"
+[ "$(systemctl is-active "$UNIT_NAME" 2>&1 || true)" = "active" ] \
+    && pass "unit still active after marking rc.1's installed assets (comments only)" \
+    || fail "unit not active after asset markers"
 state_json > "$ARTIFACTS/state-rc1.json" 2>/dev/null || true
-sha256sum "$BIN_DEST" "$UNIT_DEST" "$STATIC_PARENT/static"/* > "$ARTIFACTS/sha256-rc1.txt" 2>&1 || true
+sha256sum "$BIN_DEST" "$RUN_DEST" "$UNIT_DEST" "$STATIC_PARENT/static"/* > "$ARTIFACTS/sha256-rc1.txt" 2>&1 || true
 
 # ------------------------------------------------------------ upgrade rc.2 --
 echo "== upgrade $V1 -> $V2 =="
@@ -352,13 +511,21 @@ cur_identity="$(binary_version)"
     && pass "installed binary --version reports $V2" || fail "binary version: $cur_identity"
 [ "$(systemctl is-active "$UNIT_NAME" 2>&1 || true)" = "active" ] \
     && pass "unit active after upgrade" || fail "unit not active after upgrade"
-MPID="$(systemctl show -p MainPID --value "$UNIT_NAME")"
-[ -n "$MPID" ] && [ "$MPID" -gt 1 ] && [ "$(awk '/^Uid:/{print $2}' "/proc/$MPID/status")" = "$(id -u sboxweb)" ] \
-    && pass "MainPID $MPID after upgrade runs as sboxweb" || fail "MainPID $MPID after upgrade is not sboxweb"
+[ "$(mainpid_exe)" = "$BIN_DEST" ] \
+    && pass "MainPID after upgrade is the installed Go binary" || fail "MainPID after upgrade exe=$(mainpid_exe)"
+# the rc.2 upgrade replaced the marked rc.1 assets with the current repo-tree copies
+[ "$(sha_of "$RUN_DEST")" = "$(sha_of "$LAUNCHER")" ] \
+    && pass "upgrade installed the rc.2 launcher (marker gone)" || fail "launcher not replaced by the rc.2 copy"
+[ "$(sha_of "$STATIC_PARENT/static/style.css")" = "$(manifest_sha style.css)" ] \
+    && pass "upgrade installed the rc.2 static shell (marker gone)" || fail "static not replaced by the rc.2 copy"
+[ "$(sha_of "$UNIT_DEST")" = "$(sha_of "$UNIT_SRC")" ] \
+    && pass "upgrade installed the rc.2 unit (marker gone)" || fail "unit not replaced by the rc.2 copy"
 sleep 1
 session_ok && pass "session endpoint healthy after upgrade" || fail "session unhealthy after upgrade"
-[ "$(sha256sum "$DATA_DIR/auth.json" | awk '{print $1}')" = "$AUTH_SHA_BEFORE" ] \
+[ "$(sha_of "$DATA_DIR/auth.json")" = "$AUTH_SHA_BEFORE" ] \
     && pass "auth.json untouched by upgrade" || fail "auth.json changed during upgrade"
+[ "$(sha_of "$DATA_DIR/access.json")" = "$ACCESS_SHA_BEFORE" ] \
+    && pass "access.json untouched by upgrade" || fail "access.json changed during upgrade"
 [ "$(stat -c '%i' "$DB_PATH")" = "$DB_INODE_BEFORE" ] \
     && pass "history database is the SAME file (inode) after upgrade" \
     || fail "history database inode changed across upgrade"
@@ -369,17 +536,15 @@ assert con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
 assert str(con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]) == "5"
 con.close()
 PY
-[ "$(sha256sum "$BIN_DEST" | awk '{print $1}')" = "$sha2" ] \
+[ "$(sha_of "$BIN_DEST")" = "$sha2" ] \
     && pass "installed binary digest equals the pinned rc.2 digest" || fail "installed rc.2 digest mismatch"
 state_json > "$ARTIFACTS/state-rc2.json" 2>/dev/null || true
-sha256sum "$BIN_DEST" "$UNIT_DEST" "$STATIC_PARENT/static"/* > "$ARTIFACTS/sha256-rc2.txt" 2>&1 || true
-mkdir -p "$ARTIFACTS/http-upgrade"
-python3 "$REPO/um/deploy/lab/monitor_systemd_checks.py" \
-    --data-dir "$DATA_DIR" --static-dir "$STATIC_PARENT/static" \
-    --password "$PASSWORD" --port "$PORT" --expected-version "$EXPECTED_VERSION" \
-    --artifacts "$ARTIFACTS/http-upgrade" > "$ARTIFACTS/http-after-upgrade.log" 2>&1 \
-    && pass "full DARK HTTP/disk suite passed after upgrade" \
-    || fail "HTTP/disk suite failed after upgrade: $(tail -3 "$ARTIFACTS/http-after-upgrade.log" | tr '\n' ' ')"
+sha256sum "$BIN_DEST" "$RUN_DEST" "$UNIT_DEST" "$STATIC_PARENT/static"/* > "$ARTIFACTS/sha256-rc2.txt" 2>&1 || true
+if run_http_suite "http-upgrade"; then
+    pass "full DARK HTTP/disk suite (34 checks) passed after upgrade"
+else
+    fail "HTTP/disk suite failed after upgrade"
+fi
 
 expect_refusal "downgrade-upgrade" "older version" \
     bash "$INSTALLER" upgrade --release-dir "$ROOT/rel1" --pin-file "$PIN1" \
@@ -389,12 +554,11 @@ expect_refusal "downgrade-upgrade" "older version" \
 [ "$(systemctl is-active "$UNIT_NAME" 2>&1 || true)" = "active" ] \
     && pass "service still active after downgrade refusal" || fail "service not active after downgrade refusal"
 
-# ------------------------------------------------------------ failed upgrade -> automatic restore
-echo "== failed upgrade (file-install phase) must restore $V2 =="
-# Deterministically make the file-install phase fail AFTER the backup: the launcher
-# source is missing for the duration of this call. apply_release_files fails at
-# install_launcher; the installer must restore the saved binary/static/unit and bring
-# the previous release back active, leaving state at $V2.
+# ------------------------------------------------------------ failed upgrade (file-install phase)
+echo "== failed upgrade at the FILE-INSTALL phase must restore $V2 =="
+# The launcher SOURCE is missing for the duration of this call, so apply_release_files
+# fails after the pending backup was taken. (The installed launcher is already the rc.2
+# one; the pending copy is what the restore must put back.)
 mv -- "$LAUNCHER" "$LAUNCHER.moved-aside"
 LAUNCHER_MOVED=1
 expect_refusal "upgrade-failed-installs-files" "was rolled back" \
@@ -403,32 +567,86 @@ expect_refusal "upgrade-failed-installs-files" "was rolled back" \
 mv -- "$LAUNCHER.moved-aside" "$LAUNCHER"
 LAUNCHER_MOVED=0
 [ "$(state_val installed.version)" = "$V2" ] \
-    && pass "failed upgrade kept state at installed $V2" \
-    || fail "failed upgrade changed state to $(state_val installed.version)"
+    && pass "failed file-phase upgrade kept state at installed $V2" \
+    || fail "failed file-phase upgrade changed state to $(state_val installed.version)"
 [ "$(state_val previous.version)" = "$V1" ] \
-    && pass "failed upgrade kept previous $V1 for rollback" \
-    || fail "failed upgrade changed previous to $(state_val previous.version)"
+    && pass "failed file-phase upgrade kept previous $V1 for rollback" \
+    || fail "failed file-phase upgrade changed previous to $(state_val previous.version)"
+state_json > "$ARTIFACTS/state-after-failed-file-upgrade.json" 2>/dev/null || true
 [ "$(binary_version | jq -r '.version // ""')" = "$V2" ] \
-    && pass "failed upgrade restored the $V2 binary" || fail "after failed upgrade binary reports $(binary_version)"
-[ "$(sha256sum "$BIN_DEST" | awk '{print $1}')" = "$sha2" ] \
+    && pass "failed file-phase upgrade restored the $V2 binary" || fail "after file-phase failure binary reports $(binary_version)"
+[ "$(sha_of "$BIN_DEST")" = "$sha2" ] \
     && pass "restored binary digest is the $V2 digest" || fail "restored binary digest mismatch"
-for name in index.html app.js style.css favicon.svg; do
-    got="$(sha256sum "$STATIC_PARENT/static/$name" | awk '{print $1}')"
-    want="$(awk -v n="$name" '$2==n {print $1}' "$REPO/lib/um-monitor-service-static.sha256")"
-    [ "$got" = "$want" ] || fail "restored static/$name mismatch"
-done
-pass "restored static shell bytes match the reviewed manifest"
+[ "$(sha_of "$RUN_DEST")" = "$(sha_of "$LAUNCHER")" ] \
+    && pass "restored launcher is the rc.2 launcher" || fail "launcher not restored to rc.2 after file-phase failure"
+[ "$(sha_of "$STATIC_PARENT/static/style.css")" = "$(manifest_sha style.css)" ] \
+    && pass "restored static/style.css is the rc.2 copy" || fail "static not restored after file-phase failure"
+[ "$(sha_of "$UNIT_DEST")" = "$(sha_of "$UNIT_SRC")" ] \
+    && pass "restored unit is the rc.2 unit" || fail "unit not restored after file-phase failure"
 [ "$(systemctl is-active "$UNIT_NAME" 2>&1 || true)" = "active" ] \
-    && pass "service active on restored $V2 after failed upgrade" \
-    || fail "service not active after automatic restore"
+    && pass "service active on restored $V2 after file-phase failure" \
+    || fail "service not active after file-phase restore"
 sleep 1
-session_ok && pass "session healthy on restored $V2" || fail "session unhealthy after automatic restore"
+session_ok && pass "session healthy on restored $V2 after file-phase failure" \
+    || fail "session unhealthy after file-phase restore"
 [ "$(stat -c '%i' "$DB_PATH")" = "$DB_INODE_BEFORE" ] \
-    && pass "history database still the same file after failed upgrade" \
-    || fail "history database changed across failed upgrade"
+    && pass "history database still the same file after file-phase failure" \
+    || fail "history database changed across file-phase failure"
+[ "$(sha_of "$DATA_DIR/auth.json")" = "$AUTH_SHA_BEFORE" ] \
+    && pass "auth.json untouched by the failed file-phase upgrade" \
+    || fail "auth.json changed during failed file-phase upgrade"
+
+# ------------------------------------------------------------ failed upgrade (start phase)
+echo "== failed upgrade at the START phase must restore $V2 (including its launcher) =="
+# The repo launcher is replaced by a broken one for this call only. The upgrade stages
+# the working rc.2 launcher, installs the broken copy as the new launcher, and the unit
+# then fails to start / never becomes healthy as the installed binary. The restore must
+# bring back the STAGED rc.2 launcher (not the broken source), and rc.2 must run again.
+cp -p -- "$LAUNCHER" "$LAUNCHER_ORIG"
+printf '#!/bin/sh\nexit 1\n' > "$LAUNCHER"
+chmod 0755 "$LAUNCHER"
+BROKEN_LAUNCHER=1
+expect_refusal "upgrade-failed-start" "was rolled back" \
+    bash "$INSTALLER" upgrade --release-dir "$ROOT/rel3" --pin-file "$PIN3" \
+    --static-source "$STATIC_SRC"
+cp -p -- "$LAUNCHER_ORIG" "$LAUNCHER"
+BROKEN_LAUNCHER=0
+[ "$(state_val installed.version)" = "$V2" ] \
+    && pass "failed start-phase upgrade kept state at installed $V2" \
+    || fail "failed start-phase upgrade changed state to $(state_val installed.version)"
+[ "$(state_val previous.version)" = "$V1" ] \
+    && pass "failed start-phase upgrade kept previous $V1 for rollback" \
+    || fail "failed start-phase upgrade changed previous to $(state_val previous.version)"
+state_json > "$ARTIFACTS/state-after-failed-start-upgrade.json" 2>/dev/null || true
+[ "$(binary_version | jq -r '.version // ""')" = "$V2" ] \
+    && pass "failed start-phase upgrade restored the $V2 binary" || fail "after start-phase failure binary reports $(binary_version)"
+[ "$(sha_of "$BIN_DEST")" = "$sha2" ] \
+    && pass "restored binary digest is the $V2 digest after start-phase failure" \
+    || fail "restored binary digest mismatch after start-phase failure"
+[ "$(sha_of "$RUN_DEST")" = "$(sha_of "$LAUNCHER")" ] \
+    && pass "restored launcher is the working rc.2 launcher (broken copy gone)" \
+    || fail "launcher after start-phase failure: $(head -1 "$RUN_DEST" 2>/dev/null | tr '\n' ' ')"
+[ "$(sha_of "$STATIC_PARENT/static/style.css")" = "$(manifest_sha style.css)" ] \
+    && pass "restored static/style.css is the rc.2 copy after start-phase failure" \
+    || fail "static not restored after start-phase failure"
+[ "$(sha_of "$UNIT_DEST")" = "$(sha_of "$UNIT_SRC")" ] \
+    && pass "restored unit is the rc.2 unit after start-phase failure" \
+    || fail "unit not restored after start-phase failure"
+[ "$(systemctl is-active "$UNIT_NAME" 2>&1 || true)" = "active" ] \
+    && pass "service active on restored $V2 after start-phase failure" \
+    || fail "service not active after start-phase restore"
+[ "$(mainpid_exe)" = "$BIN_DEST" ] \
+    && pass "MainPID after start-phase restore is the installed Go binary" \
+    || fail "MainPID exe after start-phase restore: $(mainpid_exe)"
+sleep 1
+session_ok && pass "session healthy on restored $V2 after start-phase failure" \
+    || fail "session unhealthy after start-phase restore"
+[ "$(stat -c '%i' "$DB_PATH")" = "$DB_INODE_BEFORE" ] \
+    && pass "history database still the same file after start-phase failure" \
+    || fail "history database changed across start-phase failure"
 
 # ------------------------------------------------------------ manual rollback
-echo "== manual rollback $V2 -> $V1 =="
+echo "== manual rollback $V2 -> $V1 (restores rc.1's marked assets) =="
 expect_ok "rollback-rc1" bash "$INSTALLER" rollback || die "manual rollback failed"
 [ "$(state_val installed.version)" = "$V1" ] && pass "rollback restored installed $V1" \
     || fail "after rollback installed=$(state_val installed.version)"
@@ -436,13 +654,30 @@ expect_ok "rollback-rc1" bash "$INSTALLER" rollback || die "manual rollback fail
     || fail "previous slot not cleared: $(state_val previous.version)"
 [ "$(binary_version | jq -r '.version // ""')" = "$V1" ] \
     && pass "binary reports $V1 after rollback" || fail "after rollback binary reports $(binary_version)"
-[ "$(sha256sum "$BIN_DEST" | awk '{print $1}')" = "$sha1" ] \
-    && pass "binary digest is the $V1 digest after rollback" || fail "rolled-back digest mismatch"
+[ "$(sha_of "$BIN_DEST")" = "$sha1" ] \
+    && pass "binary digest is the $V1 digest after rollback" || fail "rolled-back binary digest mismatch"
+[ "$(sha_of "$RUN_DEST")" = "$RUN1_SHA" ] && grep -q 'rc1-asset-marker' "$RUN_DEST" \
+    && pass "rollback restored the MARKED rc.1 launcher from the previous slot" \
+    || fail "launcher after rollback is not the marked rc.1 launcher"
+[ "$(sha_of "$STATIC_PARENT/static/style.css")" = "$STYLE1_SHA" ] \
+    && grep -q 'rc1-asset-marker' "$STATIC_PARENT/static/style.css" \
+    && pass "rollback restored the MARKED rc.1 static file from the previous slot" \
+    || fail "style.css after rollback is not the marked rc.1 copy"
+[ "$(sha_of "$UNIT_DEST")" = "$UNIT1_SHA" ] && grep -q 'rc1-asset-marker' "$UNIT_DEST" \
+    && pass "rollback restored the MARKED rc.1 unit from the previous slot" \
+    || fail "unit after rollback is not the marked rc.1 unit"
 [ "$(systemctl is-active "$UNIT_NAME" 2>&1 || true)" = "active" ] \
     && pass "service active after rollback" || fail "service not active after rollback"
+[ "$(mainpid_exe)" = "$BIN_DEST" ] \
+    && pass "MainPID after rollback is the installed Go binary" || fail "MainPID exe after rollback: $(mainpid_exe)"
 sleep 1
 session_ok && pass "session healthy after rollback" || fail "session unhealthy after rollback"
-[ "$(sha256sum "$DATA_DIR/auth.json" | awk '{print $1}')" = "$AUTH_SHA_BEFORE" ] \
+if run_http_suite "http-after-rollback"; then
+    pass "full DARK HTTP/disk suite (34 checks) passed after rollback"
+else
+    fail "HTTP/disk suite failed after rollback"
+fi
+[ "$(sha_of "$DATA_DIR/auth.json")" = "$AUTH_SHA_BEFORE" ] \
     && pass "auth.json untouched by rollback" || fail "auth.json changed during rollback"
 [ "$(stat -c '%i' "$DB_PATH")" = "$DB_INODE_BEFORE" ] \
     && pass "history database still the same file after rollback" \
@@ -455,6 +690,42 @@ assert str(con.execute("SELECT value FROM meta WHERE key='schema_version'").fetc
 con.close()
 PY
 state_json > "$ARTIFACTS/state-after-rollback.json" 2>/dev/null || true
+
+# ------------------------------------------------------------ SemVer: rc -> final accepted
+echo "== SemVer precedence: rc.1 -> final $VF accepted; final -> rc.2 refused =="
+expect_ok "upgrade-final" bash "$INSTALLER" upgrade --release-dir "$ROOT/relf" \
+    --pin-file "$PINF" --static-source "$STATIC_SRC" || die "upgrade rc.1 -> final failed"
+[ "$(state_val installed.version)" = "$VF" ] && pass "state records installed final $VF" \
+    || fail "state installed.version = $(state_val installed.version)"
+[ "$(state_val previous.version)" = "$V1" ] && pass "state records previous $V1" \
+    || fail "state previous.version = $(state_val previous.version)"
+[ "$(binary_version | jq -r '.version // ""')" = "$VF" ] \
+    && pass "binary reports final $VF after rc.1 -> final upgrade" \
+    || fail "after rc.1 -> final binary reports $(binary_version)"
+[ "$(systemctl is-active "$UNIT_NAME" 2>&1 || true)" = "active" ] \
+    && pass "service active after rc.1 -> final upgrade" || fail "service not active after rc.1 -> final upgrade"
+sleep 1
+session_ok && pass "session healthy after rc.1 -> final upgrade" || fail "session unhealthy after rc.1 -> final upgrade"
+expect_refusal "downgrade-final-to-rc" "older version" \
+    bash "$INSTALLER" upgrade --release-dir "$ROOT/rel2" --pin-file "$PIN2" \
+    --static-source "$STATIC_SRC"
+[ "$(binary_version | jq -r '.version // ""')" = "$VF" ] \
+    && pass "final -> rc.2 downgrade refusal left final $VF installed" \
+    || fail "final -> rc.2 refusal changed the installed binary"
+expect_ok "rollback-final-to-rc1" bash "$INSTALLER" rollback
+[ "$(state_val installed.version)" = "$V1" ] && [ -z "$(state_val previous.version)" ] \
+    && pass "rollback from final restored rc.1 and cleared the previous slot" \
+    || fail "after final rollback: installed=$(state_val installed.version) previous=$(state_val previous.version)"
+[ "$(binary_version | jq -r '.version // ""')" = "$V1" ] \
+    && pass "binary reports rc.1 after rolling back from final" \
+    || fail "binary after final rollback reports $(binary_version)"
+[ "$(sha_of "$RUN_DEST")" = "$RUN1_SHA" ] \
+    && pass "rollback from final restored the marked rc.1 launcher" \
+    || fail "launcher after final rollback is not the marked rc.1 launcher"
+[ "$(systemctl is-active "$UNIT_NAME" 2>&1 || true)" = "active" ] \
+    && pass "service active after rolling back from final" \
+    || fail "service not active after rolling back from final"
+
 expect_refusal "rollback-with-no-previous" "no previous release" bash "$INSTALLER" rollback
 expect_refusal "upgrade-same-version" "already installed" \
     bash "$INSTALLER" upgrade --release-dir "$ROOT/rel1" --pin-file "$PIN1" \

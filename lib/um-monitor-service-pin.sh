@@ -31,6 +31,14 @@ SBXCM_UM_MONITOR_SERVICE_PIN_STATE="unpublished"
 # The component version the installer expects. Empty until publication.
 SBXCM_UM_MONITOR_SERVICE_PIN_VERSION=""
 
+# The reviewed source binding: the commit whose tree and artifact were built and the tree
+# itself. The digest alone says WHICH BYTES; these make the installer check the binary's
+# own `--version` source_commit/source_tree against reviewed source rather than trusting
+# the binary's self-report. Required for a published pin (40 lowercase hex each); the
+# release workflow prints all four values in its summary.
+SBXCM_UM_MONITOR_SERVICE_PIN_COMMIT=""
+SBXCM_UM_MONITOR_SERVICE_PIN_TREE=""
+
 # Where the artifact for each host architecture is downloaded from. A location, not
 # evidence: nothing in it is trusted until the digest below matches.
 SBXCM_UM_MONITOR_SERVICE_PIN_BASE_URL=""

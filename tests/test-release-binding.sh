@@ -97,6 +97,17 @@ else
     fail 'the manifest tree is not the commit tree'
 fi
 
+# The native engine target must be EXECUTED and recorded as executed. Regression: the
+# component-generic run_version_query called `--version`, which um-config-txn does not
+# have (it answers the `version` subcommand), so the native engine target silently fell
+# into version_embedded_only and the notes said "executed: none".
+native_executed="$(jq -r '(.verification.version_executed // []) | index("'"$HOST_TARGET"'") != null' "$TMP/rel-ok/artifact.json" 2>/dev/null)"
+if [ "$native_executed" = "true" ]; then
+    pass "the native um-config-txn target ($HOST_TARGET) is recorded as version_executed"
+else
+    fail "the native um-config-txn target ($HOST_TARGET) was not recorded as executed (version_executed=$(jq -c '.verification.version_executed' "$TMP/rel-ok/artifact.json"))"
+fi
+
 # ------------------------------------------------ one commit may not claim another --
 BOGUS=1111111111111111111111111111111111111111
 if run_build "$TMP/rel-mismatch" ARTIFACT_CLASS=dev TARGETS="$HOST_TARGET" COMMIT="$BOGUS"; then
@@ -274,6 +285,19 @@ if grep -q 'COMPONENT pre-release, not a product release' "$TMP/notes.md"; then
     pass 'the notes say this is a component pre-release'
 else
     fail 'the notes do not say this is a component pre-release'
+fi
+
+# Over-escaped backticks used to render as literal \`...\` in the notes, breaking every
+# Markdown code span. The rendered file must not contain a backslash before a backtick.
+if grep -Fq '\`' "$TMP/notes.md"; then
+    fail 'the rendered notes contain literal backslash-backtick escapes'
+else
+    pass 'the rendered notes contain no over-escaped backticks'
+fi
+if grep -Fq '`um-config-txn`' "$TMP/notes.md"; then
+    pass 'the rendered notes carry a proper code span around the component name'
+else
+    fail 'the rendered notes do not carry a proper code span around the component name'
 fi
 if grep -q 'not\*\* the repository' "$TMP/notes.md"; then
     pass 'the notes say this is not the repository Latest release'

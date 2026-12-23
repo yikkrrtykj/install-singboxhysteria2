@@ -219,13 +219,25 @@ SMOKE_STATIC=""      # targets verified by embedding only
 # the wrong thing": the first is a weaker claim we must RECORD, the second is a refusal.
 run_version_query(){
     # <artifact-path> <goos> <goarch> -> prints the raw version output, or nothing
-    local art="$1" tgoos="$2" tgoarch="$3"
+    #
+    # The query differs per component: um-config-txn has a `version` SUBCOMMAND (its
+    # format is the G1 contract and is unchanged), um-monitor-service has a `--version`
+    # FLAG answering one line of JSON. Calling `--version` on the engine exited 2 with
+    # empty stdout, so native engine targets silently fell into the embedding-only
+    # branch -- recording a runtime verification that never happened. Found by the
+    # B3-H review; the component now selects its own query.
+    local art="$1" tgoos="$2" tgoarch="$3" query=""
+    case "$COMPONENT" in
+        um-config-txn)      query="version" ;;
+        um-monitor-service) query="--version" ;;
+        *) die "COMPONENT=$COMPONENT has no version query" ;;
+    esac
     if [ "$tgoos" = "$(go env GOOS)" ] && [ "$tgoarch" = "$(go env GOARCH)" ]; then
-        "$art" --version 2>/dev/null || true
+        "$art" "$query" 2>/dev/null || true
     elif command -v "qemu-$tgoarch-static" >/dev/null 2>&1; then
-        "qemu-$tgoarch-static" "$art" --version 2>/dev/null || true
+        "qemu-$tgoarch-static" "$art" "$query" 2>/dev/null || true
     elif command -v "qemu-$tgoarch" >/dev/null 2>&1; then
-        "qemu-$tgoarch" "$art" --version 2>/dev/null || true
+        "qemu-$tgoarch" "$art" "$query" 2>/dev/null || true
     fi
 }
 
