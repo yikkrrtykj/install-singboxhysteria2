@@ -181,7 +181,6 @@ fetch_and_verify_bytes() {
         [ -f "$src" ] || die "release dir has no $name: $RELEASE_DIR"
         [ ! -L "$src" ] || die "artifact in release dir is a symlink: refusing"
         cp -- "$src" "$CANDIDATE"
-        chmod 0600 "$CANDIDATE"
     else
         base="$(pin_value SBXCM_UM_MONITOR_SERVICE_PIN_BASE_URL || true)"
         [ -n "$base" ] || die "pin has no PIN_BASE_URL and no --release-dir was given: refusing"
@@ -189,6 +188,10 @@ fetch_and_verify_bytes() {
         curl -fsSL --connect-timeout 20 --max-time 600 -o "$CANDIDATE" "${base%/}/$name" \
             || die "download failed: ${base%/}/$name"
     fi
+    # verify_identity EXECUTES the candidate (`--version`) after the digest matched. The
+    # staging copy must therefore be executable; a 0600 copy failed with Permission
+    # denied at that step (observed in the first drill run, job 158405114056).
+    chmod 0700 "$CANDIDATE" || die "could not mark the staged candidate executable"
     got="$(sha256sum -- "$CANDIDATE" | awk '{print $1}')"
     [ -n "$got" ] || die "cannot hash the candidate: refusing"
     [ "$got" = "$PIN_SHA" ] \

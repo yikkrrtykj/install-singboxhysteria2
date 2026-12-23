@@ -36,6 +36,8 @@ STATIC_PARENT="/usr/local/share/singbox-monitor"
 BIN_DEST="/usr/local/libexec/um-monitor-service"
 RUN_DEST="/usr/local/libexec/um-monitor-service-run"
 UNIT_DEST="/etc/systemd/system/singbox-monitor.service"
+BIN_BACKUP="$BIN_DEST.prev"
+UNIT_BACKUP="/etc/systemd/system/singbox-monitor.service.prev"
 UNIT_NAME="singbox-monitor.service"
 STATE_DIR="/var/lib/um-monitor-service-install"
 STATE_FILE="$STATE_DIR/state.json"
@@ -216,9 +218,15 @@ ACCESS_SHA_BEFORE="$(sha256sum "$DATA_DIR/access.json" | awk '{print $1}')"
 
 # ------------------------------------------------------------ pre-install refusals
 echo "== refusals before any mutation =="
-runuser -u sboxweb -- env PATH="$PATH" bash "$INSTALLER" install \
+# The checkout lives under /home/runner, which the non-root sboxweb user cannot
+# traverse; bash itself could not read the installer there (exit 126 in the first
+# drill run). Run a world-readable copy from /tmp for the root-refusal check.
+NR_DIR="$(mktemp -d /tmp/um-monitor-nonroot.XXXXXX)"
+cp -- "$INSTALLER" "$NR_DIR/installer.sh"; chmod 0755 "$NR_DIR" "$NR_DIR/installer.sh"
+runuser -u sboxweb -- env PATH="$PATH" bash "$NR_DIR/installer.sh" install \
     --release-dir "$ROOT/rel1" --pin-file "$PIN1" --static-source "$STATIC_SRC" \
     > "$ARTIFACTS/refusal-nonroot.txt" 2>&1 && rc=0 || rc=$?
+rm -rf -- "$NR_DIR"
 if [ "$rc" -ne 0 ] && grep -q "must run as root" "$ARTIFACTS/refusal-nonroot.txt"; then
     pass "non-root install refused with 'must run as root' (exit $rc)"
 else
