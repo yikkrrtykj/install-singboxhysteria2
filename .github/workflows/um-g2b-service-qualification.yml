@@ -287,3 +287,49 @@ jobs:
           cat "$RUNNER_TEMP/um-monitor-systemd-artifacts/monitor-systemd-report.json" || true
           cat "$RUNNER_TEMP/um-monitor-systemd-artifacts/journal.txt" || true
           cat "$RUNNER_TEMP/um-monitor-systemd-artifacts/systemd-analyze-verify.txt" || true
+
+  # The REAL install / upgrade / rollback drill for the Go Monitor service (B3). Builds
+  # three release-class component artifacts from the checkout, writes test pins with the
+  # real digests, and drives um/deploy/linux/install-monitor-service.sh against the real
+  # systemd unit: pre-mutation refusals, install, upgrade with data preserved, automatic
+  # restore on a failed file-install phase, manual rollback, uninstall/purge.
+  monitor-install-lab:
+    name: monitor install / upgrade / rollback lab (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: true
+          cache-dependency-path: um/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Run the real monitor install/upgrade/rollback lab
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo env "PATH=$PATH" \
+            "MONITOR_INSTALL_WORK=$RUNNER_TEMP/um-monitor-install-lab" \
+            "MONITOR_INSTALL_ARTIFACTS=$RUNNER_TEMP/um-monitor-install-artifacts" \
+            bash um/deploy/lab/linux-monitor-install-lab.sh
+      - name: Upload install-lab evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: g2b-monitor-install-evidence
+          path: ${{ runner.temp }}/um-monitor-install-artifacts
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Print the install-lab report on failure
+        if: failure()
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cat "$RUNNER_TEMP/um-monitor-install-artifacts/monitor-install-report.json" || true
+          tail -n 60 "$RUNNER_TEMP/um-monitor-install-lab/driver.log" 2>/dev/null || true

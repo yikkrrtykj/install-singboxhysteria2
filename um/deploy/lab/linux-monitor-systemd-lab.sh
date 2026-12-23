@@ -50,6 +50,12 @@ report() {
     local rc=$?
     set +e
     cleanup
+    # The runner's upload-artifact step runs as the unprivileged runner user, while this
+    # lab runs under sudo and copies the sboxweb-owned 0600 history database. Make the
+    # evidence tree world-readable (it contains no secrets) so the upload does not fail
+    # on the copied DB file. Observed in run 51268365412: the lab passed and the zip
+    # failed EACCES on db/history.sqlite3.
+    chmod -R a+rX "$ARTIFACTS" 2>/dev/null || true
     mkdir -p "$ARTIFACTS" 2>/dev/null || true
     python3 - "$ARTIFACTS/monitor-systemd-report.json" "$PASS" "$FAIL" "$rc" <<'PY' || true
 import json, sys, time
