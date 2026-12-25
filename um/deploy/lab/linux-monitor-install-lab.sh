@@ -617,16 +617,21 @@ expect_refusal "downgrade-upgrade" "older version" \
 # the refusal, then restore the good slot and let the rest of the drill continue.
 cp -p -- "$BIN_BACKUP" "$ROOT/bin-backup.good"
 cp -p -- "$BIN_DEST" "$BIN_BACKUP"
+CORRUPT_SLOT_SHA="$(sha_of "$BIN_BACKUP")"
+[ "$CORRUPT_SLOT_SHA" != "$sha1" ] || fail "the corrupted slot still looks like the rc.1 binary"
 expect_refusal "rollback-inconsistent-slot" "inconsistent" bash "$INSTALLER" rollback
 [ "$(binary_version | jq -r '.version // ""')" = "$V2" ] \
     && [ "$(systemctl is-active "$UNIT_NAME" 2>&1 || true)" = "active" ] \
     && [ "$(state_val installed.version)" = "$V2" ] && [ "$(state_val previous.version)" = "$V1" ] \
     && pass "inconsistent-slot refusal left $V2 running and the state untouched" \
     || fail "inconsistent-slot refusal changed the running release or the state"
-[ "$(sha_of "$BIN_BACKUP")" = "$(sha_of "$ROOT/bin-backup.good")" ] \
+[ "$(sha_of "$BIN_BACKUP")" = "$CORRUPT_SLOT_SHA" ] \
     && pass "refused rollback did not consume or alter the saved slot" \
     || fail "refused rollback altered the saved slot"
 cp -p -- "$ROOT/bin-backup.good" "$BIN_BACKUP"
+[ "$(sha_of "$BIN_BACKUP")" = "$sha1" ] \
+    && pass "the genuine rc.1 previous slot was restored for the remaining drill" \
+    || fail "could not restore the genuine previous slot"
 
 # ------------------------------------------------------------ failed upgrade (file-install phase)
 echo "== failed upgrade at the FILE-INSTALL phase must restore $V2 =="
