@@ -1,4 +1,4 @@
-[monitor-install] candidate digest matches the pin (c5be7eefd42aa4c56d9aa44bef5795990b2b551edcae3d98a7dcf81910d7aad1)
-[monitor-install] binary identity verified against the pin: 0.10.0-rc.1 commit 1f8d305370a4 tree 0b82d4d92374
+[monitor-install] candidate digest matches the pin (424ef8689c69fb97c0cc563d22b50488f210f342a969a1d87e21e6178767f196)
+[monitor-install] binary identity verified against the pin: 0.10.0-rc.1 commit b34456195a91 tree 3260f86fc87d
 [monitor-install] static shell matches lib/um-monitor-service-static.sha256
 install-monitor-service: an existing unmanaged /etc/systemd/system/singbox-monitor.service is present (for example the Python Monitor). This installer will not overwrite it implicitly: back it up and remove it, or pass --cutover-from-python to adopt it explicitly (stops it, saves the unit, requires an sboxweb-owned data root)

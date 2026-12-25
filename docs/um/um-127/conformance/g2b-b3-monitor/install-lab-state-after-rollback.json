@@ -2,11 +2,11 @@
   "schema": "um-monitor-service-install/1",
   "installed": {
     "version": "0.10.0-rc.1",
-    "sha256": "c5be7eefd42aa4c56d9aa44bef5795990b2b551edcae3d98a7dcf81910d7aad1",
-    "commit": "1f8d305370a4875924a0c0ccf77e2a8d345b8b74",
-    "tree": "0b82d4d92374323809c1302bc2bd596d4436255c",
+    "sha256": "424ef8689c69fb97c0cc563d22b50488f210f342a969a1d87e21e6178767f196",
+    "commit": "b34456195a918fba96b0551fa1e4ea42e3f422d7",
+    "tree": "3260f86fc87db80a22ce252ac3cf2c4fb54acee2",
     "architecture": "amd64",
-    "installed_at": "2026-12-23T08:54:35Z"
+    "installed_at": "2026-12-25T11:34:08Z"
   },
   "previous": null
 }

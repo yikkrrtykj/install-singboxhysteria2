@@ -1,4 +1,4 @@
-c5be7eefd42aa4c56d9aa44bef5795990b2b551edcae3d98a7dcf81910d7aad1  /usr/local/libexec/um-monitor-service
+424ef8689c69fb97c0cc563d22b50488f210f342a969a1d87e21e6178767f196  /usr/local/libexec/um-monitor-service
 dc4dfa7b84adb868bf69f3c8c11ae6cc833c1551332d576dd87660d7335872b0  /usr/local/libexec/um-monitor-service-run
 5b18a44f77271798ae764538a6e5bb7974c38a94e5297c25e0164bcec6c7459c  /etc/systemd/system/singbox-monitor.service
 13ecc56b39f1189f17622ccb2b0ad0c4210d20001ee556f54df10640678eb3bf  /usr/local/share/singbox-monitor/static/app.js

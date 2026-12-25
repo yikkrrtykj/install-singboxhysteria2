@@ -271,20 +271,23 @@ Verified in real CI (see checkpoint §29 for runs/artifacts):
   (session, login, snapshot, SSE, timeline, all eight P6 routes closed, static bytes);
 - real installer refusals (non-root, unpublished, bad digest not executed, dev
   manifest, tampered static, absent upgrade, downgrade, unmanaged unit without the
-  cutover flag, cutover flag without a unit); explicit Python → Go cutover over an
-  ACTIVE unmanaged unit whose session endpoint imitates Python; install, upgrade,
-  automatic restore after a failed file-install phase AND after a failed start phase
-  (broken launcher), manual rollback restoring the previous release's own launcher /
-  static / unit copies, rc.N → final accepted, final → rc.N refused, uninstall/purge —
-  with release-class artifacts built from the checkout and real Python-oracle
-  credentials;
+  cutover flag, cutover flag without a unit); explicit Python → Go cutover of the REAL
+  monitor-v2 Python runtime active as an unmanaged systemd unit (its history DB schema 5
+  is adopted by Go: same inode, integrity ok, samples kept, auth/access byte-identical);
+  install, upgrade, automatic restore after a failed file-install phase AND after a
+  failed start phase (broken launcher), manual rollback restoring the previous release's
+  own launcher / static / unit copies, rollback refusing a previous slot whose binary
+  digest does not match `state.previous.sha256` (N1 guard), rc.N → final accepted,
+  final → rc.N refused, uninstall/purge — with release-class artifacts built from the
+  checkout and real Python-oracle credentials;
 - real release workflow code paths: build-identity tests in Go; **the tag-triggered
   release workflow has not run** (no tag, no release, no artifact; pin stays
   unpublished);
-- not run: a real production/staging host install, real `systemd` on a non-disposable
-  host, actual P6/quality publication through the unit, traffic-export/journal
-  opt-in, the default switch itself, and the symlink/tamper cases a compromised root
-  could create on the host (out of the installer's threat model: it runs as root).
+- not run: a real production/staging host install (the Python → Go cutover is proven
+  only in the disposable CI lab with the real monitor-v2 runtime and synthetic traffic),
+  actual P6/quality publication through the unit, traffic-export/journal opt-in, the
+  default switch itself, and the symlink/tamper cases a compromised root could create on
+  a host (out of the installer's threat model: it runs as root).
 
 - Failure injection granularity (honest): the drill injects a failure at the first
   file-install step and a failure at the start phase; it does not separately inject a

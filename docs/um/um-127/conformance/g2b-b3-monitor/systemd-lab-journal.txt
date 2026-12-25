@@ -1,8 +1,8 @@
-Dec 23 08:54:38.047747 runnervmdxvd2 systemd[1]: Started singbox-monitor.service - UM Monitor - Go service (sing-box collector + loopback dashboard).
-Dec 23 08:54:40.164538 runnervmdxvd2 systemd[1]: Stopping singbox-monitor.service - UM Monitor - Go service (sing-box collector + loopback dashboard)...
-Dec 23 08:54:40.169246 runnervmdxvd2 systemd[1]: singbox-monitor.service: Deactivated successfully.
-Dec 23 08:54:40.169544 runnervmdxvd2 systemd[1]: Stopped singbox-monitor.service - UM Monitor - Go service (sing-box collector + loopback dashboard).
-Dec 23 08:54:41.240752 runnervmdxvd2 systemd[1]: Started singbox-monitor.service - UM Monitor - Go service (sing-box collector + loopback dashboard).
-Dec 23 08:54:41.304309 runnervmdxvd2 systemd[1]: Stopping singbox-monitor.service - UM Monitor - Go service (sing-box collector + loopback dashboard)...
-Dec 23 08:54:41.309357 runnervmdxvd2 systemd[1]: singbox-monitor.service: Deactivated successfully.
-Dec 23 08:54:41.309666 runnervmdxvd2 systemd[1]: Stopped singbox-monitor.service - UM Monitor - Go service (sing-box collector + loopback dashboard).
+Dec 25 11:34:00.406815 runnervmdxvd2 systemd[1]: Started singbox-monitor.service - UM Monitor - Go service (sing-box collector + loopback dashboard).
+Dec 25 11:34:02.500878 runnervmdxvd2 systemd[1]: Stopping singbox-monitor.service - UM Monitor - Go service (sing-box collector + loopback dashboard)...
+Dec 25 11:34:02.504980 runnervmdxvd2 systemd[1]: singbox-monitor.service: Deactivated successfully.
+Dec 25 11:34:02.505226 runnervmdxvd2 systemd[1]: Stopped singbox-monitor.service - UM Monitor - Go service (sing-box collector + loopback dashboard).
+Dec 25 11:34:03.558824 runnervmdxvd2 systemd[1]: Started singbox-monitor.service - UM Monitor - Go service (sing-box collector + loopback dashboard).
+Dec 25 11:34:03.614585 runnervmdxvd2 systemd[1]: Stopping singbox-monitor.service - UM Monitor - Go service (sing-box collector + loopback dashboard)...
+Dec 25 11:34:03.619249 runnervmdxvd2 systemd[1]: singbox-monitor.service: Deactivated successfully.
+Dec 25 11:34:03.619503 runnervmdxvd2 systemd[1]: Stopped singbox-monitor.service - UM Monitor - Go service (sing-box collector + loopback dashboard).

@@ -1,0 +1,16 @@
+== explicit Python -> Go cutover (REAL monitor-v2 runtime, active unmanaged unit) ==
+PASS REAL monitor-v2 Python unit is active and answers /api/v1/session
+PASS the pre-existing unit runs the Python interpreter (/usr/bin/python3.12), not the Go binary
+PASS REAL Python monitor wrote <data-dir>/diagnostics/history.sqlite3 with timeline samples
+PASS Python monitor history is schema 5 (1 timeline samples) -- the shared current version
+PASS cutover kept the SAME history database file (inode 1601146) written by Python
+PASS Go adopted Python's history: schema 5, integrity ok after cutover
+PASS Go kept Python's timeline samples (1) and grew to 2
+PASS cutover left the Python-written auth.json/access.json byte-identical
+PASS rollback-after-python-cutover refused with 'manual restore' (exit 1)
+PASS rollback-inconsistent-slot refused with 'inconsistent' (exit 1)
+PASS inconsistent-slot refusal left 0.10.0-rc.2 running and the state untouched
+PASS refused rollback did not consume or alter the saved slot
+PASS the genuine rc.1 previous slot was restored for the remaining drill
+== result: PASS=152 FAIL=0 ==
+monitor-install lab: PASS=152 FAIL=0 exit=0

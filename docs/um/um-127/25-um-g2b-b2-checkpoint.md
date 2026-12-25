@@ -731,6 +731,8 @@ run `47728351669`（`458c8b27`）的 `CPython address differential (ubuntu-24.04
 
 ### 29.4 真实 installer / cutover / upgrade / rollback 演练证据（`1f8d3053`，push run `51291464103`，job `158443500711`）
 
+> 注（§29.9 增补）：本节的 cutover 使用的是"模仿 Python 会话形状"的 fake unit 替身；随后 `405734f6`/`b3445619` 已把 cutover 演练改为**真实 monitor-v2 Python 运行时**（真实 Python 3.12 systemd 单元、真实共享 history），见 §29.9。其余内容不变。
+
 - `install-lab-report.json`：**PASS 142/142**（exit 0）；四套 HTTP suite `http-cutover` / `http-install` / `http-upgrade` / `http-after-rollback` 各 **41 checks / 0 failures**。
 - **安装前拒绝（全部在写入前）**：非 root（`must run as root`）；unpublished pin（`not published`）；digest 不匹配（`bytes NOT executed`）；dev-class manifest（`class is not release`）；篡改 static（`does not match the reviewed manifest`）；未安装时 upgrade（`not installed`）；`--cutover-from-python` 但无既有单元（`no existing`）；存在未托管单元而**未**给 flag（`unmanaged`；既有单元与进程原样未动，未安装任何文件）。
 - **Python → Go cutover（活跃未托管单元）**：lab 建的 fake unit 在 9191 回答 `authenticated:false, monitor_running:true`（与 Python 运行时同形）。隐式 `install` 被拒且 fake MainPID 未变；`install --cutover-from-python`：旧单元被停、原 unit 保存到 `STATE_DIR/python-unit.backup`（内容含 fake 描述）、state `installed=0.10.0-rc.1` + `cutover_from:python`、**MainPID exe 证实为已安装 Go 二进制**、fake 进程消失、session 健康、HTTP suite 41/0 通过；`rollback` 被拒并提示 `manual restore`；`uninstall` 干净移除 unit/binary/state 且保留数据根与共享 history。
@@ -779,8 +781,51 @@ run `47728351669`（`458c8b27`）的 `CPython address differential (ubuntu-24.04
 1. **`quality-receiver` 的 `windows-exe` job 仍红**（与本分支改动无关的既有冻结 EXE UI lab）：run `51283190138` attempt 1 `quality_windows_lab.ProcessEnumerationError: cannot read process … identity: winerror=5`；attempt 2（重跑）`process tree exceeds the 64-process acceptance bound`（`tests/quality-windows-exe-lab.py` → `tests/quality_windows_lab.py` 的 `descendants()`/`_verified_table`）。`tests/quality_windows_lab.py`、`tests/quality-windows-exe-lab.py`、`tools/build-quality-windows.py` 均不在 `origin/main..HEAD` diff 中；新 Windows runner 镜像（20261213.394.1）下该 UI lab 自 12-13 起不稳定。**不把它计作 Monitor 门禁，也不当作绿**；需单独审计该 UI lab 的进程枚举/PID 复用与树上限假设。
 2. **`um-monitor-service-release.yml` 未运行**：无 tag、无 release、无发布构件；`lib/um-monitor-service-pin.sh` 保持 `unpublished`；默认下载路径端到端未运行（drill 用 `--release-dir` + 相同摘要/身份/pin 校验）。
 3. **默认切换 NOT RUN**：无真实主机 DARK→active；无 P6/quality 经单元的真实发布；无 traffic-export/journal opt-in（launcher 未提供参数，需另行评审的变更）。
-4. **真实主机 / Python→Go 真实 cutover** 未接触；cutover 只在 CI 的 fake Python unit 上演练。PR #146 仍 Draft；全部既有 HOLD 不变。
+4. **真实主机 cutover** 未接触；CI 中已用**真实 monitor-v2 Python 运行时**做 cutover 演练（§29.9：Python 写共享 history → Go 接管同 inode/schema 5/样本保留/凭据字节一致），但真实/生产主机的一次性切换与回转仍是 NOT RUN。PR #146 仍 Draft；全部既有 HOLD 不变。
 
 ### 29.8 本轮结束时状态
 
 `UM-G2-B B3 IN PROGRESS`：代码 HEAD `1f8d3053`（tree `0b82d4d9…`）上 Service Qualification push run `51291464103` **4/4 job success**：install lab 142/142 + 四套 41/0；systemd lab 12/12 + 41/0；business-e2e 22/22；service pass。B3-H 首审 FAIL 的 5 MAJOR/6 MINOR 全部修复并有回归演练；复审结论见 §29.6。仍缺：tag release、真实主机与默认切换（NOT RUN）、质量接收 Windows 冻结 EXE UI lab 的既有不稳定性（与 Monitor 无关、未当作绿）。
+
+
+### 29.9 2026-12-25 增补：真实 monitor-v2 Python → Go cutover 与 N1 回滚槽保护（HEAD `b3445619`）
+
+代码 HEAD 推进到 **`b3445619`**（`1f8d3053` → `c30d3db9` docs-only → `405734f6` lab → `48aa0c3c` installer N1 修复 + lab → `b3445619` lab 断言修正）。产品二进制未变；本轮改动为 **installer 错误路径保护（N1）** 与 **真实 Python 运行时 cutover 演练**。
+
+#### 29.9.1 真实 monitor-v2 Python → Go cutover（`405734f6`）
+
+`linux-monitor-install-lab.sh` 的原 cutover 演练用一个小 fake HTTP server 只回答 `/api/v1/session`（形状相同）；它证明了 installer 的 MainPID 守卫，但没有涉及真实 Python monitor 的文件、共享 history 与 schema。现在改为**真实 monitor-v2 Python 运行时**：
+
+- 从 checkout 复制 `monitor-v2` 到 `/tmp/um-monitor-py-runtime`（`0755`，`chmod -R a+rX`；单元以 `sboxweb` 运行，不能穿越 `/home/runner`），配 lab secret 与真实 Python-oracle 写出的 `auth.json`/`access.json`；清理函数删除 `/tmp` 运行时。
+- 既有未托管单元为真实 systemd 单元：`User=sboxweb`、`ExecStart=/usr/bin/python3 …/webapp.py serve --listen 127.0.0.1 --port 9191 … --data-dir /var/lib/singbox-monitor`；lab 等到其 `/api/v1/session` 200 且写出 `<data-dir>/diagnostics/history.sqlite3`（**schema 5**）并含真实 timeline 样本（本次 1 条），记录该文件 inode 与样本数；确认其 MainPID exe 为 `/usr/bin/python3.12`，不是 Go 二进制。
+- 普通 `install` 被拒（`unmanaged`）且 Python 单元/PID 未被动过、未安装任何文件。
+- `install --cutover-from-python` 后新增断言（job log 逐条 PASS）：旧 Python 单元的 unit 已保存且含 `monitor-v2 Python monitor`；MainPID exe = `/usr/local/libexec/um-monitor-service`；Python 进程已消失；**同一 history 文件 inode 保持**（`inode 1601146`）；`schema 5`、`PRAGMA integrity_check=ok`；Python 的 timeline 样本保留且增长（`1 → 2`）；`auth.json`/`access.json` 字节不变；41-check DARK HTTP 套件 41/0；rollback 拒绝并提示 `manual restore`；uninstall 保留数据根与共享 history。
+- 首轮在 `405734f6` 上成功：run `51776865546` 4/4 jobs；install lab 148/0（含真实 Python cutover 断言）。
+
+#### 29.9.2 N1 回滚槽保护（`48aa0c3c` + `b3445619`）
+
+B3-H 复审残留 N1（MINOR）：升级已启动新版本后才在 promote/state 写入阶段失败时，installer 会恢复运行中的旧版，但 `state.previous` 可能指向其备份已被轮换的版本。修复：
+
+- `cmd_rollback` 在停止任何东西之前校验 `sha256(BIN_BACKUP) == state.previous.sha256`；不一致即拒绝：`"the rollback slot is inconsistent ... refusing to install the wrong version; data and running service are untouched"`（不再在旧名称下装错版本）。
+- 升级启动成功但 `state_write` 失败：恢复运行中的旧版后，尝试把 state 调和为 `{installed: 运行中的旧版, previous: null}`（槽现在就是它自己的副本）；若该写入也失败，回退校验会拒绝失配槽。
+- 演练：rc.2 安装后故意用 rc.2 二进制覆盖 rc.1 的 `BIN_BACKUP`（模拟"已失败的后启动阶段轮换"），`rollback` 必须以 `inconsistent` 拒绝、rc.2 仍在运行、state 仍 `rc.2/previous rc.1` 未变、被拒的 rollback 未改动被破坏的槽；再放回真正的 rc.1 槽继续演练（`the genuine rc.1 previous slot was restored`）。
+- 首次 CI（`48aa0c3c`，run `51777855200`）唯一失败是 lab 断言写错（拿被故意破坏的槽去比"好槽"）；`b3445619` 改为与被破坏后的基线摘要比较。该失败与修复保留记录，不删。
+
+#### 29.9.3 证据（HEAD `b3445619`，push run `51778500192`，UM-G2-B Service Qualification 4/4 jobs success）
+
+| job | 结果 |
+|---|---|
+| monitor-install-lab `160072165355` | **PASS=152 / FAIL=0**；四套 HTTP 套件（cutover/install/upgrade/after-rollback）各 41/0；含真实 Python cutover 与 N1 槽保护断言 |
+| monitor-systemd-lab `160072165681` | PASS=12/0；HTTP 41/0 |
+| service `160072165739` | success |
+| P6 business-e2e `160072165778` | success（22/22） |
+
+- `docs/um/um-127/conformance/g2b-b3-monitor/` 已刷新为 `b3445619` run 的证据（54 文件：两份 report、四套 install HTTP JSON、systemd HTTP JSON、全部 ok/refusal 文本、state 快照、sha256 清单、installed-state/journal/db-verify、空 systemd-analyze 输出），新增：
+  - `install-lab-job-log-cutover-n1.txt` —— job `160072165355` 日志中真实 Python cutover / N1 / 结果关键 PASS 行（16 行）；
+  - `install-lab-run-metadata.json` —— 本次 run/job id、dashboard 数字、上一代码 HEAD、未运行项。
+- 此前 `1f8d3053` run `51291464103` 的 51 文件已被同名新证据替换（相同产品代码 + 新 lab/installer N1 修复；如需旧 run 原始数据见 GitHub Actions artifact `g2b-monitor-install-evidence` of run `51291464103`）。
+
+#### 29.9.4 状态口径（截至 `b3445619`）
+
+- `UM-G2-B B3 READY FOR OWNER`：Monitor 组件实现门禁（systemd 单元 + 真实 systemd lab、installer、真实 Python→Go cutover 演练、upgrade/rollback/两阶段失败自动恢复、SemVer、N1 回滚槽保护）在 exact code HEAD `b3445619` 的 Service Qualification 全绿。
+- **仍 NOT RUN（Owner 决策/真实环境）**：`um-monitor-service-v*` tag → `um-monitor-service-release.yml` 发布；真实/生产主机的一次性 cutover 与回转；DARK→active 默认切换；traffic-export/journal opt-in（需另行评审 launcher/unit）。全部既有 HOLD 不变。
