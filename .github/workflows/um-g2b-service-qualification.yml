@@ -353,6 +353,12 @@ jobs:
     with:
       version: 0.0.0-dryrun
       dry_run: true
+    # The called release workflow declares contents: write + actions: read at its top level
+    # (for its tag-push publish job); GitHub rejects a call whose callee requests more than
+    # the caller grants. This token can only be used for a publish if the callee's publish
+    # job runs, which requires github.ref_type == 'tag' AND preflight dry_run != 'true'; this
+    # caller always passes dry_run: true and only runs on branch/PR refs, so the publish job
+    # is required to resolve to skipped and the aggregator enforces that.
     permissions:
-      contents: read
+      contents: write
       actions: read
