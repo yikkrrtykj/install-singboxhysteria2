@@ -13,6 +13,14 @@ name: um-monitor-service-release
 # workflow triggers on a `um-monitor-service-v*` tag push and refuses to publish if the
 # release for that tag already exists.
 #
+# DRY RUN (workflow_dispatch). A manual dispatch with `dry_run: true` and a fresh `version`
+# exercises EVERYTHING except publication: preflight validation, both architecture builds
+# with real arm64 execution under qemu, the manifest/bytes cross-checks, the external
+# identity re-proof, the release notes and the pin block. It binds a LOCAL-ONLY tag inside
+# the ephemeral runner (never pushed), creates no GitHub release or asset, and edits no pin;
+# the publish job is skipped and the aggregator only passes the dry-run branch when publish
+# is exactly `skipped`. `dry_run: false` is refused: publishing still requires a tag push.
+#
 # THE S/I SEPARATION. S is the source commit whose complete product and compile inputs are
 # fixed; I is the integration commit that carries the component pin, the SHA-256 trust
 # anchor, the installer and the integration. The tag binds S. This workflow builds from S
@@ -27,6 +35,18 @@ on:
   push:
     tags:
       - 'um-monitor-service-v*'
+  # NON-PUBLISHING dry run only; see the header. Publishing requires the tag push above.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Candidate version for a NON-PUBLISHING dry run (x.y.z or x.y.z-pre); no tag is pushed, no release is created'
+        required: true
+        type: string
+      dry_run:
+        description: 'Must be true. Builds, verifies and prints the pin block only; publishing requires a tag push'
+        required: true
+        type: boolean
+        default: true
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -45,35 +65,68 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       commit: ${{ steps.v.outputs.commit }}
       tag: ${{ steps.v.outputs.tag }}
+      dry_run: ${{ steps.v.outputs.dry_run }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # the build checks the tag's commit; a shallow clone cannot
       - id: v
-        name: Derive and check the component version from the tag
+        name: Derive and check the component version (tag push, or dry-run dispatch)
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          # um-monitor-service-v0.1.0-rc.1 -> 0.1.0-rc.1
-          VERSION="${TAG#um-monitor-service-v}"
-          if [ "$VERSION" = "$TAG" ] || [ -z "$VERSION" ]; then
-            echo "::error::tag $TAG does not carry a component version"
-            exit 1
-          fi
-          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'; then
-            echo "::error::$VERSION is not a version"
-            exit 1
-          fi
-          COMMIT="$(git rev-parse "refs/tags/$TAG^{commit}")"
-          HEAD_C="$(git rev-parse HEAD)"
-          if [ "$COMMIT" != "$HEAD_C" ]; then
-            echo "::error::tag $TAG resolves to $COMMIT but the checkout is $HEAD_C"
-            exit 1
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            # A manual dispatch is a NON-PUBLISHING dry run only. It exercises build-release.sh,
+            # the manifest checks, the external identity re-proof, the notes and the pin block
+            # on an ephemeral runner. It never pushes a tag and never creates a release.
+            if [ "$DRY_RUN" != "true" ]; then
+              echo "::error::workflow_dispatch is dry-run only (dry_run must be true); publishing requires pushing a um-monitor-service-v* tag"
+              exit 1
+            fi
+            VERSION="${INPUT_VERSION:-}"
+            if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'; then
+              echo "::error::input version '$VERSION' is not a version"
+              exit 1
+            fi
+            TAG="um-monitor-service-v$VERSION"
+            # A dry run must not reuse an existing component version: its bytes are immutable
+            # and the dry run is not that version's provenance.
+            if git rev-parse --verify --quiet "refs/tags/$TAG" >/dev/null 2>&1 \
+               || [ -n "$(git ls-remote --tags origin "refs/tags/$TAG" 2>/dev/null)" ]; then
+              echo "::error::tag $TAG already exists; a dry run must use a fresh candidate version"
+              exit 1
+            fi
+            COMMIT="$(git rev-parse HEAD)"
+            echo "dry_run=true" >> "$GITHUB_OUTPUT"
+            echo "DRY RUN (nothing is pushed or published): candidate tag $TAG -> version $VERSION at $COMMIT"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            # um-monitor-service-v0.1.0-rc.1 -> 0.1.0-rc.1
+            VERSION="${TAG#um-monitor-service-v}"
+            if [ "$VERSION" = "$TAG" ] || [ -z "$VERSION" ]; then
+              echo "::error::tag $TAG does not carry a component version"
+              exit 1
+            fi
+            if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'; then
+              echo "::error::$VERSION is not a version"
+              exit 1
+            fi
+            COMMIT="$(git rev-parse "refs/tags/$TAG^{commit}")"
+            HEAD_C="$(git rev-parse HEAD)"
+            if [ "$COMMIT" != "$HEAD_C" ]; then
+              echo "::error::tag $TAG resolves to $COMMIT but the checkout is $HEAD_C"
+              exit 1
+            fi
+            echo "dry_run=false" >> "$GITHUB_OUTPUT"
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "tag $TAG -> version $VERSION at $COMMIT"
+
       - name: Refuse to republish an existing component release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -120,6 +173,19 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-user-static jq
           command -v qemu-aarch64-static
+      - name: "Dry-run only: bind a LOCAL-ONLY tag for the build (never pushed)"
+        if: needs.preflight.outputs.dry_run == 'true'
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+          COMMIT: ${{ needs.preflight.outputs.commit }}
+        run: |
+          set -euo pipefail
+          # build-release.sh binds the manifest tag to the tag object at this commit. In a dry
+          # run the tag only exists in this ephemeral workspace: it is never pushed and no
+          # GitHub release is created from it.
+          git tag "$TAG" "$COMMIT"
+          [ "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$COMMIT" ] || { echo "::error::local dry-run tag does not resolve to the built commit"; exit 1; }
+          echo "local-only tag $TAG created for the dry-run build; it is never pushed"
       - name: Build the artifacts, source-bound
         id: build
         env:
@@ -243,6 +309,8 @@ jobs:
 
   publish:
     needs: [preflight, build]
+    # A dry run must never publish: the aggregator requires this job to resolve to `skipped`.
+    if: needs.preflight.outputs.dry_run != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -311,10 +379,63 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # Dry-run only: report what a tag push WOULD have published, without publishing it and
+  # without touching the pin. This job does no write API call; it only prints to the log and
+  # the step summary from the downloaded build artifact.
+  dryrun-report:
+    needs: [preflight, build]
+    if: needs.preflight.outputs.dry_run == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: um-monitor-service-dist
+          path: dist
+      - name: Report the DRY-RUN result (no tag pushed, no release created)
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          AMD64: ${{ needs.build.outputs.amd64_sha }}
+          ARM64: ${{ needs.build.outputs.arm64_sha }}
+          COMMIT: ${{ needs.preflight.outputs.commit }}
+          TREE: ${{ needs.build.outputs.tree }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          {
+            echo "### um-monitor-service DRY RUN — NOTHING PUBLISHED"
+            echo ""
+            echo "| field | value |"
+            echo "| --- | --- |"
+            echo "| candidate tag (NOT pushed) | \`$TAG\` |"
+            echo "| source commit (S) | \`$COMMIT\` |"
+            echo "| source tree | \`$TREE\` |"
+            echo "| linux/amd64 sha256 | \`$AMD64\` |"
+            echo "| linux/arm64 sha256 | \`$ARM64\` |"
+            echo "| workflow run | $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID |"
+            echo ""
+            echo "**This was a workflow_dispatch DRY RUN.** No tag was pushed, no GitHub release or"
+            echo "asset was created, and the pin file was not edited. Publishing requires an"
+            echo "owner-approved tag push."
+            echo ""
+            echo "### Pin block a real release would print (for review only — do NOT paste yet)"
+            echo ""
+            echo "\`\`\`"
+            echo 'SBXCM_UM_MONITOR_SERVICE_PIN_STATE="published"'
+            echo "SBXCM_UM_MONITOR_SERVICE_PIN_VERSION=\"${VERSION}\""
+            echo "SBXCM_UM_MONITOR_SERVICE_PIN_BASE_URL=\"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG\""
+            echo "SBXCM_UM_MONITOR_SERVICE_PIN_SHA256_AMD64=\"$AMD64\""
+            echo "SBXCM_UM_MONITOR_SERVICE_PIN_SHA256_ARM64=\"$ARM64\""
+            echo "SBXCM_UM_MONITOR_SERVICE_PIN_COMMIT=\"$COMMIT\""
+            echo "SBXCM_UM_MONITOR_SERVICE_PIN_TREE=\"$TREE\""
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "DRY RUN ONLY: no tag pushed, no release created, pin unchanged"
+
   # Stable aggregator, so a required check only ever has to track one name, and a skipped
   # publish cannot read as a quiet green.
   release-result:
-    needs: [preflight, build, publish]
+    needs: [preflight, build, publish, dryrun-report]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -323,8 +444,26 @@ jobs:
           PRE: ${{ needs.preflight.result }}
           BLD: ${{ needs.build.result }}
           PUB: ${{ needs.publish.result }}
+          REPORT: ${{ needs.dryrun-report.result }}
+          DRY: ${{ needs.preflight.outputs.dry_run }}
         run: |
-          echo "preflight=$PRE build=$BLD publish=$PUB"
+          echo "preflight=$PRE build=$BLD publish=$PUB dryrun_report=$REPORT dry_run=$DRY"
+          if [ "$DRY" = "true" ]; then
+            # A dry run passes ONLY when preflight/build/report succeeded and publish was
+            # skipped. It is reported as a DRY RUN, never as "pre-release published".
+            for r in "$PRE" "$BLD" "$REPORT"; do
+              if [ "$r" != "success" ]; then
+                echo "::error::um-monitor-service-release DRY RUN FAILED: a job resolved to '$r' (only 'success' passes)"
+                exit 1
+              fi
+            done
+            if [ "$PUB" != "skipped" ]; then
+              echo "::error::um-monitor-service-release DRY RUN FAILED: the publish job resolved to '$PUB' (it must be skipped in a dry run; nothing may be published)"
+              exit 1
+            fi
+            echo "um-monitor-service-release: DRY RUN PASSED — nothing was published (publish skipped as required)"
+            exit 0
+          fi
           for r in "$PRE" "$BLD" "$PUB"; do
             if [ "$r" != "success" ]; then
               echo "::error::um-monitor-service-release FAILED: a job resolved to '$r' (only 'success' passes)"
