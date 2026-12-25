@@ -13,13 +13,16 @@ name: um-monitor-service-release
 # workflow triggers on a `um-monitor-service-v*` tag push and refuses to publish if the
 # release for that tag already exists.
 #
-# DRY RUN (workflow_dispatch). A manual dispatch with `dry_run: true` and a fresh `version`
+# DRY RUN (`workflow_call` from UM-G2-B Service Qualification, or `workflow_dispatch` once
+# the workflow is registered). A dry run with `dry_run: true` and a fresh `version`
 # exercises EVERYTHING except publication: preflight validation, both architecture builds
 # with real arm64 execution under qemu, the manifest/bytes cross-checks, the external
 # identity re-proof, the release notes and the pin block. It binds a LOCAL-ONLY tag inside
 # the ephemeral runner (never pushed), creates no GitHub release or asset, and edits no pin;
 # the publish job is skipped and the aggregator only passes the dry-run branch when publish
 # is exactly `skipped`. `dry_run: false` is refused: publishing still requires a tag push.
+# The workflow is only ever triggered for publication by a `um-monitor-service-v*` tag; the
+# publish job additionally requires `github.ref_type == 'tag'`.
 #
 # THE S/I SEPARATION. S is the source commit whose complete product and compile inputs are
 # fixed; I is the integration commit that carries the component pin, the SHA-256 trust
@@ -47,6 +50,18 @@ on:
         required: true
         type: boolean
         default: true
+  # Called by the UM-G2-B Service Qualification job `monitor-release-dryrun` on branch
+  # pushes/PRs: exercises the real release pipeline without pushing a tag or publishing.
+  workflow_call:
+    inputs:
+      version:
+        description: 'Candidate version for a NON-PUBLISHING dry run (x.y.z or x.y.z-pre)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Must be true. Publishing requires a tag push'
+        required: true
+        type: boolean
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -73,19 +88,16 @@ jobs:
       - id: v
         name: Derive and check the component version (tag push, or dry-run dispatch)
         env:
-          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
           INPUT_VERSION: ${{ inputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          if [ "$EVENT" = "workflow_dispatch" ]; then
-            # A manual dispatch is a NON-PUBLISHING dry run only. It exercises build-release.sh,
-            # the manifest checks, the external identity re-proof, the notes and the pin block
-            # on an ephemeral runner. It never pushes a tag and never creates a release.
-            if [ "$DRY_RUN" != "true" ]; then
-              echo "::error::workflow_dispatch is dry-run only (dry_run must be true); publishing requires pushing a um-monitor-service-v* tag"
-              exit 1
-            fi
+          if [ "$DRY_RUN" = "true" ]; then
+            # A dry run (workflow_call from Service Qualification, or a manual dispatch) is
+            # NON-PUBLISHING. It exercises build-release.sh, the manifest checks, the external
+            # identity re-proof, the notes and the pin block on an ephemeral runner. It never
+            # pushes a tag and never creates a release.
             VERSION="${INPUT_VERSION:-}"
             if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'; then
               echo "::error::input version '$VERSION' is not a version"
@@ -103,6 +115,10 @@ jobs:
             echo "dry_run=true" >> "$GITHUB_OUTPUT"
             echo "DRY RUN (nothing is pushed or published): candidate tag $TAG -> version $VERSION at $COMMIT"
           else
+            if [ "$REF_TYPE" != "tag" ]; then
+              echo "::error::only a um-monitor-service-v* tag push may publish; non-tag runs must pass dry_run=true"
+              exit 1
+            fi
             TAG="${GITHUB_REF_NAME}"
             # um-monitor-service-v0.1.0-rc.1 -> 0.1.0-rc.1
             VERSION="${TAG#um-monitor-service-v}"
@@ -310,7 +326,8 @@ jobs:
   publish:
     needs: [preflight, build]
     # A dry run must never publish: the aggregator requires this job to resolve to `skipped`.
-    if: needs.preflight.outputs.dry_run != 'true'
+    # Publishing also requires a tag ref, belt and braces against any non-tag trigger.
+    if: github.ref_type == 'tag' && needs.preflight.outputs.dry_run != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

@@ -34,6 +34,7 @@ on:
       - 'lib/**'
       - 'tests/remote-production/**'
       - '.github/workflows/um-g2b-service-qualification.yml'
+      - '.github/workflows/um-monitor-service-release.yml'
   pull_request:
     paths:
       - 'um/**'
@@ -49,6 +50,7 @@ on:
       - 'lib/**'
       - 'tests/remote-production/**'
       - '.github/workflows/um-g2b-service-qualification.yml'
+      - '.github/workflows/um-monitor-service-release.yml'
 
 permissions:
   contents: read
@@ -337,3 +339,20 @@ jobs:
           set -euxo pipefail
           cat "$RUNNER_TEMP/um-monitor-install-artifacts/monitor-install-report.json" || true
           tail -n 60 "$RUNNER_TEMP/um-monitor-install-lab/driver.log" 2>/dev/null || true
+
+
+  # The release workflow must never actually publish without an owner-approved tag push.
+  # Here we CALL it as a reusable workflow in its explicit dry-run mode: both architectures
+  # are built (arm64 executed under qemu), the manifest/bytes checks, the EXTERNAL identity
+  # re-proof, the release notes and the pin block all run, while the publish job is required
+  # to resolve to `skipped` and the aggregator reports "DRY RUN PASSED -- nothing was
+  # published". No tag is pushed, no release or asset is created, the pin is not edited.
+  monitor-release-dryrun:
+    name: monitor release pipeline dry run (no publish)
+    uses: ./.github/workflows/um-monitor-service-release.yml
+    with:
+      version: 0.0.0-dryrun
+      dry_run: true
+    permissions:
+      contents: read
+      actions: read
