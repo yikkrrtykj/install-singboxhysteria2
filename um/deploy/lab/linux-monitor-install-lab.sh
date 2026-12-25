@@ -12,12 +12,14 @@
 #     NOT executed); dev-class manifest; tampered static shell; upgrade when absent;
 #     unmanaged existing unit without the explicit flag; --cutover-from-python with no
 #     unit to adopt;
-#   * Python -> Go cutover with an ACTIVE unmanaged unit whose session endpoint imitates
-#     the Python runtime (authenticated:false, monitor_running:true): refused implicitly,
-#     then adopted with --cutover-from-python -- old unit stopped and saved, MainPID of
-#     the running unit proven to be the installed Go binary, full DARK HTTP suite on the
-#     Go service, cutover_from recorded, rollback to Python refused with the manual
-#     restore hint;
+#   * Python -> Go cutover of the REAL monitor-v2 Python runtime, active as an unmanaged
+#     systemd unit: it serves the same 9191 API and writes
+#     <data-dir>/diagnostics/history.sqlite3 (schema 5). The plain install is refused
+#     while that unit stays untouched; --cutover-from-python stops it, saves its unit,
+#     proves the new MainPID is the installed Go binary, and the Go service adopts the
+#     SAME Python-written history file (same inode, schema 5, integrity ok, samples not
+#     lost, credentials byte-identical). rollback to Python refuses with the manual
+#     restore hint; uninstall keeps the data root;
 #   * install rc.1: verified release binary + launcher + static + unit at canonical
 #     paths; identity is the pinned release (version, commit, tree); unit runs as
 #     sboxweb; full DARK HTTP/disk suite; history at <data-dir>/diagnostics;
@@ -75,6 +77,7 @@ CREATED_GROUP=0
 LAUNCHER_MOVED=0
 BROKEN_LAUNCHER=0
 LAUNCHER_ORIG="$ROOT/launcher.orig"
+PY_RUNTIME="/tmp/um-monitor-py-runtime"
 
 pass() { PASS=$((PASS + 1)); printf '  PASS %s\n' "$*"; }
 fail() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$*"; }
@@ -109,6 +112,7 @@ cleanup() {
         BROKEN_LAUNCHER=0
     fi
     systemctl disable --now "$UNIT_NAME" >/dev/null 2>&1
+    rm -rf -- "$PY_RUNTIME"
     rm -f -- "$UNIT_DEST" "$UNIT_BACKUP" "$BIN_DEST" "$BIN_BACKUP" "$RUN_DEST" "$RUN_BACKUP"
     rm -rf -- "$STATIC_PARENT" "$STATE_DIR" "$DATA_DIR" "$CONF_DIR"
     if [ "$CREATED_USER" = 1 ]; then userdel sboxweb >/dev/null 2>&1; fi
@@ -306,67 +310,96 @@ expect_refusal "cutover-without-unit" "no existing" \
     || fail "cutover flag with no existing unit left files behind"
 
 # ------------------------------------------------------------ Python cutover --
-echo "== explicit Python -> Go cutover (active unmanaged unit) =="
-cat > "$ROOT/fake-python-monitor.py" <<'PY'
-# Stand-in for an ACTIVE monitor-v2 deployment during the cutover drill. It answers only
-# the shape an old process would: /api/v1/session returns authenticated:false and
-# monitor_running:true. That is exactly what the Go health probe checks, so without the
-# MainPID-is-the-installed-binary assertion the installer could report success while this
-# process kept serving on 9191.
-import http.server, json
-class Handler(http.server.BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
-    def do_GET(self):
-        if self.path == '/api/v1/session':
-            body = json.dumps({'authenticated': False, 'monitor_running': True,
-                               'password_configured': True}).encode('utf-8')
-            self.send_response(200)
-            self.send_header('Content-Type', 'application/json')
-            self.send_header('Content-Length', str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-        else:
-            self.send_response(404)
-            self.end_headers()
-http.server.ThreadingHTTPServer(('127.0.0.1', 9191), Handler).serve_forever()
-PY
-chmod 0644 "$ROOT/fake-python-monitor.py"
+echo "== explicit Python -> Go cutover (REAL monitor-v2 runtime, active unmanaged unit) =="
+# Publish a world-readable copy of the REAL monitor-v2 Python runtime (the checkout lives
+# under /home/runner, which sboxweb cannot traverse). This is the product's existing Python
+# monitor, not a stand-in: it serves the same 9191 API, writes
+# <data-dir>/diagnostics/history.sqlite3 (schema 5, mode 0700/0600) and answers
+# /api/v1/session exactly like an old deployment. The implicit refusal must leave it
+# untouched; --cutover-from-python must stop it, save its unit, prove the new MainPID is
+# the Go binary, and keep serving the SAME history database that Python wrote.
+# /tmp, not $ROOT: the unit runs as sboxweb, which cannot traverse /home/runner.
+rm -rf -- "$PY_RUNTIME"
+mkdir -p "$PY_RUNTIME"
+chmod 0755 "$PY_RUNTIME"
+cp -a "$REPO/monitor-v2" "$PY_RUNTIME/monitor-v2"
+chmod -R a+rX "$PY_RUNTIME"
+PY_WEBAPP="$PY_RUNTIME/monitor-v2/webapp.py"
+[ -f "$PY_WEBAPP" ] || die "monitor-v2 webapp.py missing in the runtime copy"
+PY_SECRET="$PY_RUNTIME/py-service-api.secret"
+printf 'systemd-cutover-lab-secret\n' > "$PY_SECRET"
+chmod 0644 "$PY_SECRET"
 cat > "$UNIT_DEST" <<EOF
 [Unit]
-Description=fake python monitor for the cutover drill
+Description=monitor-v2 Python monitor (pre-cutover existing unit, lab)
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 $ROOT/fake-python-monitor.py
+User=sboxweb
+Group=sboxweb
+Environment=SINGBOX_MONITOR_DATA_DIR=$DATA_DIR
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 $PY_WEBAPP serve --listen 127.0.0.1 --port $PORT --url http://127.0.0.1:9091 --secret-file $PY_SECRET --data-dir $DATA_DIR --poll 1.0 --interval 2.0 --closed-ttl 600
 Restart=no
 [Install]
 WantedBy=multi-user.target
 EOF
 chmod 0644 "$UNIT_DEST"
 systemctl daemon-reload
-systemctl start "$UNIT_NAME" || die "could not start the fake python unit"
-FAKE_OK=0
-for _ in $(seq 1 60); do
-    if curl -fsS --max-time 2 http://127.0.0.1:$PORT/api/v1/session 2>/dev/null \
+systemctl start "$UNIT_NAME" || die "could not start the real monitor-v2 Python unit"
+PY_OK=0
+for _ in $(seq 1 120); do
+    if curl -fsS --max-time 2 "http://127.0.0.1:$PORT/api/v1/session" 2>/dev/null \
             | jq -e '.monitor_running == true and .authenticated == false' >/dev/null 2>&1; then
-        FAKE_OK=1; break
+        PY_OK=1; break
     fi
-    sleep 0.25
+    sleep 0.5
 done
-[ "$FAKE_OK" = 1 ] && pass "fake Python-like unit is active and answers the session shape" \
-    || die "fake python unit never answered /api/v1/session"
-FAKE_PID="$(systemctl show -p MainPID --value "$UNIT_NAME")"
-FAKE_EXE="$(readlink -f "/proc/$FAKE_PID/exe" 2>/dev/null || true)"
-[ "$FAKE_EXE" != "$BIN_DEST" ] && pass "the pre-existing unit is running a non-Go executable ($FAKE_EXE)" \
-    || fail "fake pre-existing unit executable unexpectedly equals BIN_DEST"
+[ "$PY_OK" = 1 ] && pass "REAL monitor-v2 Python unit is active and answers /api/v1/session" \
+    || die "real monitor-v2 unit never answered /api/v1/session: $(journalctl -u "$UNIT_NAME" -n 25 --no-pager 2>/dev/null | tail -5 | tr '\n' ' ')"
+PY_PID="$(systemctl show -p MainPID --value "$UNIT_NAME")"
+PY_EXE="$(readlink -f "/proc/$PY_PID/exe" 2>/dev/null || true)"
+[ "$PY_EXE" != "$BIN_DEST" ] && pass "the pre-existing unit runs the Python interpreter ($PY_EXE), not the Go binary" \
+    || fail "pre-existing unit executable unexpectedly equals BIN_DEST"
+PY_DB="$DATA_DIR/diagnostics/history.sqlite3"
+PY_DB_OK=0
+for _ in $(seq 1 120); do
+    if [ -f "$PY_DB" ] && python3 - "$PY_DB" <<'PY'
+import sqlite3, sys
+con = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
+try:
+    n = con.execute("SELECT COUNT(*) FROM timeline_samples").fetchone()[0]
+finally:
+    con.close()
+raise SystemExit(0 if n >= 1 else 1)
+PY
+    then PY_DB_OK=1; break; fi
+    sleep 0.5
+done
+[ "$PY_DB_OK" = 1 ] && pass "REAL Python monitor wrote <data-dir>/diagnostics/history.sqlite3 with timeline samples" \
+    || die "Python monitor did not write the shared history database"
+PY_INODE="$(stat -c '%i' "$PY_DB")"
+PY_STATE="$(python3 - "$PY_DB" <<'PY'
+import sqlite3, sys
+con = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
+schema = str(con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0])
+samples = con.execute("SELECT COUNT(*) FROM timeline_samples").fetchone()[0]
+con.close()
+print("%s %d" % (schema, samples))
+PY
+)"
+PY_SCHEMA="${PY_STATE%% *}"; PY_SAMPLES="${PY_STATE##* }"
+[ "$PY_SCHEMA" = "5" ] && pass "Python monitor history is schema 5 ($PY_SAMPLES timeline samples) -- the shared current version" \
+    || fail "Python history schema is '${PY_SCHEMA}', expected 5"
+PY_AUTH_SHA="$(sha_of "$DATA_DIR/auth.json")"
+PY_ACCESS_SHA="$(sha_of "$DATA_DIR/access.json")"
 
 expect_refusal "unmanaged-unit" "unmanaged" \
     bash "$INSTALLER" install --release-dir "$ROOT/rel1" --pin-file "$PIN1" \
     --static-source "$STATIC_SRC"
 [ "$(systemctl is-active "$UNIT_NAME" 2>&1 || true)" = "active" ] \
-    && [ "$(systemctl show -p MainPID --value "$UNIT_NAME")" = "$FAKE_PID" ] \
-    && pass "implicit install refusal left the existing unit and its process untouched" \
-    || fail "implicit install refusal changed the existing unit/process"
+    && [ "$(systemctl show -p MainPID --value "$UNIT_NAME")" = "$PY_PID" ] \
+    && pass "implicit install refusal left the existing Python unit and its process untouched" \
+    || fail "implicit install refusal changed the existing Python unit/process"
 [ ! -e "$BIN_DEST" ] && [ ! -e "$STATE_FILE" ] && pass "implicit refusal installed nothing" \
     || fail "implicit refusal left files behind"
 
@@ -376,26 +409,50 @@ expect_ok "cutover-install" bash "$INSTALLER" install --cutover-from-python \
 [ "$(state_val installed.version)" = "$V1" ] && [ "$(state_val cutover_from)" = "python" ] \
     && pass "state records installed $V1 with cutover_from=python" \
     || fail "state after cutover: installed=$(state_val installed.version) cutover_from=$(state_val cutover_from)"
-[ -f "$CUTOVER_UNIT_BACKUP" ] && grep -q "fake python monitor for the cutover drill" "$CUTOVER_UNIT_BACKUP" \
-    && pass "the old unit was saved at $CUTOVER_UNIT_BACKUP" \
-    || fail "the old unit was not saved"
+[ -f "$CUTOVER_UNIT_BACKUP" ] && grep -q "monitor-v2 Python monitor" "$CUTOVER_UNIT_BACKUP" \
+    && pass "the old Python unit was saved at $CUTOVER_UNIT_BACKUP" \
+    || fail "the old Python unit was not saved"
 CUTOVER_EXE="$(mainpid_exe)"
 [ "$CUTOVER_EXE" = "$BIN_DEST" ] \
     && pass "cutover MainPID executable is the installed Go binary ($CUTOVER_EXE)" \
     || fail "cutover MainPID executable is '$CUTOVER_EXE', not $BIN_DEST"
-if pgrep -f 'fake-python-monitor.py' >/dev/null 2>&1; then
-    fail "the pre-existing Python stand-in is still running after cutover"
+if pgrep -f "um-monitor-py-runtime/monitor-v2/webapp.py serve" >/dev/null 2>&1; then
+    fail "the pre-existing Python monitor is still running after cutover"
 else
-    pass "the pre-existing Python stand-in is gone after cutover"
+    pass "the pre-existing Python monitor is gone after cutover"
 fi
+[ "$(stat -c '%i' "$PY_DB")" = "$PY_INODE" ] \
+    && pass "cutover kept the SAME history database file (inode $PY_INODE) written by Python" \
+    || fail "history database inode changed across cutover"
+CUTOVER_STATE="$(python3 - "$PY_DB" <<'PY'
+import sqlite3, sys
+con = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True)
+schema = str(con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0])
+samples = con.execute("SELECT COUNT(*) FROM timeline_samples").fetchone()[0]
+ic = con.execute("PRAGMA integrity_check").fetchone()[0]
+con.close()
+print("%s %d %s" % (schema, samples, ic))
+PY
+)"
+CUTOVER_SCHEMA="${CUTOVER_STATE%% *}"; REST="${CUTOVER_STATE#* }"; CUTOVER_SAMPLES="${REST%% *}"; CUTOVER_IC="${REST##* }"
+[ "$CUTOVER_SCHEMA" = "5" ] && [ "$CUTOVER_IC" = "ok" ] \
+    && pass "Go adopted Python's history: schema 5, integrity ok after cutover" \
+    || fail "history after cutover: schema=$CUTOVER_SCHEMA integrity=$CUTOVER_IC"
+[ "$CUTOVER_SAMPLES" -ge "$PY_SAMPLES" ] \
+    && pass "Go kept Python's timeline samples ($PY_SAMPLES) and grew to $CUTOVER_SAMPLES" \
+    || fail "timeline samples dropped from $PY_SAMPLES to $CUTOVER_SAMPLES across cutover"
+[ "$(sha_of "$DATA_DIR/auth.json")" = "$PY_AUTH_SHA" ] && [ "$(sha_of "$DATA_DIR/access.json")" = "$PY_ACCESS_SHA" ] \
+    && pass "cutover left the Python-written auth.json/access.json byte-identical" \
+    || fail "credentials changed across cutover"
 sleep 1
 session_ok && pass "session endpoint healthy on the Go service after cutover" \
     || fail "session unhealthy after cutover"
 if run_http_suite "http-cutover"; then
-    pass "full DARK HTTP/disk suite (34 checks) passed on the Go service after cutover"
+    pass "full DARK HTTP/disk suite (41 checks) passed on the Go service after cutover"
 else
     fail "HTTP/disk suite failed after cutover"
 fi
+
 expect_refusal "rollback-after-python-cutover" "manual restore" \
     bash "$INSTALLER" rollback
 [ "$(binary_version | jq -r '.version // ""')" = "$V1" ] \
@@ -454,7 +511,7 @@ sleep 1
 session_ok && pass "session endpoint healthy after install" || fail "session unhealthy after install"
 
 if run_http_suite "http-install"; then
-    pass "full DARK HTTP/disk suite (34 checks: session/login/snapshot/SSE/timeline/all 8 P6 routes/static/DB) passed on the installed release"
+    pass "full DARK HTTP/disk suite (41 checks: session/login/snapshot/SSE/timeline/all 8 P6 routes/probes token/static/DB) passed on the installed release"
 else
     fail "DARK HTTP/disk suite reported failures on the installed release"
 fi
@@ -541,7 +598,7 @@ PY
 state_json > "$ARTIFACTS/state-rc2.json" 2>/dev/null || true
 sha256sum "$BIN_DEST" "$RUN_DEST" "$UNIT_DEST" "$STATIC_PARENT/static"/* > "$ARTIFACTS/sha256-rc2.txt" 2>&1 || true
 if run_http_suite "http-upgrade"; then
-    pass "full DARK HTTP/disk suite (34 checks) passed after upgrade"
+    pass "full DARK HTTP/disk suite (41 checks) passed after upgrade"
 else
     fail "HTTP/disk suite failed after upgrade"
 fi
@@ -673,7 +730,7 @@ expect_ok "rollback-rc1" bash "$INSTALLER" rollback || die "manual rollback fail
 sleep 1
 session_ok && pass "session healthy after rollback" || fail "session unhealthy after rollback"
 if run_http_suite "http-after-rollback"; then
-    pass "full DARK HTTP/disk suite (34 checks) passed after rollback"
+    pass "full DARK HTTP/disk suite (41 checks) passed after rollback"
 else
     fail "HTTP/disk suite failed after rollback"
 fi
