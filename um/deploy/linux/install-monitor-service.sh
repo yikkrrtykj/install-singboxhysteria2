@@ -661,6 +661,13 @@ cmd_upgrade() {
             log "could not record the upgrade state; restoring $cur_ver from the rollback slot"
             systemctl stop "$UNIT_NAME" >/dev/null 2>&1 || true
             if restore_current && start_unit && wait_healthy 30; then
+                # The rollback slot now holds the running release's own copy (promotion
+                # already happened before the failed state write), so the honest state is
+                # "installed=$cur_ver, previous=null". If this write also fails the old
+                # state names a previous release that no longer matches the slot; rollback
+                # then refuses on the digest guard instead of installing the wrong version.
+                state_write "$cur_json" "null" "$cutover" \
+                    || log "WARNING: state could not be reconciled; rollback will refuse the stale slot"
                 log "restored and restarted $cur_ver"
                 die "upgrade to $VERSION was not recorded and was rolled back to $cur_ver"
             fi
@@ -699,6 +706,15 @@ cmd_rollback() {
     [ -f "$BIN_BACKUP" ] || die "saved previous binary missing: $BIN_BACKUP"
     [ -f "$RUN_BACKUP" ] || die "saved previous launcher missing: $RUN_BACKUP"
     [ -d "$STATIC_BACKUP" ] || die "saved previous static tree missing: $STATIC_BACKUP"
+    # The saved slot must BE the release state.json names. If an earlier upgrade started
+    # the new release and then failed while rotating the slot or writing state, the
+    # `previous` entry can name a release whose backups were already replaced. Restoring
+    # that slot would install the WRONG version under the recorded name; refuse instead.
+    # (B3-H re-review N1, MINOR.)
+    prev_sha="$(printf '%s' "$prev_json" | jq -r '.sha256 // empty')"
+    [ -n "$prev_sha" ] || die "previous release record has no sha256; refusing rollback"
+    got_prev_sha="$(sha256sum -- "$BIN_BACKUP" | awk '{print $1}')"
+    [ "$got_prev_sha" = "$prev_sha" ] || die "the saved previous binary ($got_prev_sha) is not the previous release recorded in state ($prev_ver sha256 $prev_sha): the rollback slot is inconsistent (a failed post-start upgrade step may have rotated it). Refusing to install the wrong version; data and running service are untouched. Re-run an upgrade or install the wanted release to rebuild the slot"
     old_json="$(jq -c '.installed' "$STATE_FILE")"
     cutover="$(state_get cutover_from || true)"
     stop_unit || die "could not stop $UNIT_NAME cleanly; rollback aborted"

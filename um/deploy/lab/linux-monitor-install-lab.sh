@@ -611,6 +611,23 @@ expect_refusal "downgrade-upgrade" "older version" \
 [ "$(systemctl is-active "$UNIT_NAME" 2>&1 || true)" = "active" ] \
     && pass "service still active after downgrade refusal" || fail "service not active after downgrade refusal"
 
+# N1 guard: a saved "previous" slot that is NOT the release state.json names (what a
+# failed post-start upgrade step could leave behind) must make rollback REFUSE rather
+# than install the wrong version under the old name. Corrupt the slot on purpose, expect
+# the refusal, then restore the good slot and let the rest of the drill continue.
+cp -p -- "$BIN_BACKUP" "$ROOT/bin-backup.good"
+cp -p -- "$BIN_DEST" "$BIN_BACKUP"
+expect_refusal "rollback-inconsistent-slot" "inconsistent" bash "$INSTALLER" rollback
+[ "$(binary_version | jq -r '.version // ""')" = "$V2" ] \
+    && [ "$(systemctl is-active "$UNIT_NAME" 2>&1 || true)" = "active" ] \
+    && [ "$(state_val installed.version)" = "$V2" ] && [ "$(state_val previous.version)" = "$V1" ] \
+    && pass "inconsistent-slot refusal left $V2 running and the state untouched" \
+    || fail "inconsistent-slot refusal changed the running release or the state"
+[ "$(sha_of "$BIN_BACKUP")" = "$(sha_of "$ROOT/bin-backup.good")" ] \
+    && pass "refused rollback did not consume or alter the saved slot" \
+    || fail "refused rollback altered the saved slot"
+cp -p -- "$ROOT/bin-backup.good" "$BIN_BACKUP"
+
 # ------------------------------------------------------------ failed upgrade (file-install phase)
 echo "== failed upgrade at the FILE-INSTALL phase must restore $V2 =="
 # The launcher SOURCE is missing for the duration of this call, so apply_release_files

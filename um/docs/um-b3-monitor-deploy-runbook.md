@@ -297,14 +297,17 @@ Verified in real CI (see checkpoint §29 for runs/artifacts):
   version_executed; rendered notes contain no over-escaped backticks), run in
   `shell-tests`.
 
-- Known residual edge (B3-H re-review N1, MINOR): if an upgrade gets as far as starting
-  the new release and then fails while rotating the rollback slot or writing the state
-  file, the installer restores the *running* previous release, but the `previous` slot
-  in `state.json` can name a release whose backups were already rotated. A later
-  `rollback` could then refuse on a missing slot or reinstall the same version. This
-  requires an already-failing upgrade; normal paths and the injected failure drills
-  are unaffected, no data is lost. To be hardened in the follow-up (stage the old
-  `.prev` until the state write commits).
-- The lab's pass messages say "34 checks" in a few places; the suite now performs 41
-  checks (all eight P6 routes + the probes token). The reports (`monitor-systemd-http.json`
-  `checks` count, `failures: 0`) are authoritative; the message text is cosmetic.
+- B3-H re-review N1 (MINOR) hardening: if an upgrade gets as far as starting the new
+  release and then fails while rotating the rollback slot or writing the state file, the
+  installer restores the running previous release and tries to reconcile `state.json`
+  to `previous: null` (the slot now holds the running release's own copy). If that
+  write also fails, `rollback` compares the saved slot binary's SHA-256 with
+  `state.previous.sha256` and **refuses** when they differ ("the rollback slot is
+  inconsistent ... refusing to install the wrong version") instead of installing an
+  unexpected release under the old name. The drill corrupts the slot on purpose and
+  asserts that refusal leaves the running release and state untouched. No data is
+  lost; recovery is to re-run an upgrade or install the wanted release to rebuild the
+  slot.
+- The lab now performs 41 checks (all eight P6 routes + the probes token) and its pass
+  messages say so; the reports (`monitor-systemd-http.json` `checks` count, `failures: 0`)
+  remain authoritative.
