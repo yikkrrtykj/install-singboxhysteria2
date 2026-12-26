@@ -1,0 +1,75 @@
+{
+  "evidence_for_head": "d2aabb9e",
+  "deltas_since_715e124d": [
+    "d2aabb9e test(um-g2b): rehearse the explicit opt-in switch mechanics on the installed systemd unit (lab only)"
+  ],
+  "push_run": {
+    "run_id": 51906387306,
+    "workflow": "UM-G2-B Service Qualification",
+    "event": "push",
+    "jobs": {
+      "monitor_systemd_lab": 160481327016,
+      "monitor_install_lab": 160481327413,
+      "service": 160481327451,
+      "p6_business_e2e": 160481327469,
+      "release_dryrun_preflight": 160481327898,
+      "release_dryrun_build": 160481647916,
+      "release_dryrun_report": 160482066065,
+      "release_dryrun_publish": 160482068427,
+      "release_dryrun_result": 160482118718
+    }
+  },
+  "systemd_lab": {
+    "passed": 33,
+    "failed": 0,
+    "verdict": "PASS",
+    "dark_suite": {
+      "checks": 41,
+      "failures": 0
+    },
+    "switch_rehearsal": {
+      "scope": "disposable CI lab, installed unit, opt-in file plumbing only; NOT the owner-approved default switch and no real host",
+      "secret_opt_in": {
+        "file": "/etc/singbox-monitor/service-api.secret",
+        "mode": "0640 root:sboxweb",
+        "argv_gains_secret_file_path": true,
+        "token_value_in_argv": false,
+        "token_value_in_environment": false,
+        "BOX_API_SECRET_env_present": false,
+        "removal_drops_secret_file_flag": true
+      },
+      "probe_opt_in": {
+        "document": "{\"v\":1,\"source\":\"production\"} at /etc/singbox-monitor/probe-targets.json (0640 root:sboxweb)",
+        "armed": {
+          "enabled": true,
+          "running": true,
+          "target_source": "production",
+          "startup_error": "",
+          "cycles_completed": 1,
+          "cycles_rejected": 0,
+          "runtime_failures": 0,
+          "cadence_seconds": 60
+        },
+        "persists_across_restart": true,
+        "dark_after_removal": {
+          "enabled": false,
+          "running": false,
+          "target_source": "dark",
+          "startup_error": "target_file_absent",
+          "cycles_completed": 0
+        }
+      },
+      "final_stop_exec_main_status": 0,
+      "not_asserted": [
+        "success status of individual public probe slots (CI egress variability); only cycle completion + acceptance",
+        "collector CONNECTED with batch_count>0 (no sing-box service.api in this lab)",
+        "management plane / P6 authority / traffic export / journal",
+        "the real-host default switch"
+      ]
+    }
+  },
+  "snapshot_nuance": {
+    "observation": "Immediately after restart with the secret present and no service.api reachable, the snapshot reported api_status CONNECTED / stale false / web_status HEALTHY with batch_count 0 (the broker initial state before the first collector poll).",
+    "implication": "The runbook switch acceptance must require batch_count > 0 (and a fresh last_success_at), not api_status alone."
+  }
+}

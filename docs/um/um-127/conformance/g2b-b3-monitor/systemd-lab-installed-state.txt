@@ -1,8 +1,8 @@
 ### systemctl show singbox-monitor.service
 Restart=on-failure
 TimeoutStopUSec=30s
-MainPID=4414
-ExecMainPID=4414
+MainPID=4402
+ExecMainPID=4402
 ExecMainStatus=0
 User=sboxweb
 Group=sboxweb
@@ -16,15 +16,15 @@ SubState=running
 ### systemctl status
 ● singbox-monitor.service - UM Monitor - Go service (sing-box collector + loopback dashboard)
      Loaded: loaded (/etc/systemd/system/singbox-monitor.service; enabled; preset: enabled)
-     Active: active (running) since Fri 2026-12-25 11:34:00 UTC; 2s ago
-   Main PID: 4414 (um-monitor-serv)
-      Tasks: 9 (limit: 17436)
-     Memory: 23.9M (peak: 23.9M)
-        CPU: 93ms
+     Active: active (running) since Sat 2026-12-26 06:01:44 UTC; 2s ago
+   Main PID: 4402 (um-monitor-serv)
+      Tasks: 10 (limit: 17432)
+     Memory: 24.4M (peak: 24.9M)
+        CPU: 81ms
      CGroup: /system.slice/singbox-monitor.service
-             └─4414 /usr/local/libexec/um-monitor-service --data-dir /var/lib/singbox-monitor --listen 127.0.0.1 --port 9191 --url http://127.0.0.1:9091 --poll 1.0 --interval 2.0 --closed-ttl 600 --static-dir /usr/local/share/singbox-monitor/static --management-socket /run/sbox-cm/sbox-cm.sock --probe-targets-file /etc/singbox-monitor/probe-targets.json
+             └─4402 /usr/local/libexec/um-monitor-service --data-dir /var/lib/singbox-monitor --listen 127.0.0.1 --port 9191 --url http://127.0.0.1:9091 --poll 1.0 --interval 2.0 --closed-ttl 600 --static-dir /usr/local/share/singbox-monitor/static --management-socket /run/sbox-cm/sbox-cm.sock --probe-targets-file /etc/singbox-monitor/probe-targets.json
 
-Dec 25 11:34:00 runnervmdxvd2 systemd[1]: Started singbox-monitor.service - UM Monitor - Go service (sing-box collector + loopback dashboard).
+Dec 26 06:01:44 runnervmdxvd2 systemd[1]: Started singbox-monitor.service - UM Monitor - Go service (sing-box collector + loopback dashboard).
 
 ### installed files
 755 root:root /usr/local/libexec/um-monitor-service
@@ -40,7 +40,7 @@ Dec 25 11:34:00 runnervmdxvd2 systemd[1]: Started singbox-monitor.service - UM M
 600 sboxweb:sboxweb /var/lib/singbox-monitor/access.json
 
 ### sha256 of installed bytes
-5464fedc8f12237d691f1e0ae7285014630eac7727e96389b3bb3c447b5a79e7  /usr/local/libexec/um-monitor-service
+fb638661f590b6de97ff66db09e63b73a8230f1af3a5de2278017e7d1af15a14  /usr/local/libexec/um-monitor-service
 018242a5aa9c2fe1896b6d98b3279362120fea40b5a1db928b324fc72bf93370  /usr/local/libexec/um-monitor-service-run
 4418b5e8635538fd4d2dfb3df2be45b050f90f8e85d7c0478759a746fcfd9210  /etc/systemd/system/singbox-monitor.service
 13ecc56b39f1189f17622ccb2b0ad0c4210d20001ee556f54df10640678eb3bf  /usr/local/share/singbox-monitor/static/app.js

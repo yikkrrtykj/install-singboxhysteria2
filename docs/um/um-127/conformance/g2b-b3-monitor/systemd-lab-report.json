@@ -1,7 +1,7 @@
 {
   "lane": "linux-monitor-systemd-lab",
-  "generated_at": 1798198444,
-  "passed": 12,
+  "generated_at": 1798264912,
+  "passed": 33,
   "failed": 0,
   "exit_code": 0,
   "verdict": "PASS"

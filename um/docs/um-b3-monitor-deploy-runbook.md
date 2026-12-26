@@ -241,6 +241,20 @@ The installed default is **DARK**. Switching to real monitoring is a separate,
 explicit, owner-approved operation; nothing in the installer or the unit turns it on.
 The default switch is **NOT RUN** and this section is the checklist for it.
 
+**Lab rehearsal of the opt-in mechanics (not the switch itself).** The disposable CI
+systemd lab (§29.11) rehearses the two file-based opt-ins on the installed unit:
+placing the 0640 root:sboxweb `service-api.secret` makes the launcher pass
+`--secret-file <path>` only (the token value never appears in argv or the process
+environment; `BOX_API_SECRET` stays absent) and removing it drops the flag again;
+placing the reviewed `{"v":1,"source":"production"}` target document at
+`/etc/singbox-monitor/probe-targets.json` arms the production probe scheduler
+(`enabled=true, target_source=production, cycles_completed=1, cycles_rejected=0,
+runtime_failures=0`), persists across a restart, and removing the file returns it to
+DARK (`target_file_absent`, 0 cycles). This proves the unit/launcher plumbing only:
+it does NOT prove a collector `CONNECTED` with `batch_count>0` against a real
+sing-box, the management plane, P6 authority, traffic-export/journal, the 60-minute
+bar, or any real-host switch — those remain NOT RUN.
+
 Preconditions: exact-HEAD CI green for the release commit; independent review closed;
 a published, pinned component release; an owner-approved change window with the
 pre-upgrade backup in hand.
@@ -255,7 +269,12 @@ pre-upgrade backup in hand.
    Confirm `/api/v1/session` still 200 and after restart the snapshot shows
    `api_status: CONNECTED`, `batch_count > 0`, `stale: false` (this is a real
    connection to the loopback `service.api` on `127.0.0.1:9091`; sing-box itself is
-   not reconfigured and `singbox_api DISABLED` stays).
+   not reconfigured and `singbox_api DISABLED` stays). **Do not accept on `api_status`
+   alone:** the lab rehearsal saw the first snapshot after restart report
+   `api_status:"CONNECTED"`, `stale:false`, `web_status:"HEALTHY"` with
+   `batch_count:0` before the first collector poll. Require `batch_count > 0` and a
+   fresh `last_success_at` after at least one poll interval; the 60-minute active soak
+   (§6.6) is the real bar.
 3. **Management plane (optional)**: start `sbox-cm.socket` (root) so the existing
    read path reaches `/run/sbox-cm/sbox-cm.sock`; `management_active` becomes true only
    through the reviewed activate flow. Until then management reads stay closed.
@@ -280,6 +299,14 @@ Python runtime during the B3 window).
 Verified in real CI (see checkpoint §29 for runs/artifacts):
 - real systemd unit start/stop/restart as sboxweb with the DARK HTTP/disk suite
   (session, login, snapshot, SSE, timeline, all eight P6 routes closed, static bytes);
+- the opt-in switch **mechanics** rehearsed on the installed unit in the disposable CI
+  lab (§29.11): file-based secret makes the launcher add `--secret-file` while the token
+  value is absent from argv and the process environment (`BOX_API_SECRET` absent); the
+  reviewed production probe target document arms the probe scheduler (1 completed,
+  accepted cycle; persists across restart) and its removal returns to DARK; the real
+  default switch, real collector CONNECTED/batch_count>0 through the unit, management
+  plane, P6 authority, traffic-export/journal and the post-switch 60-minute soak remain
+  NOT RUN;
 - real installer refusals (non-root, unpublished, bad digest not executed, dev
   manifest, tampered static, absent upgrade, downgrade, unmanaged unit without the
   cutover flag, cutover flag without a unit); explicit Python → Go cutover of the REAL

@@ -867,3 +867,35 @@ B3-H 复审残留 N1（MINOR）：升级已启动新版本后才在 promote/stat
 - **真正的 tag push 发布**：`gh release create` 上传、已存在 release 的不可变拒绝、被 tag push 自动触发的 preflight/tag 路径本身；`dry_run=false` 的拒绝分支也没有在 CI 中实际触发（代码路径 fail-closed，仅代码评审 + 本地 YAML/bash 语法检查）。
 - 真实/生产主机 cutover 与回转；DARK→active 默认切换；traffic-export/journal opt-in。
 - 结果口径不变：**B3 READY FOR OWNER**（发布、真实主机切换、默认切换仍待 Owner 批准/执行）。
+
+
+### 29.11 2026-12-26 增补（二）：opt-in 切换机制在已安装 unit 上的演练（lab-only）—— HEAD `d2aabb9e`
+
+#### 问题
+
+runbook §6 的 default-switch 清单此前只有文档；已安装 unit 只验证过 DARK 状态（无 secret、无 probe 文档、`target_file_absent`、0 cycles）。"显式 opt-in 切换"的两个文件开关（`service-api.secret`、`probe-targets.json`）的**机制**从未在真实 unit 上执行过。
+
+#### 实现（`d2aabb9e`，lab-only；产品/launcher/unit/installer 未改）
+
+`linux-monitor-systemd-lab.sh` 在 DARK 套件与 stop/restart 检查之后新增 **switch rehearsal**（仅在一次性 CI runner 上；不接触任何真实主机，不是 Owner 批准的默认切换）；并新增只读辅助脚本 `um/deploy/lab/monitor_switch_checks.py`（登录 + 认证 snapshot / timeline probes 的 JSON 视图，不打印密钥）。
+
+- **S1 collector secret opt-in**（root:sboxweb 0640 `/etc/singbox-monitor/service-api.secret`）：放文件 → systemctl restart 后：launcher 让 MainPID argv 带上 `--secret-file /etc/singbox-monitor/service-api.secret`（仅文件路径）；**token 值从不出现在 argv 或进程 environment**；`BOX_API_SECRET` 仍不在 environment；agent 仍 active；认证 snapshot 仍 200 且 `web_status ∈ {HEALTHY, STALE}`（无 service.api 可达时为 stale，不致命）；删文件 → restart → argv 不再含 `--secret-file`（回到 DARK）。10 条断言 PASS。
+- **S2 probe-plane opt-in**（root:sboxweb 0640 `/etc/singbox-monitor/probe-targets.json` = 已审核的生产文档 `{"v":1,"source":"production"}`）：restart 后 timeline 报 `probes.enabled=true`、`running=true`、`target_source="production"`、`startup_error=""`、`cycles_completed=1`（由历史库接受）、`cycles_rejected=0`、`runtime_failures=0`、`cadence_seconds=60`；**再次 restart 仍保持 armed**（`cycles_completed=1` 再现）；删文件 → restart → DARK：`enabled=false`、`running=false`、`target_source="dark"`、`startup_error="target_file_absent"`、`cycles_completed=0`。11 条断言 PASS。该窗口只跑 1 个 cycle（生产端点集合的低频请求；未断言各公开 probe slot 的成功状态，因 CI 出网可能波动；只断言 cycle 完成并被记录）。
+- 演练末尾 `systemctl stop` 仍 `ExecMainStatus=0`、无残留进程；`switch-journal.txt` 记录全程 journal。
+
+#### 证据（HEAD `d2aabb9e`，push run `51906387306`，Service Qualification 9 jobs success + 1 skipped-publish as required）
+
+- systemd lab job `160481327016`：report **PASS=33 / FAIL=0**（12 原断言 + 21 新 switch 断言）；DARK HTTP 套件仍 **41/0**；通过日志逐条 PASS。
+- 新证据（`docs/um/um-127/conformance/g2b-b3-monitor/`，现 62 文件）：`systemd-lab-switch-secret-cmdline.txt`（含 `--secret-file …` 的完整 argv，无 token 值）、`systemd-lab-switch-secret-cmdline-after-removal.txt`（无 `--secret-file`）、`systemd-lab-switch-secret-snapshot.json`、`systemd-lab-switch-probes-armed.json`、`systemd-lab-switch-probes-armed-after-restart.json`、`systemd-lab-switch-probes-dark-after-removal.json`、`systemd-lab-switch-journal.txt`、`systemd-lab-switch-metadata.json`；`systemd-lab-report.json` 更新为 33/0。
+- 同 run 其它 job：install lab `160481327413` success（152/0 不变）、service `160481327451`、P6 business `160481327469`、release dry-run preflight/build/dryrun-report/release-result success、publish skipped。
+
+#### 演练中得到的一个操作注意点（已写入 runbook §6）
+
+S1 中 secret 已配置、但本 lab 无 service.api 可达时，**重启后第一次 snapshot 会报 `api_status:"CONNECTED", stale:false, web_status:"HEALTHY"` 且 `batch_count:0`**（broker 初次发布的初始状态，早于第一次 collector poll）。因此 runbook 的验收条件里 `batch_count > 0`（及新鲜的 `last_success_at`）是必需的——**不能只看 `api_status`**。本 lab 没有把该瞬间当成连接成功；S1 只断言 200 + 闭集 `web_status`。
+
+#### 仍未运行（NOT RUN；不做 PASS 声明）
+
+- 真实/生产主机的默认切换（owner 批准窗口；含真实 sing-box service.api 连接后 `batch_count>0`、sbox-cm 管理面、P6 authority、60 分钟 soak bar）；S1 未证明 `CONNECTED` 的真实采集（本 lab 无 service.api）。
+- management 平面 / P6 authority 发布 / traffic-export / journal 的 opt-in（本演练未涉及）。
+- 真正的 tag push 发布；真实主机 Python→Go cutover。
+- 结论口径不变：**B3 READY FOR OWNER**。
