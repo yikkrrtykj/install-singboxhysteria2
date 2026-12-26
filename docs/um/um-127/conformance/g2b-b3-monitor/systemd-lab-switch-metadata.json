@@ -71,5 +71,16 @@
   "snapshot_nuance": {
     "observation": "Immediately after restart with the secret present and no service.api reachable, the snapshot reported api_status CONNECTED / stale false / web_status HEALTHY with batch_count 0 (the broker initial state before the first collector poll).",
     "implication": "The runbook switch acceptance must require batch_count > 0 (and a fresh last_success_at), not api_status alone."
+  },
+  "review_corrections": {
+    "verdict": "DELTA PASS WITH CAVEATS (no blocker)",
+    "fixed_in_docs_and_lab_messages": true,
+    "notes": [
+      "S1 snapshot is the broker initial snapshot: api_status CONNECTED / stale false / web_status HEALTHY / batch_count 0; it is NOT a connection proof",
+      "S2 has 9 assertions; S1 10; final stop/leftover 2 -> 21 new; two probe cycles total (one per restart)",
+      "armed/persist conditions now also require running=true, startup_error=\"\", cadence_seconds=60 (armed)",
+      "run 51906387306: 9 jobs = 8 success + 1 skipped publish",
+      "the lab pass message now says the snapshot is the broker initial state, NOT a connection proof"
+    ]
   }
 }

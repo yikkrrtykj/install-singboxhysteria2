@@ -378,7 +378,7 @@ printf '%s' "$SW_SNAP" | jq -e '.status == 200 and (.web_status == "HEALTHY" or 
     && pass "switch S1: snapshot is still 200 with closed-healthy web_status vocabulary while the opt-in collector has no reachable service.api" \
     || fail "switch S1: snapshot state was: $(printf '%s' "$SW_SNAP" | cut -c1-300)"
 [ "$(systemctl is-active "$UNIT_NAME" 2>&1 || true)" = "active" ] \
-    && pass "switch S1: unit stays active with the token configured but no service.api reachable (stale, not fatal)" \
+    && pass "switch S1: unit stays active with the token configured but no service.api reachable (this snapshot is the broker initial state, NOT a connection proof)" \
     || fail "switch S1: unit is not active after collector opted in without service.api"
 
 rm -f -- "$SW_SECRET_FILE"
@@ -403,14 +403,14 @@ SW_ARMED=0
 SW_ARMED_JSON=""
 for _ in $(seq 1 75); do
     SW_OUT="$(python3 "$SW_CHECK" timeline-probes --port "$PORT" --password "$PASSWORD" 2>/dev/null || true)"
-    if printf '%s' "$SW_OUT" | jq -e '.probes.enabled == true and .probes.target_source == "production" and ((.probes.cycles_completed // 0) | tonumber) >= 1' >/dev/null 2>&1; then
+    if printf '%s' "$SW_OUT" | jq -e '.probes.enabled == true and .probes.running == true and .probes.target_source == "production" and .probes.startup_error == "" and .probes.cadence_seconds == 60 and ((.probes.cycles_completed // 0) | tonumber) >= 1' >/dev/null 2>&1; then
         SW_ARMED=1; SW_ARMED_JSON="$SW_OUT"; break
     fi
     sleep 1
 done
 printf '%s\n' "$SW_ARMED_JSON" > "$ARTIFACTS/switch-probes-armed.json"
 if [ "$SW_ARMED" = 1 ]; then
-    pass "switch S2: probe plane armed by the target file -- enabled=true, target_source=production, >=1 completed cycle stored"
+    pass "switch S2: probe plane armed by the target file -- enabled=true, running=true, target_source=production, startup_error empty, cadence 60s, >=1 completed cycle stored"
     printf '%s' "$SW_ARMED_JSON" | jq -e '.probes.runtime_failures == 0' >/dev/null 2>&1 \
         && pass "switch S2: probe scheduler reports runtime_failures=0" \
         || fail "switch S2: probe scheduler runtime_failures != 0: $(printf '%s' "$SW_ARMED_JSON" | cut -c1-300)"
@@ -426,13 +426,13 @@ SW_PERSIST=0
 SW_PERSIST_JSON=""
 for _ in $(seq 1 75); do
     SW_OUT="$(python3 "$SW_CHECK" timeline-probes --port "$PORT" --password "$PASSWORD" 2>/dev/null || true)"
-    if printf '%s' "$SW_OUT" | jq -e '.probes.enabled == true and ((.probes.cycles_completed // 0) | tonumber) >= 1' >/dev/null 2>&1; then
+    if printf '%s' "$SW_OUT" | jq -e '.probes.enabled == true and .probes.running == true and .probes.startup_error == "" and ((.probes.cycles_completed // 0) | tonumber) >= 1' >/dev/null 2>&1; then
         SW_PERSIST=1; SW_PERSIST_JSON="$SW_OUT"; break
     fi
     sleep 1
 done
 printf '%s\n' "$SW_PERSIST_JSON" > "$ARTIFACTS/switch-probes-armed-after-restart.json"
-[ "$SW_PERSIST" = 1 ] && pass "switch S2: probe opt-in persists across a restart (re-armed, >=1 cycle again)" \
+[ "$SW_PERSIST" = 1 ] && pass "switch S2: probe opt-in persists across a restart (re-armed: enabled=true, running=true, startup_error empty, >=1 cycle again)" \
     || fail "switch S2: probes were not re-armed after restart: $(printf '%s' "${SW_OUT:-}" | cut -c1-300)"
 
 rm -f -- "$SW_PROBE_FILE"

@@ -248,9 +248,10 @@ placing the 0640 root:sboxweb `service-api.secret` makes the launcher pass
 environment; `BOX_API_SECRET` stays absent) and removing it drops the flag again;
 placing the reviewed `{"v":1,"source":"production"}` target document at
 `/etc/singbox-monitor/probe-targets.json` arms the production probe scheduler
-(`enabled=true, target_source=production, cycles_completed=1, cycles_rejected=0,
-runtime_failures=0`), persists across a restart, and removing the file returns it to
-DARK (`target_file_absent`, 0 cycles). This proves the unit/launcher plumbing only:
+(`enabled=true, running=true, target_source=production, startup_error empty,
+cadence_seconds=60, cycles_completed=1, cycles_rejected=0, runtime_failures=0`; one
+cycle per restart, so two cycles in the whole rehearsal), persists across a restart,
+and removing the file returns it to DARK (`target_file_absent`, 0 cycles). This proves the unit/launcher plumbing only:
 it does NOT prove a collector `CONNECTED` with `batch_count>0` against a real
 sing-box, the management plane, P6 authority, traffic-export/journal, the 60-minute
 bar, or any real-host switch — those remain NOT RUN.
