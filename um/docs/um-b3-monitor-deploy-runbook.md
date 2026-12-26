@@ -1,7 +1,7 @@
 # UM-G2-B B3 — Go Monitor service deployment, upgrade, rollback and default switch
 
-- Status: **B3 IN PROGRESS** (runbook + code; never executed on a real host; no release
-  candidate has been cut). The product remains on `PRODUCTION HOLD` / `R1 HOLD` /
+- Status: **B3 IN PROGRESS** (rc.1 published, integration pin under review,
+  no real-host deployment). The product remains on `PRODUCTION HOLD` / `R1 HOLD` /
   `singbox_api DISABLED` / `P1-10 FAIL / NOT PROVEN` / `UM-F DEFERRED` / `UM-E
   G1A-C1..C3` / Issue #127 OPEN / PR #146 Draft.
 - Scope: the **Monitor service component** (`um-monitor-service`) only. It does not
@@ -14,13 +14,13 @@
     secret; DARK probe path; no export/journal flags.
   - `um/deploy/linux/install-monitor-service.sh` — install/upgrade/rollback/status/
     uninstall.
-  - `lib/um-monitor-service-pin.sh` — trusted digests (currently **UNPUBLISHED**).
+  - `lib/um-monitor-service-pin.sh` — rc.1 digests on the integration branch.
   - `lib/um-monitor-service-static.sha256` — the reviewed 4-file static shell manifest.
 - Evidence: `docs/um/um-127/25-um-g2b-b2-checkpoint.md` §27–§29.
 
 ## 1. What a DARK deployment is (the default)
 
-The unit's `ExecStart` is the launcher, which passes fixed flags:
+On a clean host satisfying §3, the unit launches with these flags:
 
 ```
 --data-dir /var/lib/singbox-monitor  --listen 127.0.0.1 --port 9191
@@ -38,7 +38,7 @@ The unit's `ExecStart` is the launcher, which passes fixed flags:
   features are OFF.
 - **Optional secret, file-based**: `--secret-file /etc/singbox-monitor/service-api.secret`
   is added only when the root-owned `0640 root:sboxweb` file exists. The token never
-  enters the environment or argv. Without it the collector has no token and reports
+  enters the environment or argv. With the §3 preconditions the collector has no token and reports
   its own degraded state (`api_status: STALE`).
 - **Never writes credentials**: `install-monitor-service.sh` never writes `auth.json`
   or `access.json`. A fresh host uses the existing Python setup path
@@ -50,11 +50,16 @@ The unit's `ExecStart` is the launcher, which passes fixed flags:
   writes — so an upgrade opens the existing database and a rollback still finds it.
   Schema is never downgraded by this installer.
 
-## 2. Publication states and trust (why install refuses today)
+## 2. Publication states and trust
 
-`lib/um-monitor-service-pin.sh` declares `PIN_STATE="unpublished"`. The installer
-reads it with `sed` (the pin is data, never sourced) and **refuses** an install until
-the pin says `published` with real digests. A publish sequence is:
+[0.10.0-rc.1](https://github.com/yikkrrtykj/install-singboxhysteria2/releases/tag/um-monitor-service-v0.10.0-rc.1)
+was published by [run 51927612109](https://github.com/yikkrrtykj/install-singboxhysteria2/actions/runs/51927612109).
+Its source is commit `c0138f758fcb7b45a0df6e9fee10df743bf2c7bc`,
+tree `8d85017cfd23ac28b2b84c622e5d4bddd52830e5`. The evidence-only
+follow-up `2b205733` has a different tree. The integration branch pins the
+released source. The release checkout itself still has an unpublished pin.
+The installer reads the pin as data and refuses unpublished versions.
+Each future release follows these steps:
 
 1. All B3 release gates pass (exact-HEAD CI green, independent review, owner
    approval).
@@ -64,6 +69,14 @@ the pin says `published` with real digests. A publish sequence is:
    identities (qemu for arm64), re-proves identity from outside the build, verifies
    `SHA256SUMS`, and publishes a **pre-release** (never Latest). It does not edit the
    pin.
+3. The workflow's Step Summary prints the pin block. Paste **all seven** values into
+   `lib/um-monitor-service-pin.sh` in the follow-up Integration Commit:
+   `PIN_STATE="published"`, `PIN_VERSION`, `PIN_COMMIT` (40-hex commit),
+   `PIN_TREE` (40-hex tree), `PIN_BASE_URL`, `PIN_SHA256_AMD64`, `PIN_SHA256_ARM64`
+   (and the arm64 digest only if that arch was published). The installer requires
+   `PIN_COMMIT`/`PIN_TREE` for a published pin and compares them to the binary's own
+   `source_commit`/`source_tree`. That edit is reviewed source.
+
 **Exercising the pipeline without publishing (dry run).** Pushing to a branch (paths include
 `.github/workflows/um-monitor-service-release.yml` / `um/scripts/*release*`) makes UM-G2-B
 Service Qualification call the release workflow via `workflow_call` with
@@ -74,14 +87,6 @@ tag exists only inside the ephemeral runner and is never pushed; no release, ass
 edit is created. This is NOT a publication: the real tag push path (upload + immutable
 refusal) is still only exercised when an owner pushes the tag. The run's evidence is
 archived under `docs/um/um-127/conformance/g2b-b3-monitor/release-dryrun-e7967daf/`.
-
-3. The workflow's Step Summary prints the pin block. Paste **all six** values into
-   `lib/um-monitor-service-pin.sh` in the follow-up Integration Commit:
-   `PIN_STATE="published"`, `PIN_VERSION`, `PIN_COMMIT` (40-hex commit),
-   `PIN_TREE` (40-hex tree), `PIN_BASE_URL`, `PIN_SHA256_AMD64`, `PIN_SHA256_ARM64`
-   (and the arm64 digest only if that arch was published). The installer requires
-   `PIN_COMMIT`/`PIN_TREE` for a published pin and compares them to the binary's own
-   `source_commit`/`source_tree`. That edit is reviewed source.
 
 At install/upgrade time the order is: pin shape/state → download (or `--release-dir`)
 → SHA-256 vs pin → `artifact.json` schema/component/class/version/digest (when a
@@ -101,9 +106,21 @@ anchor. The pin's summary block from the release workflow prints every value to 
 
 ## 3. Install (fresh host or Python → Go cutover)
 
-Prerequisites: Ubuntu 24.04, root, systemd. Back up `/var/lib/singbox-monitor` (it
-holds the Python history) and `/etc/singbox-monitor` if present; keep `sing-box`
-untouched; `singbox_api DISABLED`.
+Only proceed on a separately approved Ubuntu 24.04 systemd host as root.
+Before either install, require an independent review of the pin and these DARK checks:
+
+- Confirm both `/etc/singbox-monitor/service-api.secret` and
+  `/etc/singbox-monitor/probe-targets.json` are absent, including dangling links.
+  Check the effective unit, drop-ins and environment for overrides including
+  `BOX_API_SECRET`. Confirm no remote-probe registry (`/etc/singbox-monitor/remote-probes.json`),
+  P6 authority or active management access, and no unauthenticated collector
+  access at `127.0.0.1:9091`. Stop on uncertainty or unexpected state.
+  Leave sing-box and existing secrets untouched.
+- Keep a verified, consistent root-only backup of the data directory (including
+  SQLite history), configuration, original unit and drop-ins outside all installer
+  paths. Record the original service's active/enabled state, executable, arguments
+  and runtime location. Keep Python available. The installer's own backup is
+  deleted on uninstall. A fresh host still needs separate credential setup.
 
 ```bash
 # 1. read the reviewed source and pin state (the pin is DATA ONLY — never executed)
@@ -129,7 +146,7 @@ sudo bash um/deploy/linux/install-monitor-service.sh status
 curl -fsS http://127.0.0.1:9191/api/v1/session | jq .
 ```
 
-Acceptance after install (the CI lab asserts these; see §6):
+Acceptance after install (the CI lab asserts these; see §7):
 `/api/v1/session` 200 `authenticated:false`, `monitor_running:true`,
 `password_configured:true`, `history_enabled:true`; login with the Python-oracle
 password 200 + `monitor_session`; authenticated `GET /api/v1/snapshot` is a 200
@@ -144,13 +161,9 @@ history DB at `/var/lib/singbox-monitor/diagnostics/history.sqlite3` with
 data root is `sboxweb:sboxweb 0700`; `systemctl stop` exits 0 (`ExecMainStatus=0`)
 with no surviving process; restart comes back healthy.
 
-If any step fails: `sudo bash um/deploy/linux/install-monitor-service.sh uninstall`
-(keeps data) and investigate; do not "observe a sick host". **Exception — a failed
-`--cutover-from-python` install:** the old Python unit has already been stopped and
-`saved at /var/lib/um-monitor-service-install/python-unit.backup`. `uninstall` removes
-that state directory (including the backup). Before uninstalling after a failed
-cutover, copy the backup somewhere safe and restore the old unit from it; a failed
-cutover is not auto-reversed by the installer (it has no running Python to roll back to).
+If an install fails, inspect the effective unit, process and files first.
+A preflight refusal leaves the previous service alone. Never run `uninstall`
+against an unmanaged Python unit. For an adopted unit follow the recovery order below.
 
 **Python → Go cutover details.** A host coming from monitor-v2 has an unmanaged
 `/etc/systemd/system/singbox-monitor.service` (and often an active Python process). The
@@ -166,14 +179,22 @@ installer refuses an unmanaged unit on a plain `install`. With `--cutover-from-p
    still-running Python process (whose `/api/v1/session` answers the same
    `authenticated:false, monitor_running:true`) from being mistaken for the Go service.
 4. State records `cutover_from: "python"`. There is no Go rollback slot for a cutover,
-   so `rollback` refuses with a message pointing at the saved unit. **Switching back to
-   Python is a manual restore:** stop `singbox-monitor.service`, copy
-   `python-unit.backup` back to `/etc/systemd/system/singbox-monitor.service`,
-   `systemctl daemon-reload && systemctl start singbox-monitor.service`. The data root,
-   credentials and the shared `diagnostics/history.sqlite3` were not modified by the
-   cutover (schema stays 5, which monitor-v2 also reads).
+   so `rollback` refuses. For manual recovery after a full or partial cutover,
+   first verify the independent backup and stop the replacement service. If the
+   installer owns the unit, run `uninstall` without `--purge-state` **before**
+   restoring Python. It removes the unit and the entire installer state directory.
+   Restore the original unit and drop-ins from the external backup, run
+   `systemctl daemon-reload`, restore the recorded enablement and running state,
+   and verify the Python executable and arguments, session, login, history integrity
+   and credential hashes. If ownership is unclear, stop for manual reconciliation.
 
 ## 4. Upgrade and rollback
+
+Only rc.1 is published. First install has no previous slot and same-version
+upgrade is refused. Real Go-to-Go upgrade and rollback acceptance requires a
+second independently reviewed, published and pinned version. CI uses locally
+built fixtures for this drill. An incomplete current or previous file set
+blocks upgrade or rollback respectively before stopping the running service.
 
 ```bash
 sudo bash um/deploy/linux/install-monitor-service.sh upgrade
@@ -225,9 +246,8 @@ config. `uninstall --purge-state` removes `/var/lib/singbox-monitor` and
   edit or delete the database. Rolling back to a release that understands schema 5 is
   safe (the CI drill asserts the same inode/integrity/schema across upgrade, both
   failed-upgrade restores and rollback; for the Python cutover it asserts the
-  `diagnostics/history.sqlite3` path, integrity and schema 5 and that the data root
-  survives uninstall, not a pre-cutover inode because the database is first created by
-  rc.1 after the cutover phase).
+  `diagnostics/history.sqlite3` path, same inode, retained Python samples, integrity,
+  schema 5 and that the data root survives uninstall).
 - If an operator must restore an older history file, stop the unit, restore the whole
   `/var/lib/singbox-monitor` from the root-only pre-upgrade backup, verify with the
   Python oracle (`inspect`: v5, `PRAGMA integrity_check=ok`, no `-journal`/`-wal`
@@ -237,8 +257,8 @@ config. `uninstall --purge-state` removes `/var/lib/singbox-monitor` and
 
 ## 6. Explicit opt-in default switch (DARK → active monitoring)
 
-The installed default is **DARK**. Switching to real monitoring is a separate,
-explicit, owner-approved operation; nothing in the installer or the unit turns it on.
+DARK depends on the preconditions in §3. Existing configuration can enable
+features at startup. Active monitoring requires separate explicit owner approval.
 The default switch is **NOT RUN** and this section is the checklist for it.
 
 **Lab rehearsal of the opt-in mechanics (not the switch itself).** The disposable CI
@@ -319,9 +339,7 @@ Verified in real CI (see checkpoint §29 for runs/artifacts):
   digest does not match `state.previous.sha256` (N1 guard), rc.N → final accepted,
   final → rc.N refused, uninstall/purge — with release-class artifacts built from the
   checkout and real Python-oracle credentials;
-- real release workflow code paths: build-identity tests in Go; **the tag-triggered
-  release workflow has not run** (no tag, no release, no artifact; pin stays
-  unpublished);
+- tag-triggered rc.1 publication and both release identities (see §2);
 - not run: a real production/staging host install (the Python → Go cutover is proven
   only in the disposable CI lab with the real monitor-v2 runtime and synthetic traffic),
   actual P6/quality publication through the unit, traffic-export/journal opt-in, the

@@ -611,6 +611,21 @@ expect_refusal "downgrade-upgrade" "older version" \
 [ "$(systemctl is-active "$UNIT_NAME" 2>&1 || true)" = "active" ] \
     && pass "service still active after downgrade refusal" || fail "service not active after downgrade refusal"
 
+# Keep a healthy rc.2 online if the rc.1 slot cannot restore every asset.
+before_pid="$(systemctl show -p MainPID --value "$UNIT_NAME")"
+before_state="$(sha_of "$STATE_FILE")"
+for missing in "$UNIT_BACKUP" "$STATIC_PARENT/static.prev/app.js"; do
+    mv -- "$missing" "$ROOT/held-file"
+    expect_refusal "rollback-missing-$(basename "$missing")" "previous release incomplete" \
+        bash "$INSTALLER" rollback
+    mv -- "$ROOT/held-file" "$missing"
+    [ "$before_pid" = "$(systemctl show -p MainPID --value "$UNIT_NAME")" ] \
+        && [ "$before_state" = "$(sha_of "$STATE_FILE")" ] \
+        && [ "$(sha_of "$BIN_DEST")" = "$sha2" ] && session_ok \
+        && pass "missing $missing left rc.2 process, binary and state intact" \
+        || fail "missing $missing disrupted rc.2"
+done
+
 # N1 guard: a saved "previous" slot that is NOT the release state.json names (what a
 # failed post-start upgrade step could leave behind) must make rollback REFUSE rather
 # than install the wrong version under the old name. Corrupt the slot on purpose, expect

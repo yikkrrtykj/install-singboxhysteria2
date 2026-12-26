@@ -418,6 +418,23 @@ apply_release_files() {
     return 0
 }
 
+# A missing unit must never leave an older binary running with the new unit.
+# Check completeness before stopping a healthy service and again before copying.
+check_release_files() { # binary launcher static-dir unit
+    local file
+    for file in "$1" "$2" "$4"; do
+        [ -f "$file" ] && [ ! -L "$file" ] && [ -s "$file" ] || {
+            log "missing or invalid release file: $file"; return 1;
+        }
+    done
+    [ -d "$3" ] && [ ! -L "$3" ] || { log "invalid static directory: $3"; return 1; }
+    for file in $STATIC_NAMES; do
+        [ -f "$3/$file" ] && [ ! -L "$3/$file" ] && [ -s "$3/$file" ] || {
+            log "missing or invalid static file: $3/$file"; return 1;
+        }
+    done
+}
+
 # Stage the currently installed files -- binary, LAUNCHER, static tree AND unit -- into
 # the pending slot for an in-progress upgrade. The launcher is staged too because a
 # rollback to an older binary with a NEWER launcher would pass flags that binary does
@@ -440,6 +457,7 @@ save_pending_backup() {
 # Restore the files staged by a failed upgrade attempt. The pending copy is removed ONLY
 # after every file was restored; on failure it is kept for manual recovery.
 restore_pending() {
+    check_release_files "$PENDING_BIN" "$PENDING_RUN" "$PENDING_STATIC" "$PENDING_UNIT" || return 1
     local rc=0
     if [ -f "$PENDING_BIN" ]; then cp -p -- "$PENDING_BIN" "$BIN_DEST" || rc=1; else rc=1; fi
     if [ -f "$PENDING_RUN" ]; then cp -p -- "$PENDING_RUN" "$RUN_DEST" || rc=1; else rc=1; fi
@@ -448,7 +466,7 @@ restore_pending() {
     else
         rc=1
     fi
-    if [ -f "$PENDING_UNIT" ]; then cp -p -- "$PENDING_UNIT" "$UNIT_DEST" || rc=1; fi
+    cp -p -- "$PENDING_UNIT" "$UNIT_DEST" || rc=1
     systemctl daemon-reload >/dev/null 2>&1 || true
     if [ "$rc" -eq 0 ]; then rm -rf -- "$PENDING_DIR"; fi
     return $rc
@@ -482,6 +500,7 @@ promote_pending_to_previous() {
 # Restore the previous release saved in the rollback slot (binary + launcher + static +
 # unit). The slot is left in place for the caller to clear after a healthy restart.
 restore_current() {
+    check_release_files "$BIN_BACKUP" "$RUN_BACKUP" "$STATIC_BACKUP" "$UNIT_BACKUP" || return 1
     local rc=0
     if [ -f "$BIN_BACKUP" ]; then cp -p -- "$BIN_BACKUP" "$BIN_DEST" || rc=1; else rc=1; fi
     if [ -f "$RUN_BACKUP" ]; then cp -p -- "$RUN_BACKUP" "$RUN_DEST" || rc=1; else rc=1; fi
@@ -490,7 +509,7 @@ restore_current() {
     else
         rc=1
     fi
-    if [ -f "$UNIT_BACKUP" ]; then cp -p -- "$UNIT_BACKUP" "$UNIT_DEST" || rc=1; fi
+    cp -p -- "$UNIT_BACKUP" "$UNIT_DEST" || rc=1
     systemctl daemon-reload >/dev/null 2>&1 || true
     return $rc
 }
@@ -633,6 +652,8 @@ cmd_upgrade() {
     verify_static_source
 
     cur_json="$(jq -c '.installed' "$STATE_FILE")"
+    check_release_files "$BIN_DEST" "$RUN_DEST" "$STATIC_DIR" "$UNIT_DEST" \
+        || die "current release incomplete; upgrade aborted before stopping the service"
     stop_unit || die "could not stop $UNIT_NAME cleanly; upgrade aborted before changing files"
     if ! save_pending_backup; then
         start_unit || true
@@ -703,9 +724,8 @@ cmd_rollback() {
     fi
     prev_ver="$(printf '%s' "$prev_json" | jq -r '.version // empty')"
     [ -n "$prev_ver" ] || die "previous release has no version"
-    [ -f "$BIN_BACKUP" ] || die "saved previous binary missing: $BIN_BACKUP"
-    [ -f "$RUN_BACKUP" ] || die "saved previous launcher missing: $RUN_BACKUP"
-    [ -d "$STATIC_BACKUP" ] || die "saved previous static tree missing: $STATIC_BACKUP"
+    check_release_files "$BIN_BACKUP" "$RUN_BACKUP" "$STATIC_BACKUP" "$UNIT_BACKUP" \
+        || die "previous release incomplete; refusing rollback before stopping the service"
     # The saved slot must BE the release state.json names. If an earlier upgrade started
     # the new release and then failed while rotating the slot or writing state, the
     # `previous` entry can name a release whose backups were already replaced. Restoring

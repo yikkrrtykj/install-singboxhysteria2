@@ -1209,13 +1209,19 @@ func TestSchedulerRejectedWriteIsCountedNotFatal(t *testing.T) {
 // for the goroutine instead of leaking it.
 func TestSchedulerLoopRunsAndStops(t *testing.T) {
 	store := &fakeStore{accept: true}
+	// A real DNS timeout can consume two of the three seconds available
+	// for all three cycles. Exercise the scheduler with a local worker.
+	engine := NewEngine()
+	engine.Workers = map[string]workerFunc{"dns": func(any) Slot { return okSlot(1) }}
 	scheduler := NewScheduler(SchedulerOptions{
 		Targets:      dnsTargets(t),
+		Engine:       engine,
 		Store:        store,
 		Cadence:      0.01,
 		StartupDelay: 0,
 	})
 	scheduler.Start()
+	t.Cleanup(func() { scheduler.Stop(2 * time.Second) })
 	scheduler.Start() // idempotent
 	deadline := time.Now().Add(3 * time.Second)
 	for store.seen() < 3 && time.Now().Before(deadline) {
