@@ -13,16 +13,18 @@ name: um-monitor-service-release
 # workflow triggers on a `um-monitor-service-v*` tag push and refuses to publish if the
 # release for that tag already exists.
 #
-# DRY RUN (`workflow_call` from UM-G2-B Service Qualification, or `workflow_dispatch` once
-# the workflow is registered). A dry run with `dry_run: true` and a fresh `version`
-# exercises EVERYTHING except publication: preflight validation, both architecture builds
-# with real arm64 execution under qemu, the manifest/bytes cross-checks, the external
-# identity re-proof, the release notes and the pin block. It binds a LOCAL-ONLY tag inside
-# the ephemeral runner (never pushed), creates no GitHub release or asset, and edits no pin;
+# DRY RUN (`workflow_call` only, called by the UM-G2-B Service Qualification job
+# `monitor-release-dryrun`). A call with `dry_run: true` and a fresh `version` exercises
+# EVERYTHING except publication: preflight validation, both architecture builds with real
+# arm64 execution under qemu, the manifest/bytes cross-checks, the external identity
+# re-proof, the release notes and the pin block. It binds a LOCAL-ONLY tag inside the
+# ephemeral runner (never pushed), creates no GitHub release or asset, and edits no pin;
 # the publish job is skipped and the aggregator only passes the dry-run branch when publish
 # is exactly `skipped`. `dry_run: false` is refused: publishing still requires a tag push.
-# The workflow is only ever triggered for publication by a `um-monitor-service-v*` tag; the
-# publish job additionally requires `github.ref_type == 'tag'`.
+# The workflow can only publish on a `um-monitor-service-v*` tag push; the publish job
+# additionally requires `github.ref_type == 'tag'`. There is deliberately no
+# `workflow_dispatch` trigger: a manual run is `workflow_dispatch` on UM-G2-B Service
+# Qualification, which calls this workflow in dry-run mode.
 #
 # THE S/I SEPARATION. S is the source commit whose complete product and compile inputs are
 # fixed; I is the integration commit that carries the component pin, the SHA-256 trust
@@ -38,20 +40,10 @@ on:
   push:
     tags:
       - 'um-monitor-service-v*'
-  # NON-PUBLISHING dry run only; see the header. Publishing requires the tag push above.
-  workflow_dispatch:
-    inputs:
-      version:
-        description: 'Candidate version for a NON-PUBLISHING dry run (x.y.z or x.y.z-pre); no tag is pushed, no release is created'
-        required: true
-        type: string
-      dry_run:
-        description: 'Must be true. Builds, verifies and prints the pin block only; publishing requires a tag push'
-        required: true
-        type: boolean
-        default: true
   # Called by the UM-G2-B Service Qualification job `monitor-release-dryrun` on branch
   # pushes/PRs: exercises the real release pipeline without pushing a tag or publishing.
+  # This is the ONLY non-tag trigger; there is no workflow_dispatch here on purpose (a
+  # manual run is a dispatch of UM-G2-B Service Qualification, which calls this workflow).
   workflow_call:
     inputs:
       version:
@@ -431,9 +423,9 @@ jobs:
             echo "| linux/arm64 sha256 | \`$ARM64\` |"
             echo "| workflow run | $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID |"
             echo ""
-            echo "**This was a workflow_dispatch DRY RUN.** No tag was pushed, no GitHub release or"
-            echo "asset was created, and the pin file was not edited. Publishing requires an"
-            echo "owner-approved tag push."
+            echo "**This was a DRY RUN called by UM-G2-B Service Qualification (workflow_call).**"
+            echo "No tag was pushed, no GitHub release or asset was created, and the pin file was"
+            echo "not edited. Publishing requires an owner-approved tag push."
             echo ""
             echo "### Pin block a real release would print (for review only — do NOT paste yet)"
             echo ""
