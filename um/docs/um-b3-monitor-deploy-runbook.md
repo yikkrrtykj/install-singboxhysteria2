@@ -64,6 +64,17 @@ the pin says `published` with real digests. A publish sequence is:
    identities (qemu for arm64), re-proves identity from outside the build, verifies
    `SHA256SUMS`, and publishes a **pre-release** (never Latest). It does not edit the
    pin.
+**Exercising the pipeline without publishing (dry run).** Pushing to a branch (paths include
+`.github/workflows/um-monitor-service-release.yml` / `um/scripts/*release*`) makes UM-G2-B
+Service Qualification call the release workflow via `workflow_call` with
+`version: 0.0.0-dryrun, dry_run: true`: both architectures are built and identity-re-proven
+(arm64 under qemu), manifest/notes/pin block are produced, while the publish job must be
+`skipped` and the aggregator prints `DRY RUN PASSED — nothing was published`. The candidate
+tag exists only inside the ephemeral runner and is never pushed; no release, asset or pin
+edit is created. This is NOT a publication: the real tag push path (upload + immutable
+refusal) is still only exercised when an owner pushes the tag. The run's evidence is
+archived under `docs/um/um-127/conformance/g2b-b3-monitor/release-dryrun-e7967daf/`.
+
 3. The workflow's Step Summary prints the pin block. Paste **all six** values into
    `lib/um-monitor-service-pin.sh` in the follow-up Integration Commit:
    `PIN_STATE="published"`, `PIN_VERSION`, `PIN_COMMIT` (40-hex commit),

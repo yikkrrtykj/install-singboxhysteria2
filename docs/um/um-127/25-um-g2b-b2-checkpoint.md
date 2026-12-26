@@ -829,3 +829,41 @@ B3-H 复审残留 N1（MINOR）：升级已启动新版本后才在 promote/stat
 
 - `UM-G2-B B3 READY FOR OWNER`：Monitor 组件实现门禁（systemd 单元 + 真实 systemd lab、installer、真实 Python→Go cutover 演练、upgrade/rollback/两阶段失败自动恢复、SemVer、N1 回滚槽保护）在 exact code HEAD `b3445619` 的 Service Qualification 全绿。
 - **仍 NOT RUN（Owner 决策/真实环境）**：`um-monitor-service-v*` tag → `um-monitor-service-release.yml` 发布；真实/生产主机的一次性 cutover 与回转；DARK→active 默认切换；traffic-export/journal opt-in（需另行评审 launcher/unit）。全部既有 HOLD 不变。
+
+
+### 29.10 2026-12-26 增补：发布流水线 dry-run（`workflow_call`，不发布任何东西）—— `ea92e106` / `e7967daf`
+
+#### 问题
+
+`um-monitor-service-release.yml` 只在 `um-monitor-service-v*` tag push 时运行；按 HOLD 不能打 tag / 发布，所以它的 preflight、双架构构建（amd64 本机执行 + arm64 经 qemu 执行）、`artifact.json`/`SHA256SUMS` 一致性校验、对**上传字节**的外部身份复证、release notes 生成和 pin block 打印，从落地起只经历过代码评审，**从未实际运行**。这是 B3 在 Owner 批准 tag 之前最后一个可以在 CI 中真实验证的未运行路径。
+
+#### 实现（`51792592` → `c6d4ea6c` → `ea92e106` → `e7967daf`）
+
+- `um-monitor-service-release.yml` 增加 `workflow_call` 触发器（`version`、`dry_run` 两个输入）；**不添加** `workflow_dispatch`，dry-run 的唯一入口是 UM-G2-B Service Qualification 的 `monitor-release-dryrun` job（手动即 dispatch Service Qualification）。`on:` 现为 `push.tags` + `workflow_call`。
+- preflight：当 `DRY_RUN == true` 时——校验 `version` 形如 `x.y.z[-pre]`、构造候选 tag `um-monitor-service-v<version>`、本地/远端已存在该 tag 则拒绝（版本不可变，dry-run 不复用已有版本）、`COMMIT = HEAD`、输出 `dry_run=true`；`DRY_RUN` 非 true 时必须 `github.ref_type == 'tag'` 并按原 tag 路径检查（tag→commit、拒绝已存在 release）、输出 `dry_run=false`。任何非 tag 路径且未声明 `dry_run=true` 都 fail-closed。
+- build job（仅 `dry_run == true` 时多一步）：在 ephemeral runner 内 `git tag "$TAG" "$COMMIT"` 创建**仅本地**候选 tag（从不 push），随后 `build-release.sh` 走与真实发布完全相同的 tag/commit 绑定、双架构构建、qemu 执行身份校验、manifest 与 `SHA256SUMS` 生成。
+- publish job：`if: github.ref_type == 'tag' && needs.preflight.outputs.dry_run != 'true'` —— dry-run 时必须为 **skipped**（双重门：非 tag ref 永不运行；dry_run=true 永不运行）。
+- 新增 `dryrun-report` job（仅 dry-run）：下载构建 artifact，输出候选表 + pin block，并明确写着 "DRY RUN — NOTHING PUBLISHED"；不做任何写 API 调用。
+- `release-result` aggregator：dry-run 分支只有在 `preflight=success build=success dryrun-report=success` 且 `publish == skipped` 时才通过，输出 `DRY RUN PASSED — nothing was published (publish skipped as required)`；tag 路径仍要求 preflight/build/publish 全 success，skipped publish 仍不能读成绿。
+- Service Qualification 末尾新增 `monitor-release-dryrun`：`uses: ./.github/workflows/um-monitor-service-release.yml`、`with: version: 0.0.0-dryrun, dry_run: true`、`if: github.ref_type == 'branch'`（`push.paths` 对 tag push 不生效，tag push 时该 caller 必须让位给真正的 release workflow）；路径过滤器新增 `.github/workflows/um-monitor-service-release.yml`。
+- 因 GitHub 要求 callee 请求权限不得超过 caller 授权：caller job 授予 `contents: write` + `actions: read`（release workflow 顶层声明）。该 token 只有 publish job 运行才可能写入，而它被 `dry_run=true` 与 `github.ref_type == 'tag'` 双重门挡住，aggregator 再强制 `publish == skipped`；caller 永远传 `dry_run: true`。
+- 接线失败记录（保留）：`c6d4ea6c` 首次 push run `51802760251` 为 **startup_failure**（无 job）：GitHub 报 `The workflow is requesting 'contents: write', but is only allowed 'contents: read'`。`ea92e106` 给 caller job 授予相同权限后 run `51803124069` **success**（dry-run 首次真实执行：preflight/build/dryrun-report/release-result success，publish skipped）。
+
+#### 证据（`e7967daf`，push run `51879696322`，UM-G2-B Service Qualification success）
+
+| 步骤 / job | 结果 |
+|---|---|
+| `preflight` `160395928941` | `DRY RUN (nothing is pushed or published): candidate tag um-monitor-service-v0.0.0-dryrun -> version 0.0.0-dryrun at e7967daf…` |
+| `build` `160395998511`（85 s） | `[release] source-bound: commit=e7967daf… tree=1447726e… tag=um-monitor-service-v0.0.0-dryrun worktree=clean`；`linux/amd64 build identity verified by executing it` 与 `linux/arm64 build identity verified by executing it`（qemu）；`manifest matches the bytes for um-monitor-service-0.0.0-dryrun-linux-amd64 …-arm64`；**外部复证** `amd64 identity re-proven` / `arm64 identity re-proven` JSON（version 0.0.0-dryrun、source_commit e7967daf…、source_tree 1447726e…、go_toolchain go1.27.5、build_class release）；release notes 生成（`sha256:5c9ef8ff…` amd64、`sha256:ef9b1f12…` arm64） |
+| `dryrun-report` `160396701609` | artifact `um-monitor-service-dist` 下载（11,034,894 bytes）；`DRY RUN ONLY: no tag pushed, no release created, pin unchanged` |
+| `publish` `160396703756` | **skipped** |
+| `release-result` `160396749490` | `preflight=success build=success publish=skipped dryrun_report=success dry_run=true` → `um-monitor-service-release: DRY RUN PASSED — nothing was published (publish skipped as required)` |
+| 同 run 其它 job | service `160395929028`、monitor systemd `160395929035`、monitor install `160395933190`（152/0）、P6 business `160395928683` 均 success |
+
+事后核验（2026-12-26）：远端 tags 仍只有 `ha-ui-v0.1.0`、`ha-ui-v0.2.0`、`um-config-txn-v1.0.0-rc.3`（**无 monitor tag**）；`gh release list` 无 monitor release（只有既有 3 个）；`lib/um-monitor-service-pin.sh` 仍 `PIN_STATE="unpublished"`、VERSION/COMMIT/TREE/SHA 全空；工作树 clean。证据新增 `docs/um/um-127/conformance/g2b-b3-monitor/release-dryrun-e7967daf/`（`preflight-excerpt.txt`、`build-excerpt.txt`、`report-excerpt.txt`、`result-excerpt.txt`、`metadata.json`）。
+
+#### 仍然 NOT RUN（未做 PASS 声明）
+
+- **真正的 tag push 发布**：`gh release create` 上传、已存在 release 的不可变拒绝、被 tag push 自动触发的 preflight/tag 路径本身；`dry_run=false` 的拒绝分支也没有在 CI 中实际触发（代码路径 fail-closed，仅代码评审 + 本地 YAML/bash 语法检查）。
+- 真实/生产主机 cutover 与回转；DARK→active 默认切换；traffic-export/journal opt-in。
+- 结果口径不变：**B3 READY FOR OWNER**（发布、真实主机切换、默认切换仍待 Owner 批准/执行）。

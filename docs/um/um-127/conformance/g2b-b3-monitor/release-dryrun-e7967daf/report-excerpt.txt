@@ -1,0 +1,3 @@
+name: um-monitor-service-dist
+- um-monitor-service-dist (ID: 17884408497, Size: 11034894, Expected Digest: sha256:98c7680814a36f5ffdaff66403f2f0d338a62090e071728341733809a3d16037)
+DRY RUN ONLY: no tag pushed, no release created, pin unchanged

@@ -1,0 +1,15 @@
+local-only tag um-monitor-service-v0.0.0-dryrun created for the dry-run build; it is never pushed
+[release] source-bound: commit=e7967daf650c0b638adc80271f67b79b3e725da7 tree=1447726ef62a67169d839f5904b5d3a38dc996b3 tag=um-monitor-service-v0.0.0-dryrun worktree=clean
+[release] building um-monitor-service-0.0.0-dryrun-linux-amd64 from ./cmd/um-monitor-service
+[release] linux/amd64 build identity verified by executing it
+[release] building um-monitor-service-0.0.0-dryrun-linux-arm64 from ./cmd/um-monitor-service
+[release] linux/arm64 build identity verified by executing it
+[release] wrote /home/runner/work/install-singboxhysteria2/install-singboxhysteria2/um/dist, /home/runner/work/install-singboxhysteria2/install-singboxhysteria2/um/dist/SHA256SUMS, artifact.json (2 artifacts, source-bound to e7967daf650c0b638adc80271f67b79b3e725da7)
+manifest matches the bytes for um-monitor-service-0.0.0-dryrun-linux-amd64 um-monitor-service-0.0.0-dryrun-linux-arm64
+amd64 identity re-proven: {"component":"um-monitor-service","version":"0.0.0-dryrun","source_commit":"e7967daf650c0b638adc80271f67b79b3e725da7","source_tree":"1447726ef62a67169d839f5904b5d3a38dc996b3","goos":"linux","architecture":"amd64","go_toolchain":"go1.27.5","build_class":"release"}
+arm64 identity re-proven: {"component":"um-monitor-service","version":"0.0.0-dryrun","source_commit":"e7967daf650c0b638adc80271f67b79b3e725da7","source_tree":"1447726ef62a67169d839f5904b5d3a38dc996b3","goos":"linux","architecture":"arm64","go_toolchain":"go1.27.5","build_class":"release"}
+process the deployment starts. It is published as a GitHub **pre-release** and is
+- `um-monitor-service-0.0.0-dryrun-linux-amd64`
+`sha256:5c9ef8ff504faad4c0c59df0df2327ba74ac8b69f7920c0020fa2f6396252e19`
+- `um-monitor-service-0.0.0-dryrun-linux-arm64`
+`sha256:ef9b1f12865aefdade1cf09872e4d8ef9052feb26a955974dfde0115e2668afa`

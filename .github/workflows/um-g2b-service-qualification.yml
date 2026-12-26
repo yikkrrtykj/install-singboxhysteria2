@@ -349,6 +349,10 @@ jobs:
   # published". No tag is pushed, no release or asset is created, the pin is not edited.
   monitor-release-dryrun:
     name: monitor release pipeline dry run (no publish)
+    # push.paths is not evaluated for tag pushes, so this workflow can also fire on an
+    # owner's tag push; the dry-run caller must stay out of the way of the real release
+    # workflow then and only run for branch refs (push to a branch, pull_request).
+    if: github.ref_type == 'branch'
     uses: ./.github/workflows/um-monitor-service-release.yml
     with:
       version: 0.0.0-dryrun
