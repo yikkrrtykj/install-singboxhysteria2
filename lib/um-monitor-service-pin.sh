@@ -17,34 +17,13 @@
 # Keep this file data-only. Nothing here may compute, download or guess: the installer
 # reads these values and compares them, and a value it cannot read is a refusal.
 #
-# PUBLICATION STATE.
-#
-# "unpublished" means no um-monitor-service component candidate has been published yet.
-# The installer refuses outright on this value rather than comparing a real download
-# against a stand-in. As of 2026-12-18 no `um-monitor-service-v*` tag has been pushed
-# and no release exists; the workflow and the build-identity code are in place, but a
-# release candidate may only be cut after the release gates pass (final exact-HEAD CI
-# green, independent review, then the tag-run itself). This file must stay "unpublished"
-# until the workflow's own Step Summary prints real digests for an Integration Commit.
-SBXCM_UM_MONITOR_SERVICE_PIN_STATE="unpublished"
-
-# The component version the installer expects. Empty until publication.
-SBXCM_UM_MONITOR_SERVICE_PIN_VERSION=""
-
-# The reviewed source binding: the commit whose tree and artifact were built and the tree
-# itself. The digest alone says WHICH BYTES; these make the installer check the binary's
-# own `--version` source_commit/source_tree against reviewed source rather than trusting
-# the binary's self-report. Required for a published pin (40 lowercase hex each); the
-# release workflow prints all four values in its summary.
-SBXCM_UM_MONITOR_SERVICE_PIN_COMMIT=""
-SBXCM_UM_MONITOR_SERVICE_PIN_TREE=""
-
-# Where the artifact for each host architecture is downloaded from. A location, not
-# evidence: nothing in it is trusted until the digest below matches.
-SBXCM_UM_MONITOR_SERVICE_PIN_BASE_URL=""
-
-# Trusted digests, per architecture, of the artifacts published for PIN_VERSION. Empty
-# until publication: the installer checks the shape (64 lowercase hex) before it
-# compares, so a placeholder can never be mistaken for a corrupt download.
-SBXCM_UM_MONITOR_SERVICE_PIN_SHA256_AMD64=""
-SBXCM_UM_MONITOR_SERVICE_PIN_SHA256_ARM64=""
+# Source S and both Linux digests were checked against release run 51927612109,
+# the downloaded release assets and an independent clean rebuild.
+# https://github.com/yikkrrtykj/install-singboxhysteria2/actions/runs/51927612109
+SBXCM_UM_MONITOR_SERVICE_PIN_STATE="published"
+SBXCM_UM_MONITOR_SERVICE_PIN_VERSION="0.10.0-rc.1"
+SBXCM_UM_MONITOR_SERVICE_PIN_COMMIT="c0138f758fcb7b45a0df6e9fee10df743bf2c7bc"
+SBXCM_UM_MONITOR_SERVICE_PIN_TREE="8d85017cfd23ac28b2b84c622e5d4bddd52830e5"
+SBXCM_UM_MONITOR_SERVICE_PIN_BASE_URL="https://github.com/yikkrrtykj/install-singboxhysteria2/releases/download/um-monitor-service-v0.10.0-rc.1"
+SBXCM_UM_MONITOR_SERVICE_PIN_SHA256_AMD64="096b86e15db705905c3ab57c3d514036ca93a2b5f002587231067df4287c5bea"
+SBXCM_UM_MONITOR_SERVICE_PIN_SHA256_ARM64="e99b7091f412ea8e3cc2491121a93b8ca2fc2e969445d6db54d970da89527105"
