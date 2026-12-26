@@ -18,6 +18,19 @@
 #   * the data root is owner-only 0700 sboxweb;
 #   * systemctl stop exits 0 (ExecMainStatus=0), leaves no process, and a restart
 #     comes back cleanly.
+#   * explicit opt-in switch rehearsal on the SAME installed unit (lab only; no real host
+#     is switched): placing the root-owned 0640 root:sboxweb
+#     /etc/singbox-monitor/service-api.secret makes the launcher pass --secret-file by
+#     file path only (the token value is never in argv or the process environment,
+#     BOX_API_SECRET stays absent); the unit stays healthy/stale while no service.api is
+#     reachable; removing the file drops --secret-file again. Placing the reviewed target
+#     document {"v":1,"source":"production"} at
+#     /etc/singbox-monitor/probe-targets.json arms the production probe scheduler
+#     (enabled=true, target_source=production, >=1 completed cycle accepted by the history
+#     store, runtime_failures=0, cycles_rejected=0), persists across a restart, and
+#     removing the file returns it to DARK (target_file_absent, 0 cycles). This does NOT
+#     exercise sing-box/sbox-cm/P6 authority/traffic export/journal, and is NOT the
+#     owner-approved default switch.
 #
 # Env: MONITOR_LAB_WORK (scratch), MONITOR_LAB_ARTIFACTS (uploaded evidence).
 set -euo pipefail
@@ -290,6 +303,160 @@ STOP2_STATUS="$(systemctl show -p ExecMainStatus --value "$UNIT_NAME" 2>/dev/nul
 [ "$STOP2_STATUS" = "0" ] && pass "second stop: ExecMainStatus=0" \
     || fail "second stop: ExecMainStatus=$STOP2_STATUS"
 journalctl -u "$UNIT_NAME" --no-pager -o short-precise > "$ARTIFACTS/journal.txt" 2>&1 || true
+
+# ---------------------------------------------------------------- opt-in switch rehearsal
+echo "== explicit opt-in switch rehearsal (disposable lab only; no real host is switched) =="
+# The DARK baseline was asserted above (no secret, probes target_file_absent, 0 cycles).
+# This phase places the two reviewed opt-in files at the packaged paths one at a time,
+# restarts the installed unit and proves the documented switch mechanics; then removes
+# them again. It does NOT touch sing-box, sbox-cm, P6 authority, traffic export or the
+# journal plane, and it does not claim a real-host default switch.
+SW_SECRET_FILE="$CONF_DIR/service-api.secret"
+SW_PROBE_FILE="$CONF_DIR/probe-targets.json"
+SW_LAB_TOKEN="switch-lab-token-6f1d0c9a-not-a-real-service-api-secret"
+SW_CHECK="$REPO/um/deploy/lab/monitor_switch_checks.py"
+
+sw_wait_session() { # <timeout-seconds>
+    local deadline=$(( $(date +%s) + ${1:-45} )) body
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+        if systemctl is-active --quiet "$UNIT_NAME"; then
+            body="$(curl -fsS --max-time 3 "http://127.0.0.1:$PORT/api/v1/session" 2>/dev/null || true)"
+            if printf '%s' "$body" | jq -e '.monitor_running == true and .authenticated == false' >/dev/null 2>&1; then
+                return 0
+            fi
+        fi
+        sleep 0.5
+    done
+    return 1
+}
+sw_restart() {
+    systemctl reset-failed "$UNIT_NAME" >/dev/null 2>&1 || true
+    systemctl restart "$UNIT_NAME" >/dev/null 2>&1 || return 1
+    sw_wait_session 45
+}
+sw_cmdline() { tr '\0' ' ' < "/proc/$(systemctl show -p MainPID --value "$UNIT_NAME" 2>/dev/null)/cmdline" 2>/dev/null || true; }
+sw_environ() { tr '\0' '\n' < "/proc/$(systemctl show -p MainPID --value "$UNIT_NAME" 2>/dev/null)/environ" 2>/dev/null || true; }
+
+# ---- S1. collector secret opt-in -----------------------------------------
+echo "== S1. collector secret opt-in (file-based; token never in env or argv) =="
+printf '%s\n' "$SW_LAB_TOKEN" > "$SW_SECRET_FILE"
+chown root:sboxweb "$SW_SECRET_FILE"; chmod 0640 "$SW_SECRET_FILE"
+[ "$(stat -c '%a %U:%G' "$SW_SECRET_FILE")" = "640 root:sboxweb" ] \
+    && pass "switch S1: opt-in secret installed root:sboxweb 0640" \
+    || fail "switch S1: secret mode/owner is $(stat -c '%a %U:%G' "$SW_SECRET_FILE")"
+if sw_restart; then pass "switch S1: unit restarts healthy with the opt-in secret present"; else fail "switch S1: unit did not come back healthy with the secret"; fi
+SW_CMD="$(sw_cmdline)"; SW_ENV="$(sw_environ)"
+printf '%s\n' "$SW_CMD" > "$ARTIFACTS/switch-secret-cmdline.txt"
+case "$SW_CMD" in
+    *"--secret-file $SW_SECRET_FILE"*) pass "switch S1: MainPID argv carries --secret-file <packaged path> (file-based opt-in)";;
+    *) fail "switch S1: MainPID argv lacks --secret-file: $SW_CMD";;
+esac
+case "$SW_CMD" in
+    *"$SW_LAB_TOKEN"*) fail "switch S1: the secret VALUE appears in argv";;
+    *) pass "switch S1: the secret value is not in argv (only the file path is)";;
+esac
+if printf '%s\n' "$SW_ENV" | grep -Fq -- "$SW_LAB_TOKEN"; then
+    fail "switch S1: the secret VALUE appears in the process environment"
+else
+    pass "switch S1: the secret value is not in the process environment"
+fi
+if printf '%s\n' "$SW_ENV" | grep -q '^BOX_API_SECRET='; then
+    fail "switch S1: BOX_API_SECRET is present in the process environment"
+else
+    pass "switch S1: BOX_API_SECRET is absent from the process environment"
+fi
+SW_SNAP=""
+for _ in $(seq 1 40); do
+    SW_SNAP="$(python3 "$SW_CHECK" snapshot --port "$PORT" --password "$PASSWORD" 2>/dev/null || true)"
+    if printf '%s' "$SW_SNAP" | jq -e '.status == 200 and (.web_status == "HEALTHY" or .web_status == "STALE")' >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.5
+done
+printf '%s\n' "$SW_SNAP" > "$ARTIFACTS/switch-secret-snapshot.json"
+printf '%s' "$SW_SNAP" | jq -e '.status == 200 and (.web_status == "HEALTHY" or .web_status == "STALE")' >/dev/null 2>&1 \
+    && pass "switch S1: snapshot is still 200 with closed-healthy web_status vocabulary while the opt-in collector has no reachable service.api" \
+    || fail "switch S1: snapshot state was: $(printf '%s' "$SW_SNAP" | cut -c1-300)"
+[ "$(systemctl is-active "$UNIT_NAME" 2>&1 || true)" = "active" ] \
+    && pass "switch S1: unit stays active with the token configured but no service.api reachable (stale, not fatal)" \
+    || fail "switch S1: unit is not active after collector opted in without service.api"
+
+rm -f -- "$SW_SECRET_FILE"
+if sw_restart; then pass "switch S1: unit restarts healthy after removing the secret file"; else fail "switch S1: unit did not come back healthy after removing the secret"; fi
+SW_CMD2="$(sw_cmdline)"
+printf '%s\n' "$SW_CMD2" > "$ARTIFACTS/switch-secret-cmdline-after-removal.txt"
+case "$SW_CMD2" in
+    *"--secret-file"*) fail "switch S1: argv still carries --secret-file after the secret file was removed";;
+    *) pass "switch S1: with the secret file removed the launcher no longer passes --secret-file (DARK again)";;
+esac
+
+# ---- S2. probe-plane opt-in ----------------------------------------------
+echo "== S2. probe-plane opt-in by the reviewed target document =="
+printf '%s\n' '{"v":1,"source":"production"}' > "$SW_PROBE_FILE"
+chown root:sboxweb "$SW_PROBE_FILE"; chmod 0640 "$SW_PROBE_FILE"
+[ "$(stat -c '%a %U:%G' "$SW_PROBE_FILE")" = "640 root:sboxweb" ] \
+    && pass "switch S2: target document installed root:sboxweb 0640" \
+    || fail "switch S2: target document mode/owner is $(stat -c '%a %U:%G' "$SW_PROBE_FILE")"
+if sw_restart; then pass "switch S2: unit restarts healthy with the probe target document present"; else fail "switch S2: unit did not come back healthy with the target document"; fi
+
+SW_ARMED=0
+SW_ARMED_JSON=""
+for _ in $(seq 1 75); do
+    SW_OUT="$(python3 "$SW_CHECK" timeline-probes --port "$PORT" --password "$PASSWORD" 2>/dev/null || true)"
+    if printf '%s' "$SW_OUT" | jq -e '.probes.enabled == true and .probes.target_source == "production" and ((.probes.cycles_completed // 0) | tonumber) >= 1' >/dev/null 2>&1; then
+        SW_ARMED=1; SW_ARMED_JSON="$SW_OUT"; break
+    fi
+    sleep 1
+done
+printf '%s\n' "$SW_ARMED_JSON" > "$ARTIFACTS/switch-probes-armed.json"
+if [ "$SW_ARMED" = 1 ]; then
+    pass "switch S2: probe plane armed by the target file -- enabled=true, target_source=production, >=1 completed cycle stored"
+    printf '%s' "$SW_ARMED_JSON" | jq -e '.probes.runtime_failures == 0' >/dev/null 2>&1 \
+        && pass "switch S2: probe scheduler reports runtime_failures=0" \
+        || fail "switch S2: probe scheduler runtime_failures != 0: $(printf '%s' "$SW_ARMED_JSON" | cut -c1-300)"
+    printf '%s' "$SW_ARMED_JSON" | jq -e '.probes.cycles_rejected == 0' >/dev/null 2>&1 \
+        && pass "switch S2: every completed probe cycle was accepted by the history store (cycles_rejected=0)" \
+        || fail "switch S2: probe cycles_rejected != 0: $(printf '%s' "$SW_ARMED_JSON" | cut -c1-300)"
+else
+    fail "switch S2: probe plane never armed/cycled within 75s: $(printf '%s' "${SW_OUT:-}" | cut -c1-400)"
+fi
+
+if sw_restart; then pass "switch S2: unit restarts healthy with the probe target file still present"; else fail "switch S2: unit did not come back healthy on restart with the target document"; fi
+SW_PERSIST=0
+SW_PERSIST_JSON=""
+for _ in $(seq 1 75); do
+    SW_OUT="$(python3 "$SW_CHECK" timeline-probes --port "$PORT" --password "$PASSWORD" 2>/dev/null || true)"
+    if printf '%s' "$SW_OUT" | jq -e '.probes.enabled == true and ((.probes.cycles_completed // 0) | tonumber) >= 1' >/dev/null 2>&1; then
+        SW_PERSIST=1; SW_PERSIST_JSON="$SW_OUT"; break
+    fi
+    sleep 1
+done
+printf '%s\n' "$SW_PERSIST_JSON" > "$ARTIFACTS/switch-probes-armed-after-restart.json"
+[ "$SW_PERSIST" = 1 ] && pass "switch S2: probe opt-in persists across a restart (re-armed, >=1 cycle again)" \
+    || fail "switch S2: probes were not re-armed after restart: $(printf '%s' "${SW_OUT:-}" | cut -c1-300)"
+
+rm -f -- "$SW_PROBE_FILE"
+if sw_restart; then pass "switch S2: unit restarts healthy after removing the target document"; else fail "switch S2: unit did not come back healthy after removing the target document"; fi
+SW_DARK="$(python3 "$SW_CHECK" timeline-probes --port "$PORT" --password "$PASSWORD" 2>/dev/null || true)"
+printf '%s\n' "$SW_DARK" > "$ARTIFACTS/switch-probes-dark-after-removal.json"
+printf '%s' "$SW_DARK" | jq -e '.probes.enabled == false and .probes.startup_error == "target_file_absent" and ((.probes.cycles_completed // 0) | tonumber) == 0' >/dev/null 2>&1 \
+    && pass "switch S2: removing the target document returns the probe plane to DARK (enabled=false, target_file_absent, 0 cycles)" \
+    || fail "switch S2: probe state after removal: $(printf '%s' "$SW_DARK" | cut -c1-300)"
+
+# ---- switch rehearsal ends: stop and confirm exit 0 / no leftover --------
+echo "== switch rehearsal end: stop through systemd =="
+systemctl stop "$UNIT_NAME" || fail "switch-rehearsal final systemctl stop failed"
+SW_STOP_STATUS="$(systemctl show -p ExecMainStatus --value "$UNIT_NAME" 2>/dev/null || echo x)"
+[ "$SW_STOP_STATUS" = "0" ] && pass "switch rehearsal final stop: ExecMainStatus=0" \
+    || fail "switch rehearsal final stop: ExecMainStatus=$SW_STOP_STATUS"
+sleep 1
+if pgrep -f '^/usr/local/libexec/um-monitor-service( |$)' >/dev/null 2>&1; then
+    fail "a um-monitor-service process survived the switch-rehearsal final stop"
+else
+    pass "no um-monitor-service process survived the switch-rehearsal final stop"
+fi
+
+journalctl -u "$UNIT_NAME" --no-pager -o short-precise > "$ARTIFACTS/switch-journal.txt" 2>&1 || true
 
 echo
 echo "== result: PASS=$PASS FAIL=$FAIL =="
