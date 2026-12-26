@@ -1,22 +1,26 @@
 {
-  "evidence_for_head": "d2aabb9e",
+  "evidence_for_head": "c0138f75",
   "deltas_since_715e124d": [
-    "d2aabb9e test(um-g2b): rehearse the explicit opt-in switch mechanics on the installed systemd unit (lab only)"
+    "d2aabb9e test(um-g2b): rehearse the explicit opt-in switch mechanics on the installed systemd unit (lab only)",
+    "eb51bf4b docs: checkpoint §29.11 + evidence",
+    "c92ef92a fix: correct switch-rehearsal wording; fold running/startup_error/cadence into probe assertions",
+    "321b806a docs: correct probe-delay claim; record the defect",
+    "c0138f75 fix(um-g2b): pass the intended 5s probe startup delay from monitorservice; correct attribution; refreshed evidence"
   ],
   "push_run": {
-    "run_id": 51906387306,
+    "run_id": 51911524292,
     "workflow": "UM-G2-B Service Qualification",
     "event": "push",
     "jobs": {
-      "monitor_systemd_lab": 160481327016,
-      "monitor_install_lab": 160481327413,
-      "service": 160481327451,
-      "p6_business_e2e": 160481327469,
-      "release_dryrun_preflight": 160481327898,
-      "release_dryrun_build": 160481647916,
-      "release_dryrun_report": 160482066065,
-      "release_dryrun_publish": 160482068427,
-      "release_dryrun_result": 160482118718
+      "monitor_systemd_lab": 160497695478,
+      "monitor_install_lab": 160497695537,
+      "service": 160497695512,
+      "p6_business_e2e": 160497695324,
+      "release_dryrun_preflight": 160497695539,
+      "release_dryrun_build": 160497751827,
+      "release_dryrun_report": 160498779610,
+      "release_dryrun_publish": 160498780945,
+      "release_dryrun_result": 160499467340
     }
   },
   "systemd_lab": {
@@ -80,7 +84,9 @@
       "S2 has 9 assertions; S1 10; final stop/leftover 2 -> 21 new; two probe cycles total (one per restart)",
       "armed/persist conditions now also require running=true, startup_error=\"\", cadence_seconds=60 (armed)",
       "run 51906387306: 9 jobs = 8 success + 1 skipped publish",
-      "the lab pass message now says the snapshot is the broker initial state, NOT a connection proof"
+      "the lab pass message now says the snapshot is the broker initial state, NOT a connection proof",
+      "attribution corrected: 49298c26a (scheduler default/overwrite) is latent on origin/main; the monitorservice wiring 5d6c5e1b exists only on this PR branch; the defect was fixed in this PR (c0138f75)",
+      "evidence refreshed from the c0138f75 run: systemd-lab report 33/0, probe cycles ~5.1s after unit Started (was ~0.08s at d2aabb9e)"
     ]
   },
   "probe_startup_delay_defect": {
@@ -91,13 +97,23 @@
     ],
     "root_cause": "NewScheduler sets delay=StartupDelaySeconds then overwrites it when opts.StartupDelay >= 0; the PR-branch monitorservice wiring did not pass StartupDelay so the zero value won.",
     "attribution": "latent scheduler bug on origin/main (49298c26a); exposed by the monitorservice wiring 5d6c5e1b which exists ONLY on this PR branch (origin/main e1648f25 has no um/internal/monitorservice). Not introduced by the B3 commits, but shipped by this PR.",
-    "disposition": "FIXED in this PR: monitorservice.Start passes StartupDelay: probe.StartupDelaySeconds; SchedulerOptions.StartupDelay comment documents the zero-value override semantics; probe and monitorservice Go tests + go build ./... pass locally.",
+    "disposition": "FIXED in this PR at c0138f75: monitorservice.Start passes StartupDelay: probe.StartupDelaySeconds; SchedulerOptions.StartupDelay comment documents zero-value semantics; probe + monitorservice Go tests and go build ./... pass locally; rehearsal at c0138f75 measures the first accepted cycle ~5s after unit Started (see observed_after_fix).",
     "observed_before_fix": {
       "first_armed_cycle_epoch": 1798264909.1906183,
       "first_armed_unit_started_journal": "06:01:49.113",
       "restart_armed_cycle_epoch": 1798264909.8284032,
       "restart_unit_started_journal": "06:01:49.759"
     },
-    "observed_after_fix": "see the refreshed systemd-lab-switch-probes-armed*.json last_cycle_epoch vs systemd-lab-switch-journal.txt Started in this evidence directory (expected ~5s)"
-  }
+    "observed_after_fix": {
+      "first_armed_cycle_epoch": 1798267833.6868594,
+      "first_armed_unit_started_journal_utc": "06:50:28.539652",
+      "first_armed_offset_seconds": 5.1472,
+      "restart_armed_cycle_epoch": 1798267839.6150506,
+      "restart_unit_started_journal_utc": "06:50:34.485695",
+      "restart_armed_offset_seconds": 5.1294,
+      "note": "offset from the matching singbox-monitor.service Started journal line to the accepted probe cycle epoch (was ~0.08s at d2aabb9e before the fix)"
+    }
+  },
+  "refreshed_from_run_for_head_c0138f75": true,
+  "original_rehearsal_head": "d2aabb9e"
 }

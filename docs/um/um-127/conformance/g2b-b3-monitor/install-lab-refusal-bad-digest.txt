@@ -1,1 +1,1 @@
-install-monitor-service: candidate digest does not match the trusted pin for linux/amd64 (expected 0000000000000000000000000000000000000000000000000000000000000000, got 424ef8689c69fb97c0cc563d22b50488f210f342a969a1d87e21e6178767f196): refusing, bytes NOT executed
+install-monitor-service: candidate digest does not match the trusted pin for linux/amd64 (expected 0000000000000000000000000000000000000000000000000000000000000000, got 096b86e15db705905c3ab57c3d514036ca93a2b5f002587231067df4287c5bea): refusing, bytes NOT executed

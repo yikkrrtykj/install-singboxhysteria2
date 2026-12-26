@@ -1,4 +1,4 @@
-[monitor-install] candidate digest matches the pin (b648d55ecbd581dc5447f88e89986123d0389d78763f319ddddf0de999d4f907)
-[monitor-install] binary identity verified against the pin: 0.10.0-rc.2 commit b34456195a91 tree 3260f86fc87d
+[monitor-install] candidate digest matches the pin (54a864ed71393ac46ff07fbead845c4df38b6536b74661c5b44ddd49329002e8)
+[monitor-install] binary identity verified against the pin: 0.10.0-rc.2 commit c0138f758fcb tree 8d85017cfd23
 [monitor-install] static shell matches lib/um-monitor-service-static.sha256
 [monitor-install] upgraded 0.10.0-rc.1 -> 0.10.0-rc.2; previous kept for rollback; data root untouched

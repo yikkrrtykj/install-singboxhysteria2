@@ -1,5 +1,5 @@
-[monitor-install] candidate digest matches the pin (f28abee5b33b61595b88c24ba5e11390c4788329e85c0dbe83db1c2c291c524a)
-[monitor-install] binary identity verified against the pin: 0.10.0-rc.3 commit b34456195a91 tree 3260f86fc87d
+[monitor-install] candidate digest matches the pin (466acf01ae264c81567372f7228eabdce7b6659d4980d91bb697d2dc9a8d9b92)
+[monitor-install] binary identity verified against the pin: 0.10.0-rc.3 commit c0138f758fcb tree 8d85017cfd23
 [monitor-install] static shell matches lib/um-monitor-service-static.sha256
 [monitor-install] upgrade to 0.10.0-rc.3 failed; restoring 0.10.0-rc.2
 [monitor-install] restored and restarted 0.10.0-rc.2

@@ -1,5 +1,5 @@
-[release] source-bound: commit=b34456195a918fba96b0551fa1e4ea42e3f422d7 tree=3260f86fc87db80a22ce252ac3cf2c4fb54acee2 tag=none worktree=clean
-[release] version=0.10.0-rc.3 commit=b34456195a918fba96b0551fa1e4ea42e3f422d7 targets=linux/amd64
+[release] source-bound: commit=c0138f758fcb7b45a0df6e9fee10df743bf2c7bc tree=8d85017cfd23ac28b2b84c622e5d4bddd52830e5 tag=none worktree=clean
+[release] version=0.10.0-rc.3 commit=c0138f758fcb7b45a0df6e9fee10df743bf2c7bc targets=linux/amd64
 [release] building um-monitor-service-0.10.0-rc.3-linux-amd64 from ./cmd/um-monitor-service
 [release] linux/amd64 build identity verified by executing it
-[release] wrote /home/runner/work/_temp/um-monitor-install-lab/rel3, /home/runner/work/_temp/um-monitor-install-lab/rel3/SHA256SUMS, artifact.json (1 artifacts, source-bound to b34456195a918fba96b0551fa1e4ea42e3f422d7)
+[release] wrote /home/runner/work/_temp/um-monitor-install-lab/rel3, /home/runner/work/_temp/um-monitor-install-lab/rel3/SHA256SUMS, artifact.json (1 artifacts, source-bound to c0138f758fcb7b45a0df6e9fee10df743bf2c7bc)

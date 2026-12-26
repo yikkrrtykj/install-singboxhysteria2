@@ -58,7 +58,7 @@
     {
       "name": "authenticated snapshot is 200 JSON",
       "ok": true,
-      "detail": "status=200 body=b'{\"abandoned_on_reset\": 0, \"active_connections\": 0, \"api_status\": \"STALE\", \"batch_count\": 0, \"collector_uptime_seconds\": 1.002, \"connections\": [], \"devices\": {}, \"duplicate_events\": 0, \"generated_at\": '"
+      "detail": "status=200 body=b'{\"abandoned_on_reset\": 0, \"active_connections\": 0, \"api_status\": \"STALE\", \"batch_count\": 0, \"collector_uptime_seconds\": 1.031, \"connections\": [], \"devices\": {}, \"duplicate_events\": 0, \"generated_at\": '"
     },
     {
       "name": "snapshot carries the tracker document keys",
@@ -83,17 +83,17 @@
     {
       "name": "SSE emits an event: snapshot frame",
       "ok": true,
-      "detail": "closed\": 0, \"skipped_events\": 0, \"snapshot_generated_at\": \"2026-12-25T11:34:14.236219+00:00\", \"snapshot_version\": 3, \"stale\": true, \"web_status\": \"HEALTHY\"}\n\n\r\n"
+      "detail": "closed\": 0, \"skipped_events\": 0, \"snapshot_generated_at\": \"2026-12-26T06:50:40.423792+00:00\", \"snapshot_version\": 3, \"stale\": true, \"web_status\": \"HEALTHY\"}\n\n\r\n"
     },
     {
       "name": "timeline is 200 JSON",
       "ok": true,
-      "detail": "status=200 body=b'{\"device_states\":null,\"history\":{\"degraded\":false,\"enabled\":true,\"failure_count\":0,\"last_error_code\":null,\"last_success_at\":\"2026-12-25T11:34:12.234921+00:00\",\"run_id\":\"c8a1297aac1ab39020c1456e83ecd9a'"
+      "detail": "status=200 body=b'{\"device_states\":null,\"history\":{\"degraded\":false,\"enabled\":true,\"failure_count\":0,\"last_error_code\":null,\"last_success_at\":\"2026-12-26T06:50:38.421879+00:00\",\"run_id\":\"b66e1ba05c88bf74849b51d6d9f6ae3'"
     },
     {
       "name": "timeline reports history.enabled=true",
       "ok": true,
-      "detail": "history={'degraded': False, 'enabled': True, 'failure_count': 0, 'last_error_code': None, 'last_success_at': '2026-12-25T11:34:12.234921+00:00', 'run_id': 'c8a1297aac1ab39020c1456e83ecd9ae'}"
+      "detail": "history={'degraded': False, 'enabled': True, 'failure_count': 0, 'last_error_code': None, 'last_success_at': '2026-12-26T06:50:38.421879+00:00', 'run_id': 'b66e1ba05c88bf74849b51d6d9f6ae34'}"
     },
     {
       "name": "timeline reports probes DARK (enabled=false, startup target_file_absent, 0 cycles)",
@@ -227,11 +227,11 @@
     },
     "session_authenticated": {
       "authenticated": true,
-      "csrf_token": "L6ZrV7Tpir_uzM2DMIWVYd82rCmRqPVpaS2-muqdQOk",
+      "csrf_token": "OHkybsGUZ4TwcG1uqerAZaBBz6sqaQq1xEHtLnfDUc8",
       "current_ip": "127.0.0.1",
       "history_code": "",
       "history_enabled": true,
-      "idle_remaining_seconds": 899.99914527,
+      "idle_remaining_seconds": 899.999447346,
       "management_active": false,
       "monitor_running": true,
       "password_configured": true,
@@ -266,14 +266,14 @@
       ],
       "web_status": "HEALTHY"
     },
-    "sse_head": "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Security-Policy: default-src 'self'\r\nContent-Type: text/event-stream\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nDate: Fri, 25 Dec 2026 11:34:13 GMT\r\nTransfer-Encoding: chunked\r\n\r\nd\r\nretry: 3000\n\n\r\n2c6\r\nevent: snapshot\ndata: {\"abandoned_on_reset\": 0, \"active_connections\": 0, \"api_status\"",
+    "sse_head": "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Security-Policy: default-src 'self'\r\nContent-Type: text/event-stream\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nDate: Sat, 26 Dec 2026 06:50:40 GMT\r\nTransfer-Encoding: chunked\r\n\r\nd\r\nretry: 3000\n\n\r\n2c6\r\nevent: snapshot\ndata: {\"abandoned_on_reset\": 0, \"active_connections\": 0, \"api_status\"",
     "timeline_history": {
       "degraded": false,
       "enabled": true,
       "failure_count": 0,
       "last_error_code": null,
-      "last_success_at": "2026-12-25T11:34:12.234921+00:00",
-      "run_id": "c8a1297aac1ab39020c1456e83ecd9ae"
+      "last_success_at": "2026-12-26T06:50:38.421879+00:00",
+      "run_id": "b66e1ba05c88bf74849b51d6d9f6ae34"
     },
     "p6_routes": {
       "/api/v1/clients/probes/list": {
