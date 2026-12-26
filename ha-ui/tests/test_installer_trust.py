@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -41,20 +42,34 @@ def exports(name="stale"):
     return {name: b"canonical-A"}
 
 
+def _assert_library_pin(installer: bytes, library: bytes) -> None:
+    pins = re.findall(
+        rb'^SB_CLIENT_MANAGEMENT_SHA256="([0-9a-f]{64})"$',
+        installer, re.MULTILINE)
+    assert pins == [hashlib.sha256(library).hexdigest().encode("ascii")]
+
+
 def test_embedded_hashes_match_the_reviewed_repository_files():
-    installer = (REPO_ROOT / "install.sh").read_bytes()
-    library = (REPO_ROOT / "lib" / "client-management.sh").read_bytes()
-    assert hashlib.sha256(installer).hexdigest() == remote.INSTALLER_SHA256, (
-        "install.sh changed: re-review the installer and update the pinned "
-        "hash/commit and this test together")
-    assert (hashlib.sha256(library).hexdigest()
-            == remote.CLIENT_MANAGEMENT_SHA256), (
-        "lib/client-management.sh changed: re-review the pinned library")
-    match = re.search(
-        rb'SB_CLIENT_MANAGEMENT_SHA256="([0-9a-f]{64})"', installer)
-    assert match is not None
-    assert match.group(1).decode() == remote.CLIENT_MANAGEMENT_SHA256
-    assert re.fullmatch(r"[0-9a-f]{40}", remote.INSTALLER_REVIEWED_COMMIT)
+    # The GUI always downloads both blobs from this commit. A shallow
+    # checkout missing the object must fail rather than fall back to HEAD.
+    commit = remote.INSTALLER_REVIEWED_COMMIT
+    assert re.fullmatch(r"[0-9a-f]{40}", commit)
+
+    def reviewed(path: str) -> bytes:
+        return subprocess.check_output(
+            ["git", "--no-replace-objects", "cat-file", "blob", f"{commit}:{path}"],
+            cwd=REPO_ROOT)
+
+    installer = reviewed("install.sh")
+    library = reviewed("lib/client-management.sh")
+    assert hashlib.sha256(installer).hexdigest() == remote.INSTALLER_SHA256
+    assert hashlib.sha256(library).hexdigest() == remote.CLIENT_MANAGEMENT_SHA256
+    _assert_library_pin(installer, library)
+
+
+def test_worktree_installer_pins_its_own_client_management_library():
+    _assert_library_pin((REPO_ROOT / "install.sh").read_bytes(),
+                        (REPO_ROOT / "lib/client-management.sh").read_bytes())
 
 
 def test_urls_are_commit_pinned_and_never_main():
