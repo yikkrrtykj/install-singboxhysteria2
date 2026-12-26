@@ -83,21 +83,21 @@
       "the lab pass message now says the snapshot is the broker initial state, NOT a connection proof"
     ]
   },
-  "pre_existing_finding": {
-    "summary": "probe first cycle fires ~0.07-0.08s after restart instead of the intended 5s StartupDelaySeconds",
+  "probe_startup_delay_defect": {
+    "summary": "probe first cycle fired ~0.07-0.08s after restart instead of the intended 5s StartupDelaySeconds; found by the switch rehearsal",
     "where": [
       "um/internal/monitorcore/probe/scheduler.go:81,93-94",
       "um/internal/monitorservice/service.go:342-346"
     ],
-    "root_cause": "NewScheduler sets delay=StartupDelaySeconds then overwrites it when opts.StartupDelay >= 0; monitorservice does not pass StartupDelay so the zero value wins.",
-    "origin": "pre-existing on origin/main (blame 49298c26a probe plane, 5d6c5e1b monitorservice wiring); NOT part of B3 diff, not fixed in this PR",
-    "observed": {
+    "root_cause": "NewScheduler sets delay=StartupDelaySeconds then overwrites it when opts.StartupDelay >= 0; the PR-branch monitorservice wiring did not pass StartupDelay so the zero value won.",
+    "attribution": "latent scheduler bug on origin/main (49298c26a); exposed by the monitorservice wiring 5d6c5e1b which exists ONLY on this PR branch (origin/main e1648f25 has no um/internal/monitorservice). Not introduced by the B3 commits, but shipped by this PR.",
+    "disposition": "FIXED in this PR: monitorservice.Start passes StartupDelay: probe.StartupDelaySeconds; SchedulerOptions.StartupDelay comment documents the zero-value override semantics; probe and monitorservice Go tests + go build ./... pass locally.",
+    "observed_before_fix": {
       "first_armed_cycle_epoch": 1798264909.1906183,
       "first_armed_unit_started_journal": "06:01:49.113",
       "restart_armed_cycle_epoch": 1798264909.8284032,
       "restart_unit_started_journal": "06:01:49.759"
     },
-    "impact_on_rehearsal": "none: the lab polls for cycles and does not rely on the delay; cycles were accepted and recorded",
-    "suggested_follow_up": "pass StartupDelay: probe.StartupDelaySeconds from monitorservice.Start (or change zero-value semantics and the probe_test explicit-0 case) plus a regression test that the first cycle waits ~5s"
+    "observed_after_fix": "see the refreshed systemd-lab-switch-probes-armed*.json last_cycle_epoch vs systemd-lab-switch-journal.txt Started in this evidence directory (expected ~5s)"
   }
 }

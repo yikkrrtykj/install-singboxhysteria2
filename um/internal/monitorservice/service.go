@@ -339,10 +339,15 @@ func Start(ctx context.Context, cfg Config) (*Components, StartReport, error) {
 
 	// Step 7: the probe scheduler. DARK unless the opt-in target file exists; a
 	// dark scheduler starts no goroutine at all.
+	// StartupDelay is passed explicitly: NewScheduler replaces its StartupDelaySeconds
+	// default with ANY non-negative option value, so omitting the field (zero value)
+	// silently made the first cycle fire almost immediately after a restart instead of
+	// the intended 5 s pause. Found by the B3 switch rehearsal on the installed unit.
 	components.Probes = probe.NewScheduler(probe.SchedulerOptions{
-		TargetFile: cfg.ProbeTargetFile,
-		Store:      store,
-		Clock:      clock,
+		TargetFile:   cfg.ProbeTargetFile,
+		Store:        store,
+		Clock:        clock,
+		StartupDelay: probe.StartupDelaySeconds,
 	})
 	components.Probes.Start()
 	probeStatus := components.Probes.Status()
