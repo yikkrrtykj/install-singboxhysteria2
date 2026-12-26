@@ -61,10 +61,14 @@ type Scheduler struct {
 type SchedulerOptions struct {
 	// Targets is an explicitly injected target set. When nil, the opt-in file at
 	// TargetFile decides, and its absence leaves the scheduler dark.
-	Targets      *Targets
-	TargetFile   string
-	Store        Store
-	Cadence      float64
+	Targets    *Targets
+	TargetFile string
+	Store      Store
+	Cadence    float64
+	// StartupDelay delays the first cycle in seconds. Any non-negative value replaces the
+	// StartupDelaySeconds default -- including the zero value of an omitted field, which
+	// means "no delay". Callers that want the documented pause pass
+	// StartupDelaySeconds explicitly; 0 is only for tests that drive the loop directly.
 	StartupDelay float64
 	Clock        func() float64
 	Engine       *Engine

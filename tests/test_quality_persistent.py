@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Hermetic real-OpenSSL/TLS tests; no service, trust, live Clash or remote host."""
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
 import socket
 import ssl
+import subprocess
 import sys
 import tempfile
 import threading
@@ -20,6 +22,55 @@ from quality_failover.pilot import receiver_info
 from quality_failover.receiver import Server
 
 OPENSSL=os.environ.get('P48_TEST_OPENSSL','openssl')
+
+
+def _supports_explicit_x509_dates(openssl):
+    """Whether this OpenSSL's `x509` accepts -not_before/-not_after (added in 3.5)."""
+    try:
+        result=subprocess.run([openssl,'x509','-help'],capture_output=True,text=True,
+                              timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    output=(result.stdout or '')+(result.stderr or '')
+    return '-not_before' in output and '-not_after' in output
+
+
+def _issue_expired_leaf_explicit(root, openssl):
+    """Issue a genuinely expired leaf with explicit past notBefore/notAfter dates.
+
+    The original fixture patched persistent.LEAF_DAYS to 0 and let OpenSSL emit a
+    certificate with `-days 0` (notAfter == notBefore == now). The Windows runner's
+    newer bundled OpenSSL (git 2.56.1.windows.2 / runner image 20261213.394.1) rejects a
+    non-positive -days, so that fixture failed there while the product code was
+    unchanged. When the tool supports -not_before/-not_after we produce the same
+    already-expired certificate explicitly; older OpenSSL keeps the -days 0 path.
+    """
+    value=persistent.config(root)
+    now=datetime.now(timezone.utc).replace(microsecond=0)
+    not_before=(now-timedelta(days=2)).strftime('%Y%m%d%H%M%SZ')
+    not_after=(now-timedelta(days=1)).strftime('%Y%m%d%H%M%SZ')
+    paths=[]
+    try:
+        for suffix in ('.csr','.ext','.pem'):
+            fd,name=tempfile.mkstemp(prefix='.expired-',suffix=suffix,dir=root)
+            os.close(fd); paths.append(Path(name))
+        csr,ext,certificate=paths
+        ext.write_text('basicConstraints=critical,CA:FALSE\n'
+                       'keyUsage=critical,digitalSignature,keyEncipherment\n'
+                       'extendedKeyUsage=serverAuth\n'
+                       'subjectAltName=IP:'+value['address']+'\n',encoding='ascii')
+        persistent.run_crypto(openssl,'req','-new','-key',root/'server-key.pem',
+                              '-out',csr,'-subj','/CN=singbox-quality-receiver')
+        persistent.run_crypto(openssl,'x509','-req','-in',csr,
+                              '-CA',root/'receiver-ca.pem','-CAkey',root/'authority-key.pem',
+                              '-set_serial','0x'+os.urandom(16).hex(),
+                              '-not_before',not_before,'-not_after',not_after,
+                              '-out',certificate,'-sha256','-extfile',ext)
+        certificate.chmod(0o600)
+        return certificate.read_bytes()
+    finally:
+        for path in paths:
+            path.unlink(missing_ok=True)
 
 
 class PersistentTests(unittest.TestCase):
@@ -82,9 +133,12 @@ class PersistentTests(unittest.TestCase):
         self.assertEqual(before,(self.root/'receiver-info.json').read_bytes())
 
     def test_expired_leaf_can_be_replaced(self):
-        # The actual OpenSSL -days 0 leaf is expired, not a mocked clock verdict.
-        with patch.object(persistent,'LEAF_DAYS',0), patch.object(persistent,'validate_leaf'):
-            expired=persistent.issue_leaf(self.root,OPENSSL)
+        # The actual OpenSSL leaf is expired, not a mocked clock verdict.
+        if _supports_explicit_x509_dates(OPENSSL):
+            expired=_issue_expired_leaf_explicit(self.root,OPENSSL)
+        else:
+            with patch.object(persistent,'LEAF_DAYS',0), patch.object(persistent,'validate_leaf'):
+                expired=persistent.issue_leaf(self.root,OPENSSL)
         (self.root/'server-cert.pem').write_bytes(expired)
         time.sleep(1.1)
         with self.assertRaises(ValueError):

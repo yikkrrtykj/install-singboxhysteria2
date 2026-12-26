@@ -1,0 +1,10 @@
+um-monitor-service: run 5c802f2ec2dc70e9852bd3cbc9f2fbc1 starting
+um-monitor-service:   data dir:      C:\Users\31313\AppData\Local\Temp/um-g2b-soak/data
+um-monitor-service:   listen:        127.0.0.1:19192 (loopback)
+um-monitor-service:   service api:   http://127.0.0.1:9091
+um-monitor-service:   poll/interval: 1.0s / 2.0s
+um-monitor-service:   history:       enabled
+um-monitor-service:   traffic export: disabled
+um-monitor-service:   probes:        DARK (target_file_not_configured)
+um-monitor-service:   journal:       not configured
+um-monitor-service: listening on 127.0.0.1:19192

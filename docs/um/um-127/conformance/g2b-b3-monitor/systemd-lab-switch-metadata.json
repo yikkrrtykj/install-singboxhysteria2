@@ -1,0 +1,119 @@
+{
+  "evidence_for_head": "c0138f75",
+  "deltas_since_715e124d": [
+    "d2aabb9e test(um-g2b): rehearse the explicit opt-in switch mechanics on the installed systemd unit (lab only)",
+    "eb51bf4b docs: checkpoint §29.11 + evidence",
+    "c92ef92a fix: correct switch-rehearsal wording; fold running/startup_error/cadence into probe assertions",
+    "321b806a docs: correct probe-delay claim; record the defect",
+    "c0138f75 fix(um-g2b): pass the intended 5s probe startup delay from monitorservice; correct attribution; refreshed evidence"
+  ],
+  "push_run": {
+    "run_id": 51911524292,
+    "workflow": "UM-G2-B Service Qualification",
+    "event": "push",
+    "jobs": {
+      "monitor_systemd_lab": 160497695478,
+      "monitor_install_lab": 160497695537,
+      "service": 160497695512,
+      "p6_business_e2e": 160497695324,
+      "release_dryrun_preflight": 160497695539,
+      "release_dryrun_build": 160497751827,
+      "release_dryrun_report": 160498779610,
+      "release_dryrun_publish": 160498780945,
+      "release_dryrun_result": 160499467340
+    }
+  },
+  "systemd_lab": {
+    "passed": 33,
+    "failed": 0,
+    "verdict": "PASS",
+    "dark_suite": {
+      "checks": 41,
+      "failures": 0
+    },
+    "switch_rehearsal": {
+      "scope": "disposable CI lab, installed unit, opt-in file plumbing only; NOT the owner-approved default switch and no real host",
+      "secret_opt_in": {
+        "file": "/etc/singbox-monitor/service-api.secret",
+        "mode": "0640 root:sboxweb",
+        "argv_gains_secret_file_path": true,
+        "token_value_in_argv": false,
+        "token_value_in_environment": false,
+        "BOX_API_SECRET_env_present": false,
+        "removal_drops_secret_file_flag": true
+      },
+      "probe_opt_in": {
+        "document": "{\"v\":1,\"source\":\"production\"} at /etc/singbox-monitor/probe-targets.json (0640 root:sboxweb)",
+        "armed": {
+          "enabled": true,
+          "running": true,
+          "target_source": "production",
+          "startup_error": "",
+          "cycles_completed": 1,
+          "cycles_rejected": 0,
+          "runtime_failures": 0,
+          "cadence_seconds": 60
+        },
+        "persists_across_restart": true,
+        "dark_after_removal": {
+          "enabled": false,
+          "running": false,
+          "target_source": "dark",
+          "startup_error": "target_file_absent",
+          "cycles_completed": 0
+        }
+      },
+      "final_stop_exec_main_status": 0,
+      "not_asserted": [
+        "success status of individual public probe slots (CI egress variability); only cycle completion + acceptance",
+        "collector CONNECTED with batch_count>0 (no sing-box service.api in this lab)",
+        "management plane / P6 authority / traffic export / journal",
+        "the real-host default switch"
+      ]
+    }
+  },
+  "snapshot_nuance": {
+    "observation": "Immediately after restart with the secret present and no service.api reachable, the snapshot reported api_status CONNECTED / stale false / web_status HEALTHY with batch_count 0 (the broker initial state before the first collector poll).",
+    "implication": "The runbook switch acceptance must require batch_count > 0 (and a fresh last_success_at), not api_status alone."
+  },
+  "review_corrections": {
+    "verdict": "DELTA PASS WITH CAVEATS (no blocker)",
+    "fixed_in_docs_and_lab_messages": true,
+    "notes": [
+      "S1 snapshot is the broker initial snapshot: api_status CONNECTED / stale false / web_status HEALTHY / batch_count 0; it is NOT a connection proof",
+      "S2 has 9 assertions; S1 10; final stop/leftover 2 -> 21 new; two probe cycles total (one per restart)",
+      "armed/persist conditions now also require running=true, startup_error=\"\", cadence_seconds=60 (armed)",
+      "run 51906387306: 9 jobs = 8 success + 1 skipped publish",
+      "the lab pass message now says the snapshot is the broker initial state, NOT a connection proof",
+      "attribution corrected: 49298c26a (scheduler default/overwrite) is latent on origin/main; the monitorservice wiring 5d6c5e1b exists only on this PR branch; the defect was fixed in this PR (c0138f75)",
+      "evidence refreshed from the c0138f75 run: systemd-lab report 33/0, probe cycles ~5.1s after unit Started (was ~0.08s at d2aabb9e)"
+    ]
+  },
+  "probe_startup_delay_defect": {
+    "summary": "probe first cycle fired ~0.07-0.08s after restart instead of the intended 5s StartupDelaySeconds; found by the switch rehearsal",
+    "where": [
+      "um/internal/monitorcore/probe/scheduler.go:81,93-94",
+      "um/internal/monitorservice/service.go:342-346"
+    ],
+    "root_cause": "NewScheduler sets delay=StartupDelaySeconds then overwrites it when opts.StartupDelay >= 0; the PR-branch monitorservice wiring did not pass StartupDelay so the zero value won.",
+    "attribution": "latent scheduler bug on origin/main (49298c26a); exposed by the monitorservice wiring 5d6c5e1b which exists ONLY on this PR branch (origin/main e1648f25 has no um/internal/monitorservice). Not introduced by the B3 commits, but shipped by this PR.",
+    "disposition": "FIXED in this PR at c0138f75: monitorservice.Start passes StartupDelay: probe.StartupDelaySeconds; SchedulerOptions.StartupDelay comment documents zero-value semantics; probe + monitorservice Go tests and go build ./... pass locally; rehearsal at c0138f75 measures the first accepted cycle ~5s after unit Started (see observed_after_fix).",
+    "observed_before_fix": {
+      "first_armed_cycle_epoch": 1798264909.1906183,
+      "first_armed_unit_started_journal": "06:01:49.113",
+      "restart_armed_cycle_epoch": 1798264909.8284032,
+      "restart_unit_started_journal": "06:01:49.759"
+    },
+    "observed_after_fix": {
+      "first_armed_cycle_epoch": 1798267833.6868594,
+      "first_armed_unit_started_journal_utc": "06:50:28.539652",
+      "first_armed_offset_seconds": 5.1472,
+      "restart_armed_cycle_epoch": 1798267839.6150506,
+      "restart_unit_started_journal_utc": "06:50:34.485695",
+      "restart_armed_offset_seconds": 5.1294,
+      "note": "offset from the matching singbox-monitor.service Started journal line to the accepted probe cycle epoch (was ~0.08s at d2aabb9e before the fix)"
+    }
+  },
+  "refreshed_from_run_for_head_c0138f75": true,
+  "original_rehearsal_head": "d2aabb9e"
+}

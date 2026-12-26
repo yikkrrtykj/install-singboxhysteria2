@@ -1,0 +1,2 @@
+[monitor-install] rolled back to 0.10.0-rc.1 (was 0.10.0); previous slot consumed
+[monitor-install] data root and history database were not touched (schema is never downgraded)

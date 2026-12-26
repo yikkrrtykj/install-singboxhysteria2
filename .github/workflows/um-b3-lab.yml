@@ -90,7 +90,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: true
           cache-dependency-path: um/go.sum
       - name: Run isolated systemd/D-Bus agent lab
@@ -108,7 +108,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: true
           cache-dependency-path: um/go.sum
       - name: Run isolated Windows SCM/DPAPI/R1 lab
@@ -126,7 +126,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: true
           cache-dependency-path: um/go.sum
       - name: Run isolated real sing-box service.api lab
@@ -143,7 +143,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache: true
           cache-dependency-path: um/go.sum
       - name: Real two-event management API/CLI/agent E2E

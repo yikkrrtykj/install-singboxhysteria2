@@ -1,0 +1,8 @@
+[monitor-install] candidate digest matches the pin (096b86e15db705905c3ab57c3d514036ca93a2b5f002587231067df4287c5bea)
+[monitor-install] binary identity verified against the pin: 0.10.0-rc.1 commit c0138f758fcb tree 8d85017cfd23
+[monitor-install] static shell matches lib/um-monitor-service-static.sha256
+[monitor-install] stopping the existing unmanaged unit for the explicit Python cutover
+[monitor-install] installed files; credentials are NOT written by this installer (kept as they are)
+[monitor-install] singbox-monitor.service active and healthy as the installed Go binary (DARK by default)
+[monitor-install] cutover from the existing unit complete; its unit file is saved at /var/lib/um-monitor-service-install/python-unit.backup (manual restore; no Go rollback slot exists)
+[monitor-install] installed um-monitor-service 0.10.0-rc.1

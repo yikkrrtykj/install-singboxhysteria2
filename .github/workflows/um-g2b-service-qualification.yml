@@ -1,0 +1,368 @@
+name: UM-G2-B Service Qualification
+
+# Real Linux qualification of the FORMAL Go Monitor service, on the platform it
+# targets. This is not a unit-test job: it builds `um-monitor-service`, creates the
+# credential/whitelist state with the REAL Python oracle modules, runs the Go binary as
+# a non-root user, and exercises the same HTTP surface a browser uses.
+#
+# What this proves: the service starts on Linux, authenticates against Python-written
+# auth.json/access.json, serves session + a JSON snapshot (DARK), answers DARK ingest
+# with a plain 404, and shuts down cleanly on SIGTERM with a zero exit status.
+#
+# The `business-e2e` job is the Checkpoint A closure: it installs the REAL sbox-cm
+# daemon/worker at the product paths, manufactures the root-owned artifact authority,
+# the immutable Windows release and the quality recipient publication with the REAL
+# Python publisher code, starts the formal service as the non-root `sboxweb` user, and
+# drives the eight P6 delivery routes plus the full Remote Probe ingest lifecycle.
+# It does NOT claim Authenticode signing (Linux never verifies it) or real protocol
+# traffic (that stays the separate G2-A/G2-B protocol lane).
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'um/**'
+      - 'monitor-v2/web/static/**'
+      - 'monitor-v2/VERSION'
+      - 'monitor-v2/web/auth.py'
+      - 'monitor-v2/web/access.py'
+      - 'monitor-v2/p6_artifact.py'
+      - 'monitor-v2/p6_distribution.py'
+      - 'monitor-v2/web/quality_distribution.py'
+      - 'monitor-v2/remote_probe/**'
+      - 'sbox-cm/**'
+      - 'lib/**'
+      - 'tests/remote-production/**'
+      - '.github/workflows/um-g2b-service-qualification.yml'
+      - '.github/workflows/um-monitor-service-release.yml'
+  pull_request:
+    paths:
+      - 'um/**'
+      - 'monitor-v2/web/static/**'
+      - 'monitor-v2/VERSION'
+      - 'monitor-v2/web/auth.py'
+      - 'monitor-v2/web/access.py'
+      - 'monitor-v2/p6_artifact.py'
+      - 'monitor-v2/p6_distribution.py'
+      - 'monitor-v2/web/quality_distribution.py'
+      - 'monitor-v2/remote_probe/**'
+      - 'sbox-cm/**'
+      - 'lib/**'
+      - 'tests/remote-production/**'
+      - '.github/workflows/um-g2b-service-qualification.yml'
+      - '.github/workflows/um-monitor-service-release.yml'
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+  GOPROXY: 'https://proxy.golang.org,direct'
+
+jobs:
+  service:
+    name: service (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: true
+          cache-dependency-path: um/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build the formal service
+        working-directory: um
+        run: |
+          set -euxo pipefail
+          go build -trimpath -o "$RUNNER_TEMP/um-monitor-service" ./cmd/um-monitor-service
+          "$RUNNER_TEMP/um-monitor-service" --version || true
+      - name: Create the credential state with the Python oracle
+        shell: bash
+        run: |
+          set -euxo pipefail
+          DATA="$RUNNER_TEMP/monitor-data"
+          mkdir -p "$DATA"
+          chmod 700 "$DATA"
+          PYTHONPATH="$PWD/monitor-v2" python3 - "$DATA" <<'PY'
+          import sys
+          from web.auth import AuthStore
+          from web.access import AccessPolicy
+          data = sys.argv[1]
+          AuthStore(data).set_password("qualification-password-2026")
+          AccessPolicy(data).add("127.0.0.1")
+          print("auth.json and access.json written by the Python oracle")
+          PY
+          ls -la "$DATA"
+      - name: Run the service and exercise the HTTP surface
+        shell: bash
+        run: |
+          set -euxo pipefail
+          DATA="$RUNNER_TEMP/monitor-data"
+          JAR="$RUNNER_TEMP/cookies.txt"
+          LOG="$RUNNER_TEMP/service.log"
+          PORT=19191
+          "$RUNNER_TEMP/um-monitor-service" \
+            --data-dir "$DATA" --listen 127.0.0.1 --port "$PORT" \
+            --management-socket "" --monitor-version qualification \
+            >"$LOG" 2>&1 &
+          SERVICE_PID=$!
+          trap 'kill "$SERVICE_PID" 2>/dev/null || true; cat "$LOG" || true' EXIT
+
+          for _ in $(seq 1 100); do
+            if curl -s -o /dev/null "http://127.0.0.1:$PORT/api/v1/session"; then break; fi
+            sleep 0.1
+          done
+
+          # The session probe answers for anonymous callers too: 200 with
+          # authenticated=false, exactly like the oracle.
+          code=$(curl -s -o "$RUNNER_TEMP/session.json" -w '%{http_code}' \
+            "http://127.0.0.1:$PORT/api/v1/session")
+          test "$code" = "200"
+          grep -q '"authenticated": *false' "$RUNNER_TEMP/session.json"
+
+          # Login with the password the Python oracle wrote.
+          code=$(curl -s -c "$JAR" -o "$RUNNER_TEMP/login.json" -w '%{http_code}' \
+            -H 'Content-Type: application/json' \
+            -d '{"password":"qualification-password-2026"}' \
+            "http://127.0.0.1:$PORT/api/v1/login")
+          test "$code" = "200"
+          grep -q '"status": *"ok"' "$RUNNER_TEMP/login.json"
+          grep -q 'monitor_session' "$JAR"
+
+          # Snapshot in the DARK lab is the broker's honest degraded read: 200 when a
+          # payload exists, 503 with the closed token when the collector has none.
+          # Either way it must be JSON, never a crash.
+          code=$(curl -s -b "$JAR" -o "$RUNNER_TEMP/snapshot.json" -w '%{http_code}' \
+            "http://127.0.0.1:$PORT/api/v1/snapshot")
+          test "$code" = "200" || test "$code" = "503"
+          python3 -m json.tool "$RUNNER_TEMP/snapshot.json" >/dev/null
+
+          # DARK machine ingest is a plain 404 before any framing.
+          code=$(curl -s -o "$RUNNER_TEMP/ingest.json" -w '%{http_code}' \
+            -H 'Content-Type: application/json' -d '{}' \
+            "http://127.0.0.1:$PORT/api/v1/remote-probes/ingest")
+          test "$code" = "404"
+          grep -q 'not found' "$RUNNER_TEMP/ingest.json"
+
+          # SIGTERM: graceful stop with a zero exit status, no surviving child.
+          kill -TERM "$SERVICE_PID"
+          wait "$SERVICE_PID"
+          trap - EXIT
+          ! kill -0 "$SERVICE_PID" 2>/dev/null
+          grep -qiE 'shutdown|stopped|signal' "$LOG" || true
+          echo "service exited cleanly after SIGTERM"
+      - name: Upload service log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: g2b-service-log
+          path: ${{ runner.temp }}/service.log
+          if-no-files-found: ignore
+
+  # Checkpoint A: the real business closure. Root prepares the authorities and runs
+  # the real sbox-cm worker; the Monitor runtime itself is the unprivileged `sboxweb`
+  # user, exactly like the production unit. Nothing here is satisfied by 503s.
+  business-e2e:
+    name: P6 authority + Remote Probe E2E (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # Name the reviewed head in the evidence, not the synthetic PR merge.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: true
+          cache-dependency-path: um/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Worker dependencies and the privileged plane's group/user
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -y
+          sudo apt-get install -y jq openssl curl
+          getent group sboxweb >/dev/null || sudo groupadd --system sboxweb
+          id -u sboxweb >/dev/null 2>&1 || sudo useradd --system --gid sboxweb \
+            --home-dir /nonexistent --shell /usr/sbin/nologin sboxweb
+          getent group sboxweb
+          id sboxweb
+          # The lane runs as root; without this, `git rev-parse HEAD` (used to
+          # bind the evidence to the tested tree) refuses the runner-owned
+          # checkout as "dubious ownership".
+          sudo git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Build the formal service and the config engine
+        working-directory: um
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/g2b-bin"
+          go build -trimpath -o "$RUNNER_TEMP/g2b-bin/um-monitor-service" \
+            ./cmd/um-monitor-service
+          go build -trimpath -o "$RUNNER_TEMP/g2b-bin/um-config-txn" \
+            ./cmd/um-config-txn
+          "$RUNNER_TEMP/g2b-bin/um-monitor-service" --version || true
+      - name: Run the P6 authority and Remote Probe business lane
+        shell: bash
+        env:
+          G2B_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euxo pipefail
+          sudo env "G2B_HEAD=$G2B_HEAD" python3 \
+            um/deploy/lab/g2b_business_e2e.py \
+            --monitor-bin "$RUNNER_TEMP/g2b-bin/um-monitor-service" \
+            --engine-bin "$RUNNER_TEMP/g2b-bin/um-config-txn" \
+            --artifacts "$RUNNER_TEMP/g2b-business"
+      - name: Upload business-lane evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: g2b-business-e2e-evidence
+          path: ${{ runner.temp }}/g2b-business
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Print the lane report on failure
+        if: failure()
+        shell: bash
+        run: |
+          set -euxo pipefail
+          if [ -f "$RUNNER_TEMP/g2b-business/g2b-business-e2e-report.json" ]; then
+            python3 -m json.tool \
+              "$RUNNER_TEMP/g2b-business/g2b-business-e2e-report.json" || true
+          fi
+          for log in "$RUNNER_TEMP"/g2b-business/*.log; do
+            echo "== $log"
+            tail -n 120 "$log" || true
+          done
+
+  # The REAL systemd unit lab for the Go Monitor service (B3). Installs the unit and
+  # launcher at their canonical paths, starts singbox-monitor.service as sboxweb via
+  # systemd, and drives the DARK loopback HTTP surface. Distinct from the `service`
+  # and `business-e2e` jobs above, which run the binary directly rather than through a
+  # unit.
+  monitor-systemd:
+    name: monitor systemd unit lab (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: true
+          cache-dependency-path: um/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Run the real systemd monitor lab
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo env "PATH=$PATH" \
+            "MONITOR_LAB_WORK=$RUNNER_TEMP/um-monitor-systemd-lab" \
+            "MONITOR_LAB_ARTIFACTS=$RUNNER_TEMP/um-monitor-systemd-artifacts" \
+            bash um/deploy/lab/linux-monitor-systemd-lab.sh
+      - name: Upload systemd-lab evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: g2b-monitor-systemd-evidence
+          path: ${{ runner.temp }}/um-monitor-systemd-artifacts
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Print the systemd-lab report on failure
+        if: failure()
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cat "$RUNNER_TEMP/um-monitor-systemd-artifacts/monitor-systemd-report.json" || true
+          cat "$RUNNER_TEMP/um-monitor-systemd-artifacts/journal.txt" || true
+          cat "$RUNNER_TEMP/um-monitor-systemd-artifacts/systemd-analyze-verify.txt" || true
+
+  # The REAL install / upgrade / rollback drill for the Go Monitor service (B3). Builds
+  # three release-class component artifacts from the checkout, writes test pins with the
+  # real digests, and drives um/deploy/linux/install-monitor-service.sh against the real
+  # systemd unit: pre-mutation refusals, install, upgrade with data preserved, automatic
+  # restore on a failed file-install phase, manual rollback, uninstall/purge.
+  monitor-install-lab:
+    name: monitor install / upgrade / rollback lab (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: true
+          cache-dependency-path: um/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Run the real monitor install/upgrade/rollback lab
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo env "PATH=$PATH" \
+            "MONITOR_INSTALL_WORK=$RUNNER_TEMP/um-monitor-install-lab" \
+            "MONITOR_INSTALL_ARTIFACTS=$RUNNER_TEMP/um-monitor-install-artifacts" \
+            bash um/deploy/lab/linux-monitor-install-lab.sh
+      - name: Upload install-lab evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: g2b-monitor-install-evidence
+          path: ${{ runner.temp }}/um-monitor-install-artifacts
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Print the install-lab report on failure
+        if: failure()
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cat "$RUNNER_TEMP/um-monitor-install-artifacts/monitor-install-report.json" || true
+          tail -n 60 "$RUNNER_TEMP/um-monitor-install-lab/driver.log" 2>/dev/null || true
+
+
+  # The release workflow must never actually publish without an owner-approved tag push.
+  # Here we CALL it as a reusable workflow in its explicit dry-run mode: both architectures
+  # are built (arm64 executed under qemu), the manifest/bytes checks, the EXTERNAL identity
+  # re-proof, the release notes and the pin block all run, while the publish job is required
+  # to resolve to `skipped` and the aggregator reports "DRY RUN PASSED -- nothing was
+  # published". No tag is pushed, no release or asset is created, the pin is not edited.
+  monitor-release-dryrun:
+    name: monitor release pipeline dry run (no publish)
+    # push.paths is not evaluated for tag pushes, so this workflow can also fire on an
+    # owner's tag push; the dry-run caller must stay out of the way of the real release
+    # workflow then and only run for branch refs (push to a branch, pull_request).
+    if: github.ref_type == 'branch'
+    uses: ./.github/workflows/um-monitor-service-release.yml
+    with:
+      version: 0.0.0-dryrun
+      dry_run: true
+    # The called release workflow declares contents: write + actions: read at its top level
+    # (for its tag-push publish job); GitHub rejects a call whose callee requests more than
+    # the caller grants. This token can only be used for a publish if the callee's publish
+    # job runs, which requires github.ref_type == 'tag' AND preflight dry_run != 'true'; this
+    # caller always passes dry_run: true and only runs on branch/PR refs, so the publish job
+    # is required to resolve to skipped and the aggregator enforces that.
+    permissions:
+      contents: write
+      actions: read

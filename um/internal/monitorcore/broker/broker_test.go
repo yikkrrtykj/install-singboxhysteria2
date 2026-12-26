@@ -191,9 +191,22 @@ func TestHealthFileHasExactKeySet(t *testing.T) {
 		return err == nil
 	})
 
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read health file: %v", err)
+	// On Windows a reader without FILE_SHARE_DELETE can collide with the
+	// publisher's atomic rename for one tick. The property under test is the
+	// document's KEY SET, not the sharing model, so a short retry is the honest
+	// way to observe it on a development host; Linux has no such collision.
+	var raw []byte
+	var err error
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		raw, err = os.ReadFile(path)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("read health file: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if !strings.HasSuffix(string(raw), "\n") {
 		t.Fatal("the health record must end with a newline, like the oracle's json.dump")
@@ -366,5 +379,180 @@ func TestWaitForSnapshotTimesOut(t *testing.T) {
 	b := New(src, Options{Poll: time.Second})
 	if b.WaitForSnapshot(20 * time.Millisecond) {
 		t.Fatal("WaitForSnapshot reported a snapshot that was never published")
+	}
+}
+
+// countingSource counts how many consumers are actually running, which is the
+// observable a double Start would corrupt: two consumers share one tracker.
+type countingSource struct {
+	mu      sync.Mutex
+	running int
+	maxRun  int
+	peaks   int
+}
+
+func (c *countingSource) Run(ctx context.Context) error {
+	c.mu.Lock()
+	c.running++
+	if c.running > c.maxRun {
+		c.maxRun = c.running
+		c.peaks++
+	}
+	c.mu.Unlock()
+	<-ctx.Done()
+	c.mu.Lock()
+	c.running--
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *countingSource) maxConcurrent() (int, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.maxRun, c.peaks
+}
+
+func (c *countingSource) Snapshot(now float64) *pyval.Value {
+	obj := pyval.NewObject()
+	obj.Set("batch_count", pyval.VInt(1))
+	obj.Set("stale", pyval.VBool(false))
+	obj.Set("connections", pyval.VArray())
+	obj.Set("devices", &pyval.Value{Kind: pyval.KindObject, O: pyval.NewObject()})
+	return &pyval.Value{Kind: pyval.KindObject, O: obj}
+}
+
+func (c *countingSource) ExportTraffic(now float64, inbounds []tracker.InboundSpec, stale bool, last *float64) tracker.ExportProjection {
+	return tracker.ExportProjection{}
+}
+
+// TestStartIsIdempotent pins the defect recorded as a G2-A residual gate: a
+// second Start used to launch a second consumer and publisher pair, while
+// health still reported HEALTHY. Two consumers against one tracker destroy the
+// continuity the package exists to protect, so the second call must be a no-op
+// that says so.
+func TestStartIsIdempotent(t *testing.T) {
+	clock := &testClock{now: 1757000000}
+	src := &countingSource{}
+	b := New(src, Options{Poll: 5 * time.Millisecond, Clock: clock.Now})
+	defer b.Stop()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if !b.Start(ctx) {
+		t.Fatal("the first Start reported that it did not start the broker")
+	}
+	waitFor(t, "a published snapshot", func() bool { return b.Snapshot() != nil })
+
+	for attempt := 0; attempt < 3; attempt++ {
+		if b.Start(ctx) {
+			t.Fatalf("Start #%d reported a fresh start on an already-started broker", attempt+2)
+		}
+	}
+	// Give a wrongly-launched second consumer time to register itself.
+	time.Sleep(80 * time.Millisecond)
+
+	if max, peaks := src.maxConcurrent(); max != 1 || peaks != 1 {
+		t.Fatalf("consumers reached %d concurrent (peaked %d times), want exactly 1", max, peaks)
+	}
+	if !b.Running() {
+		t.Fatal("the broker reported not running after a refused second Start")
+	}
+	if !b.Healthy() {
+		t.Fatal("the broker reported unhealthy after a refused second Start")
+	}
+}
+
+// TestStartAfterStopIsRefused pins the other half: Stop is terminal (stopOnce),
+// so a broker must not pretend it can be restarted into a working service.
+// Claiming a start here would leave a broker whose stopCh is already closed --
+// goroutines that exit immediately while health said HEALTHY.
+func TestStartAfterStopIsRefused(t *testing.T) {
+	src := &fakeSource{batches: 1}
+	b := New(src, Options{Poll: 5 * time.Millisecond})
+	b.Stop()
+	if b.Start(context.Background()) {
+		t.Fatal("Start succeeded on a stopped broker")
+	}
+	if b.Running() {
+		t.Fatal("a stopped broker reported running")
+	}
+}
+
+// TestStartWithACancelledContextIsRefused pins the third way Start can lie.
+//
+// A cancelled context is not "start with a short deadline": both goroutines exit
+// on their first loop, but Running() reports true until they get there, and a
+// caller that reads health in that window sees a monitor that is up and does
+// nothing. Refusing up front makes the answer "did not start" instead.
+func TestStartWithACancelledContextIsRefused(t *testing.T) {
+	source := &countingSource{}
+	b := New(source, Options{Poll: 10 * time.Millisecond, Clock: func() float64 {
+		return float64(time.Now().UnixNano()) / 1e9
+	}})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if b.Start(ctx) {
+		t.Fatal("Start accepted a cancelled context")
+	}
+	if b.Running() {
+		t.Fatal("Running() is true after a refused start")
+	}
+	// The refusal must be non-destructive: a live context still works afterwards.
+	if !b.Start(context.Background()) {
+		t.Fatal("a live context was refused after the cancelled one")
+	}
+	b.Stop()
+}
+
+// TestStopJoinsTheGoroutines pins that Stop is a JOIN, not a request.
+//
+// The previous implementation closed the stop channel and returned immediately, so
+// Running() stayed true for up to a poll interval and the service could close the
+// history store and the export writer underneath a publish still in flight. This test
+// calls Stop and asserts the state it promised, with no retry loop: a Stop that has to
+// be polled is the bug.
+func TestStopJoinsTheGoroutines(t *testing.T) {
+	source := &fakeSource{}
+	b := New(source, Options{Poll: time.Hour, Clock: (&testClock{now: 1757000000}).Now})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if !b.Start(ctx) {
+		t.Fatal("start refused")
+	}
+	b.Stop()
+	if b.Running() {
+		t.Fatal("Running is still true immediately after Stop")
+	}
+	if b.Healthy() {
+		t.Fatal("Healthy is still true immediately after Stop")
+	}
+	// Repeated Stop must stay idempotent and stay joined.
+	b.Stop()
+	b.Stop()
+}
+
+// TestStopJoinsEvenWhenThePublisherIsMidPoll pins the bound: a publisher sleeping
+// between polls must still be joined, which is why Stop cancels the child context
+// rather than waiting for the next tick.
+func TestStopJoinsEvenWhenThePublisherIsMidPoll(t *testing.T) {
+	source := &fakeSource{}
+	b := New(source, Options{Poll: time.Hour, Clock: (&testClock{now: 1757000000}).Now})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b.Start(ctx)
+	// Wait for the first publication so the publisher is inside its long sleep.
+	if !b.WaitForSnapshot(2 * time.Second) {
+		t.Fatal("no first publication")
+	}
+	started := time.Now()
+	b.Stop()
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("Stop waited %s for a one-hour poll", elapsed)
+	}
+	if b.Running() {
+		t.Fatal("Running is true after Stop")
 	}
 }

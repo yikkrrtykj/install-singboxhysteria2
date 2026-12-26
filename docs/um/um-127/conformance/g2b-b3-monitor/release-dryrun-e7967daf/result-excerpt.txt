@@ -1,0 +1,3 @@
+##[group]Run echo "preflight=$PRE build=$BLD publish=$PUB dryrun_report=$REPORT dry_run=$DRY"
+preflight=success build=success publish=skipped dryrun_report=success dry_run=true
+um-monitor-service-release: DRY RUN PASSED — nothing was published (publish skipped as required)

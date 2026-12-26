@@ -16,7 +16,7 @@ pinned official sing-box release with SHA-256 verification.
 | `um/deploy/lab/linux_traffic_e2e_lab.py` | Orchestrator: pinned download, config generation, process management, all stages, assertions, artifacts, cleanup. |
 | `um/deploy/lab/um_lt_lab_lib.py` | Pure-stdlib helpers: synthetic credentials, sing-box config builders, closed contract validators, privacy scanners, read-only SQLite helpers, loopback payload/TLS capture servers, capture proxy. |
 | `tests/um-lt/test_lab_contract.py` | 58 stateless unit/static tests: SHA pinning, config invariants, export/report validators, privacy scanners, RFC 7748 x25519 fallback, SQLite aggregation, capture proxy, no-production-resource guards. Runs without sing-box/network/Go. |
-| `.github/workflows/um-lt-traffic-lab.yml` | Ubuntu 24.04 workflow: Go 1.27.4, Python 3.12, static tests, self-check, pinned sing-box download+SHA, explicit Go build, full lab, artifact upload. |
+| `.github/workflows/um-lt-traffic-lab.yml` | Ubuntu 24.04 workflow: Go 1.27.5, Python 3.12, static tests, self-check, pinned sing-box download+SHA, explicit Go build, full lab, artifact upload. |
 
 ## Exact commands
 

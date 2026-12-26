@@ -1,0 +1,4 @@
+[monitor-install] candidate digest matches the pin (096b86e15db705905c3ab57c3d514036ca93a2b5f002587231067df4287c5bea)
+[monitor-install] binary identity verified against the pin: 0.10.0-rc.1 commit c0138f758fcb tree 8d85017cfd23
+[monitor-install] static shell matches lib/um-monitor-service-static.sha256
+install-monitor-service: --cutover-from-python was given but there is no existing /etc/systemd/system/singbox-monitor.service to adopt

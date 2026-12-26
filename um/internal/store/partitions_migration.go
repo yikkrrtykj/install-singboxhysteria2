@@ -338,6 +338,20 @@ func (s *Store) partitionMonthsToCreate(ctx context.Context, now time.Time) ([]t
 		var lo, hi *int64
 		// The tables exist at version 1; if one somehow does not, skip it rather
 		// than failing the migration on a database that is already damaged.
+		//
+		// The column check is not cosmetic: `traffic_observations` is partitioned
+		// by observed_at in the base schema and has no collected_at, so querying
+		// it unconditionally wrote `ERROR: column "collected_at" does not exist`
+		// into the PostgreSQL log on every Center start (caught by the Checkpoint C
+		// qualification). The month coverage it would contribute is already
+		// covered by PartitionMonths(now) for that table.
+		var hasCollectedAt bool
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT EXISTS (SELECT 1 FROM information_schema.columns `+
+				`WHERE table_schema = current_schema() AND table_name = $1 `+
+				`AND column_name = 'collected_at')`, t.Name).Scan(&hasCollectedAt); err != nil || !hasCollectedAt {
+			continue
+		}
 		if err := s.db.QueryRowContext(ctx,
 			fmt.Sprintf(`SELECT min(collected_at), max(collected_at) FROM %s`, t.Name)).Scan(&lo, &hi); err != nil {
 			continue

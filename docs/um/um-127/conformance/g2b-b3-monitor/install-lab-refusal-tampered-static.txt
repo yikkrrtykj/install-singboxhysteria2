@@ -1,0 +1,3 @@
+[monitor-install] candidate digest matches the pin (096b86e15db705905c3ab57c3d514036ca93a2b5f002587231067df4287c5bea)
+[monitor-install] binary identity verified against the pin: 0.10.0-rc.1 commit c0138f758fcb tree 8d85017cfd23
+install-monitor-service: static file app.js does not match the reviewed manifest (expected 13ecc56b39f1189f17622ccb2b0ad0c4210d20001ee556f54df10640678eb3bf, got 55fb19417fef5f3b41c617a381c31de7a6c30fe68e6055c2e158ceca9afde4f4)

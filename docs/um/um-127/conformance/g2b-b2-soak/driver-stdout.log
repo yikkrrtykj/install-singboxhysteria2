@@ -1,0 +1,1 @@
+{"duration_seconds": 3720.722, "counters": {"login_ok": 124, "login_fail": 0, "snapshot": 1860, "session": 1860, "management_503": 1860, "logout": 123, "sse_frames": 14408, "sse_connects": 496, "sse_errors": 0, "sse_empty": 0, "errors": 0}, "median_latency_ms": {"login": 41.158, "snapshot": 14.874, "session": 15.263, "management": 14.337}}

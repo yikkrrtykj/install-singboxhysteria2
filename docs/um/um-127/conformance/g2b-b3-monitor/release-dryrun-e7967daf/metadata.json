@@ -1,0 +1,59 @@
+{
+  "what": "NON-PUBLISHING release-pipeline dry run via workflow_call from UM-G2-B Service Qualification",
+  "head": "e7967daf650c0b638adc80271f67b79b3e725da7",
+  "tree": "1447726ef62a67169d839f5904b5d3a38dc996b3",
+  "run_id": 51879696322,
+  "run_url": "https://github.com/yikkrrtykj/install-singboxhysteria2/actions/runs/51879696322",
+  "workflow": "UM-G2-B Service Qualification",
+  "event": "push",
+  "jobs": {
+    "dryrun_preflight": 160395928941,
+    "dryrun_build": 160395998511,
+    "dryrun_report": 160396701609,
+    "dryrun_publish": 160396703756,
+    "dryrun_release_result": 160396749490,
+    "service": 160395929028,
+    "monitor_systemd": 160395929035,
+    "monitor_install": 160395933190,
+    "p6_business_e2e": 160395928683
+  },
+  "dryrun_publish_result": "skipped",
+  "aggregate_result": "preflight=success build=success publish=skipped dryrun_report=success dry_run=true",
+  "candidate_version": "0.0.0-dryrun",
+  "candidate_tag_local_only": "um-monitor-service-v0.0.0-dryrun",
+  "digests": {
+    "um-monitor-service-0.0.0-dryrun-linux-amd64": "5c9ef8ff504faad4c0c59df0df2327ba74ac8b69f7920c0020fa2f6396252e19",
+    "um-monitor-service-0.0.0-dryrun-linux-arm64": "ef9b1f12865aefdade1cf09872e4d8ef9052feb26a955974dfde0115e2668afa"
+  },
+  "published": false,
+  "tag_pushed": false,
+  "github_release_created": false,
+  "pin_edited": false,
+  "post_verification": {
+    "remote_tags": [
+      "ha-ui-v0.1.0",
+      "ha-ui-v0.2.0",
+      "um-config-txn-v1.0.0-rc.3"
+    ],
+    "releases": [
+      "um-config-txn-v1.0.0-rc.3 (pre-release)",
+      "HA-UI Windows EXE v0.2.0 (Latest)",
+      "HA-UI Windows EXE v0.1.0"
+    ],
+    "pin_state": "unpublished"
+  },
+  "first_successful_run_at_ea92e106": {
+    "run_id": 51803124069,
+    "note": "same flow before the message/guard cleanup; publish skipped, release-result success"
+  },
+  "earlier_startup_failure_fixed": {
+    "head": "c6d4ea6c",
+    "run_id": 51802760251,
+    "reason": "GitHub: callee workflow requested 'contents: write' but caller granted only 'contents: read'; fixed at ea92e106 by granting the caller job contents: write + actions: read (publish still gated by dry_run + ref_type)"
+  },
+  "not_proven": [
+    "real tag-push publication (gh release create asset upload, immutable-tag refusal against an existing release)",
+    "real-host Python->Go cutover",
+    "DARK -> active default switch"
+  ]
+}

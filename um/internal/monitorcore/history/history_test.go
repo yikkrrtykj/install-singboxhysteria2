@@ -532,3 +532,17 @@ func TestSchemaObjectListIsStable(t *testing.T) {
 		t.Fatalf("schema objects = %v\nwant %v", got, want)
 	}
 }
+
+// TestQueryLimitConstantsMatchTheSchema pins the exported ceiling to the one embedded
+// from the oracle. The HTTP layer validates against these constants, so a drift would
+// let a response report a limit the store did not actually use.
+func TestQueryLimitConstantsMatchTheSchema(t *testing.T) {
+	if QueryLimitDefault != schema.Query.LimitDefault {
+		t.Fatalf("QueryLimitDefault = %d, schema = %d", QueryLimitDefault,
+			schema.Query.LimitDefault)
+	}
+	if QueryLimitMax != schema.Query.LimitMax {
+		t.Fatalf("QueryLimitMax = %d, schema = %d", QueryLimitMax,
+			schema.Query.LimitMax)
+	}
+}

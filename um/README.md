@@ -51,7 +51,7 @@ Tests read the frozen contract files at `../docs/um/contracts/v1/**` and the
 normative REC fixture `../docs/um/um-127/conformance/transport-recovery.cases.json`
 (repository path; not copied). Contract/REC changes must trigger Go CI. The
 dependency/toolchain policy is
-`docs/adr/ADR-UM-B1-001-go-toolchain-and-dependencies.md`: Go `1.27.4` is pinned
+`docs/adr/ADR-UM-B1-001-go-toolchain-and-dependencies.md`: Go `1.27.5` is pinned
 exactly, dependencies are pinned and checksum-locked, and CI runs
 `govulncheck@v1.10.0` distinguishing called from module-only advisories.
 

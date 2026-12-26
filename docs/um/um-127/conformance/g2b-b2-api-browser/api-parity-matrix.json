@@ -1,0 +1,2056 @@
+{
+  "checkpoint_reference": "docs/um/um-127/25-um-g2b-b2-checkpoint.md \u00a72.1",
+  "documented_deviations": [
+    {
+      "classification": "documented-by-design deviation; not registered in docs \u00a72.1, recorded here for the qualification report. HEAD is deliberately excluded from the method-wall PASS/FAIL loop.",
+      "go": "uniform 405 Allow: GET, POST (routes.go:233-237)",
+      "kind": "head_method_closure",
+      "observed_allow": "GET, POST",
+      "observed_status": 405,
+      "oracle": "BaseHTTPRequestHandler answers 501 for HEAD (do_HEAD is not aliased in server.py)"
+    }
+  ],
+  "errors": [
+    {
+      "expected_oracle_token": "invalid_section",
+      "expected_token_present_in_oracle_source": true,
+      "method": "GET",
+      "observed_go_token": "invalid_section",
+      "path": "/api/v1/evidence",
+      "registered_deviation": "",
+      "status": 400,
+      "verdict": "PASS"
+    },
+    {
+      "expected_oracle_token": "invalid_subject",
+      "expected_token_present_in_oracle_source": true,
+      "method": "GET",
+      "observed_go_token": "invalid_subject",
+      "path": "/api/v1/evidence?section=samples",
+      "registered_deviation": "",
+      "status": 400,
+      "verdict": "PASS"
+    },
+    {
+      "expected_oracle_token": "incident_not_found",
+      "expected_token_present_in_oracle_source": true,
+      "method": "GET",
+      "observed_go_token": "incident_not_found",
+      "path": "/api/v1/evidence?section=samples&incident_id=999999",
+      "registered_deviation": "",
+      "status": 404,
+      "verdict": "PASS"
+    },
+    {
+      "expected_oracle_token": "marker_not_found",
+      "expected_token_present_in_oracle_source": true,
+      "method": "GET",
+      "observed_go_token": "marker_not_found",
+      "path": "/api/v1/evidence?section=samples&marker_id=999999",
+      "registered_deviation": "",
+      "status": 404,
+      "verdict": "PASS"
+    },
+    {
+      "expected_oracle_token": "invalid_state",
+      "expected_token_present_in_oracle_source": true,
+      "method": "GET",
+      "observed_go_token": "invalid_state",
+      "path": "/api/v1/incidents?state=bogus",
+      "registered_deviation": "",
+      "status": 400,
+      "verdict": "PASS"
+    },
+    {
+      "expected_oracle_token": "invalid_limit",
+      "expected_token_present_in_oracle_source": true,
+      "method": "GET",
+      "observed_go_token": "invalid_limit",
+      "path": "/api/v1/incidents?limit=0",
+      "registered_deviation": "",
+      "status": 400,
+      "verdict": "PASS"
+    },
+    {
+      "expected_oracle_token": "invalid_limit",
+      "expected_token_present_in_oracle_source": true,
+      "method": "GET",
+      "observed_go_token": "invalid_limit",
+      "path": "/api/v1/markers?limit=0",
+      "registered_deviation": "",
+      "status": 400,
+      "verdict": "PASS"
+    },
+    {
+      "expected_oracle_token": "incident_not_found",
+      "expected_token_present_in_oracle_source": true,
+      "method": "GET",
+      "observed_go_token": "incident_not_found",
+      "path": "/api/v1/incidents/999999",
+      "registered_deviation": "",
+      "status": 404,
+      "verdict": "PASS"
+    },
+    {
+      "expected_oracle_token": "incident_not_found",
+      "expected_token_present_in_oracle_source": true,
+      "method": "GET",
+      "observed_go_token": "not found",
+      "path": "/api/v1/incidents/xyz",
+      "registered_deviation": "invalid non-canonical incident id: oracle answers 404 incident_not_found; Go dispatch resolves it to the closed FamilyNotFound 404. Status identical; token difference is the registered incident read-family error-text gap.",
+      "status": 404,
+      "verdict": "PASS_REGISTERED_DEVIATION"
+    }
+  ],
+  "extracted_constants": {
+    "MUTATION_ROUTES": {
+      "/api/v1/clients/add": "client.add",
+      "/api/v1/clients/delete": "client.delete",
+      "/api/v1/management/activate": "management.activate",
+      "/api/v1/management/deactivate": "management.deactivate"
+    },
+    "P6_ROUTES": {
+      "/api/v1/clients/bundle": "client.bundle",
+      "/api/v1/clients/probes/enroll": "probe.enroll",
+      "/api/v1/clients/probes/list": "probe.list",
+      "/api/v1/clients/probes/resume": "probe.resume",
+      "/api/v1/clients/probes/revoke": "probe.revoke",
+      "/api/v1/clients/quality-bundle": "quality.bundle",
+      "/api/v1/clients/windows": "windows.download",
+      "/api/v1/clients/windows-bundle": "windows.bundle"
+    },
+    "STATIC_ROUTES": {
+      "/": "index.html",
+      "/favicon.svg": "favicon.svg",
+      "/static/app.js": "app.js",
+      "/static/style.css": "style.css"
+    },
+    "SUPPORTED_METHODS": "GET, POST",
+    "remote_ingest_path": "/api/v1/remote-probes/ingest"
+  },
+  "gate_checks": [
+    {
+      "check": "no-session-gate GET /",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/clients",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/clients/convergence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/diagnostics/timeline",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/incidents",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/incidents/1",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/incidents/1/host-evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/incidents/1/remote-probes",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/management/status",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/markers",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "no-session-gate GET /api/v1/session",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/snapshot",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/stream",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/whitelist",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "no-session-gate GET /favicon.svg",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "no-session-gate GET /recovery",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "no-session-gate GET /static/app.js",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "no-session-gate GET /static/style.css",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/clients/add",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/clients/add",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/clients/bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/clients/bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/clients/bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/clients/delete",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/clients/delete",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/clients/delete",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/clients/export",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/clients/export",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/clients/export",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/clients/probes/enroll",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/clients/probes/enroll",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/clients/probes/enroll",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/clients/probes/list",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/clients/probes/list",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/clients/probes/resume",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/clients/probes/resume",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/clients/probes/resume",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/clients/probes/revoke",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/clients/probes/revoke",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/clients/probes/revoke",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/clients/quality-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/clients/quality-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/clients/quality-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/clients/windows",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/clients/windows",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/clients/windows",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/clients/windows-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/clients/windows-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/clients/windows-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/incidents/rearm",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/incidents/rearm",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/incidents/rearm",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/logout",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/logout",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/management/activate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/management/activate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/management/activate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/management/deactivate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/management/deactivate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/management/deactivate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/markers",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/markers",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/markers",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/password",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/password",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/recovery/rotate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/recovery/rotate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/session/activity",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/session/activity",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/step-up",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/step-up",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/whitelist",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/whitelist",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/whitelist/remove",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/whitelist/remove",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    }
+  ],
+  "go_source": [
+    "/home/runner/work/install-singboxhysteria2/install-singboxhysteria2/um/internal/monitorcore/monitorweb/dispatch.go",
+    "/home/runner/work/install-singboxhysteria2/install-singboxhysteria2/um/internal/monitorcore/monitorweb/routes.go"
+  ],
+  "head": "2be6fabd2137e39509ece21cb40cb7319b83eb76",
+  "head_env": "2be6fabd2137e39509ece21cb40cb7319b83eb76",
+  "inventory_size": 45,
+  "oracle_source": "/home/runner/work/install-singboxhysteria2/install-singboxhysteria2/monitor-v2/web/server.py",
+  "registered_deviations": {
+    "GET /api/v1/incidents/xyz": "invalid non-canonical incident id: oracle answers 404 incident_not_found; Go dispatch resolves it to the closed FamilyNotFound 404. Status identical; token difference is the registered incident read-family error-text gap."
+  },
+  "routes": [
+    {
+      "expected": {
+        "allow": null,
+        "csrf": false,
+        "kind": "dispatch",
+        "session": false,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "",
+        "kind": "dispatch",
+        "status": 200
+      },
+      "path": "/",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": false,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/clients",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/api/v1/clients",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/api/v1/clients/add",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": true,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": false
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/clients/add",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": "POST",
+        "csrf": false,
+        "kind": "method_error",
+        "session": false,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "POST",
+        "error": "method not allowed",
+        "kind": "method_error",
+        "status": 405
+      },
+      "path": "/api/v1/clients/bundle",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": true,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": true
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/clients/bundle",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": false,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/clients/convergence",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": "GET",
+        "csrf": false,
+        "kind": "method_error",
+        "session": false,
+        "stepup": false
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "GET",
+        "error": "method not allowed",
+        "kind": "method_error",
+        "status": 405
+      },
+      "path": "/api/v1/clients/convergence",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/api/v1/clients/delete",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": true,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": true
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/clients/delete",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": "POST",
+        "csrf": false,
+        "kind": "method_error",
+        "session": false,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "POST",
+        "error": "method not allowed",
+        "kind": "method_error",
+        "status": 405
+      },
+      "path": "/api/v1/clients/export",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": true,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": true
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/clients/export",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": "POST",
+        "csrf": false,
+        "kind": "method_error",
+        "session": false,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "POST",
+        "error": "method not allowed",
+        "kind": "method_error",
+        "status": 405
+      },
+      "path": "/api/v1/clients/probes/enroll",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": true,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": true
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/clients/probes/enroll",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": "POST",
+        "csrf": false,
+        "kind": "method_error",
+        "session": false,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "POST",
+        "error": "method not allowed",
+        "kind": "method_error",
+        "status": 405
+      },
+      "path": "/api/v1/clients/probes/list",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": true,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": false
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/clients/probes/list",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": "POST",
+        "csrf": false,
+        "kind": "method_error",
+        "session": false,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "POST",
+        "error": "method not allowed",
+        "kind": "method_error",
+        "status": 405
+      },
+      "path": "/api/v1/clients/probes/resume",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": true,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": true
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/clients/probes/resume",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": "POST",
+        "csrf": false,
+        "kind": "method_error",
+        "session": false,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "POST",
+        "error": "method not allowed",
+        "kind": "method_error",
+        "status": 405
+      },
+      "path": "/api/v1/clients/probes/revoke",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": true,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": true
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/clients/probes/revoke",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": "POST",
+        "csrf": false,
+        "kind": "method_error",
+        "session": false,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "POST",
+        "error": "method not allowed",
+        "kind": "method_error",
+        "status": 405
+      },
+      "path": "/api/v1/clients/quality-bundle",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": true,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": true
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/clients/quality-bundle",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": "POST",
+        "csrf": false,
+        "kind": "method_error",
+        "session": false,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "POST",
+        "error": "method not allowed",
+        "kind": "method_error",
+        "status": 405
+      },
+      "path": "/api/v1/clients/windows",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": true,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": true
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/clients/windows",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": "POST",
+        "csrf": false,
+        "kind": "method_error",
+        "session": false,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "POST",
+        "error": "method not allowed",
+        "kind": "method_error",
+        "status": 405
+      },
+      "path": "/api/v1/clients/windows-bundle",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": true,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": true
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/clients/windows-bundle",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": false,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/diagnostics/timeline",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": "GET",
+        "csrf": false,
+        "kind": "method_error",
+        "session": false,
+        "stepup": false
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "GET",
+        "error": "method not allowed",
+        "kind": "method_error",
+        "status": 405
+      },
+      "path": "/api/v1/diagnostics/timeline",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": false,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/evidence",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": "GET",
+        "csrf": false,
+        "kind": "method_error",
+        "session": false,
+        "stepup": false
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "GET",
+        "error": "method not allowed",
+        "kind": "method_error",
+        "status": 405
+      },
+      "path": "/api/v1/evidence",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": false,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/incidents",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": "GET",
+        "csrf": false,
+        "kind": "method_error",
+        "session": false,
+        "stepup": false
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "GET",
+        "error": "method not allowed",
+        "kind": "method_error",
+        "status": 405
+      },
+      "path": "/api/v1/incidents",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": false,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/incidents/1",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": "GET",
+        "csrf": false,
+        "kind": "method_error",
+        "session": false,
+        "stepup": false
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "GET",
+        "error": "method not allowed",
+        "kind": "method_error",
+        "status": 405
+      },
+      "path": "/api/v1/incidents/1",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": false,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/incidents/1/host-evidence",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": "GET",
+        "csrf": false,
+        "kind": "method_error",
+        "session": false,
+        "stepup": false
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "GET",
+        "error": "method not allowed",
+        "kind": "method_error",
+        "status": 405
+      },
+      "path": "/api/v1/incidents/1/host-evidence",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": false,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/incidents/1/remote-probes",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": "GET",
+        "csrf": false,
+        "kind": "method_error",
+        "session": false,
+        "stepup": false
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "GET",
+        "error": "method not allowed",
+        "kind": "method_error",
+        "status": 405
+      },
+      "path": "/api/v1/incidents/1/remote-probes",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": "POST",
+        "csrf": false,
+        "kind": "method_error",
+        "session": false,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "POST",
+        "error": "method not allowed",
+        "kind": "method_error",
+        "status": 405
+      },
+      "path": "/api/v1/incidents/rearm",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": true,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": true
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/incidents/rearm",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/api/v1/login",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": false,
+        "kind": "dispatch",
+        "session": false,
+        "stepup": false
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "password required",
+        "kind": "dispatch",
+        "status": 400
+      },
+      "path": "/api/v1/login",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/api/v1/logout",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": true,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": false
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/logout",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/api/v1/management/activate",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": true,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": true
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/management/activate",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/api/v1/management/deactivate",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": true,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": true
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/management/deactivate",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": false,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/management/status",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/api/v1/management/status",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": false,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/markers",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": true,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": true
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/markers",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/api/v1/no-such-route",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/api/v1/no-such-route",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/api/v1/password",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": true,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": false
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/password",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/api/v1/recovery",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": false,
+        "kind": "dispatch",
+        "session": false,
+        "stepup": false
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "invalid recovery key",
+        "kind": "dispatch",
+        "status": 403
+      },
+      "path": "/api/v1/recovery",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/api/v1/recovery/rotate",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": true,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": false
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/recovery/rotate",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/api/v1/remote-probes/ingest",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": false,
+        "kind": "dispatch",
+        "session": false,
+        "stepup": false
+      },
+      "method": "POST",
+      "note": "DARK ingest answers 404 \"not found\" by design; the oracle behaves identically when its ingest plane is unconfigured",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "dormant_dispatch",
+        "note": "DARK ingest answers 404 \"not found\" by design; the oracle behaves identically when its ingest plane is unconfigured",
+        "status": 404
+      },
+      "path": "/api/v1/remote-probes/ingest",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": false,
+        "kind": "dispatch",
+        "session": false,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "",
+        "kind": "dispatch",
+        "status": 200
+      },
+      "path": "/api/v1/session",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/api/v1/session",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": "POST",
+        "csrf": false,
+        "kind": "method_error",
+        "session": false,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "POST",
+        "error": "method not allowed",
+        "kind": "method_error",
+        "status": 405
+      },
+      "path": "/api/v1/session/activity",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": true,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": false
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/session/activity",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": false,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/snapshot",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/api/v1/snapshot",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/api/v1/step-up",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": true,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": false
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/step-up",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": false,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/stream",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/api/v1/stream",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": false,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/whitelist",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": true,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": false
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/whitelist",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/api/v1/whitelist/remove",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": true,
+        "kind": "dispatch",
+        "session": true,
+        "stepup": false
+      },
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "login required",
+        "kind": "dispatch",
+        "status": 401
+      },
+      "path": "/api/v1/whitelist/remove",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": false,
+        "kind": "dispatch",
+        "session": false,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "",
+        "kind": "dispatch",
+        "status": 200
+      },
+      "path": "/favicon.svg",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/favicon.svg",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/host-evidence",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/host-evidence",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": false,
+        "kind": "dispatch",
+        "session": false,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "",
+        "kind": "dispatch",
+        "status": 200
+      },
+      "path": "/recovery",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/recovery",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/remote-probes",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/remote-probes",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": false,
+        "kind": "dispatch",
+        "session": false,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "",
+        "kind": "dispatch",
+        "status": 200
+      },
+      "path": "/static/app.js",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/static/app.js",
+      "verdict": "PASS"
+    },
+    {
+      "expected": {
+        "allow": null,
+        "csrf": false,
+        "kind": "dispatch",
+        "session": false,
+        "stepup": false
+      },
+      "method": "GET",
+      "observed": {
+        "allow": "",
+        "error": "",
+        "kind": "dispatch",
+        "status": 200
+      },
+      "path": "/static/style.css",
+      "verdict": "PASS"
+    },
+    {
+      "expected": null,
+      "method": "POST",
+      "observed": {
+        "allow": "",
+        "error": "not found",
+        "kind": "absent",
+        "status": 404
+      },
+      "path": "/static/style.css",
+      "verdict": "PASS"
+    }
+  ]
+}

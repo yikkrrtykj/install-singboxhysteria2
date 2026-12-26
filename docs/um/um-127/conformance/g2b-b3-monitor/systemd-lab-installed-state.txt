@@ -1,0 +1,49 @@
+### systemctl show singbox-monitor.service
+Restart=on-failure
+TimeoutStopUSec=30s
+MainPID=4880
+ExecMainPID=4880
+ExecMainStatus=0
+User=sboxweb
+Group=sboxweb
+StateDirectoryMode=0700
+StateDirectory=singbox-monitor
+Id=singbox-monitor.service
+LoadState=loaded
+ActiveState=active
+SubState=running
+
+### systemctl status
+● singbox-monitor.service - UM Monitor - Go service (sing-box collector + loopback dashboard)
+     Loaded: loaded (/etc/systemd/system/singbox-monitor.service; enabled; preset: enabled)
+     Active: active (running) since Sat 2026-12-26 06:50:24 UTC; 2s ago
+   Main PID: 4880 (um-monitor-serv)
+      Tasks: 9 (limit: 17436)
+     Memory: 24.4M (peak: 24.7M)
+        CPU: 77ms
+     CGroup: /system.slice/singbox-monitor.service
+             └─4880 /usr/local/libexec/um-monitor-service --data-dir /var/lib/singbox-monitor --listen 127.0.0.1 --port 9191 --url http://127.0.0.1:9091 --poll 1.0 --interval 2.0 --closed-ttl 600 --static-dir /usr/local/share/singbox-monitor/static --management-socket /run/sbox-cm/sbox-cm.sock --probe-targets-file /etc/singbox-monitor/probe-targets.json
+
+Dec 26 06:50:24 runnervmdxvd2 systemd[1]: Started singbox-monitor.service - UM Monitor - Go service (sing-box collector + loopback dashboard).
+
+### installed files
+755 root:root /usr/local/libexec/um-monitor-service
+755 root:root /usr/local/libexec/um-monitor-service-run
+644 root:root /etc/systemd/system/singbox-monitor.service
+755 root:root /usr/local/share/singbox-monitor/static
+644 root:root /usr/local/share/singbox-monitor/static/index.html
+644 root:root /usr/local/share/singbox-monitor/static/app.js
+644 root:root /usr/local/share/singbox-monitor/static/style.css
+644 root:root /usr/local/share/singbox-monitor/static/favicon.svg
+700 sboxweb:sboxweb /var/lib/singbox-monitor
+600 sboxweb:sboxweb /var/lib/singbox-monitor/auth.json
+600 sboxweb:sboxweb /var/lib/singbox-monitor/access.json
+
+### sha256 of installed bytes
+d318b6ac173a4541b96e8fdb9b7080c495c18e44644e9f6bca8a52dd7b0bc581  /usr/local/libexec/um-monitor-service
+018242a5aa9c2fe1896b6d98b3279362120fea40b5a1db928b324fc72bf93370  /usr/local/libexec/um-monitor-service-run
+4418b5e8635538fd4d2dfb3df2be45b050f90f8e85d7c0478759a746fcfd9210  /etc/systemd/system/singbox-monitor.service
+13ecc56b39f1189f17622ccb2b0ad0c4210d20001ee556f54df10640678eb3bf  /usr/local/share/singbox-monitor/static/app.js
+478cac0a7d2e47fe5ee5c7a2754143377cf2150b4f1b9cde78c9a666801f1992  /usr/local/share/singbox-monitor/static/favicon.svg
+4c6dfbb0b164462465e1ebe9906da90c92ef3e25a283f184f9d0b54316228b14  /usr/local/share/singbox-monitor/static/index.html
+6681e1192ca524214af06791fa49835e7bbd95ab4999740cb4f85d5a8adb004a  /usr/local/share/singbox-monitor/static/style.css

@@ -1,0 +1,52 @@
+{
+  "evidence_for_head": "c0138f75",
+  "code_head": "c0138f75",
+  "run_id": 51911524292,
+  "workflow": "UM-G2-B Service Qualification",
+  "event": "push",
+  "jobs": {
+    "monitor-install-lab": 160497695537,
+    "monitor-systemd-lab": 160497695478,
+    "service": 160497695512,
+    "p6-business-e2e": 160497695324
+  },
+  "install_lab": {
+    "passed": 152,
+    "failed": 0,
+    "verdict": "PASS",
+    "http_suites": {
+      "cutover": 41,
+      "install": 41,
+      "upgrade": 41,
+      "after_rollback": 41
+    },
+    "http_failures": 0
+  },
+  "systemd_lab": {
+    "passed": 33,
+    "failed": 0,
+    "verdict": "PASS",
+    "http_checks": 41,
+    "http_failures": 0,
+    "switch_rehearsal_assertions": 21
+  },
+  "previous_code_head": "1f8d3053",
+  "deltas_since_1f8d3053": [
+    "405734f6 test(um-g2b): cutover drill uses the REAL monitor-v2 Python runtime",
+    "48aa0c3c fix(um-g2b): N1 rollback-slot digest guard (CI first run failed on a wrong lab assertion)",
+    "b3445619 test(um-g2b): compare the refused rollback slot against its corrupted baseline"
+  ],
+  "not_run": [
+    "tag-triggered um-monitor-service-release.yml publication (pin unpublished)",
+    "real-host Python -> Go cutover",
+    "real-host default switch DARK -> active (collector CONNECTED + batch_count>0 through the unit, management plane, P6 authority, 60-min post-switch bar)",
+    "traffic-export/journal opt-in (needs separate reviewed launcher/unit change)"
+  ],
+  "deltas_since_b3445619": [
+    "405734f6..df8fb110: real monitor-v2 Python cutover drill + N1 guard + docs §29.9 (unchanged here)",
+    "51792592..715e124d: release pipeline workflow_call dry-run + docs §29.10 (unchanged here)",
+    "d2aabb9e..eb51bf4b: opt-in switch rehearsal + docs §29.11",
+    "c92ef92a, 321b806a: wording/assertion corrections from review",
+    "c0138f75: probe StartupDelay fix + evidence refresh"
+  ]
+}

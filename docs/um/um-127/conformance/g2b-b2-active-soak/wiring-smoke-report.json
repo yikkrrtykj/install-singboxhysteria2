@@ -1,0 +1,3763 @@
+{
+  "artifacts": {
+    "heartbeat": "heartbeat.json",
+    "http_windows": "http-windows.jsonl",
+    "logs_dir": "logs/",
+    "phases": "phases.jsonl",
+    "samples": "samples.jsonl"
+  },
+  "assertions": [
+    {
+      "detail": "measured 2.00 min, required 2.00 min",
+      "name": "duration_observed",
+      "ok": true
+    },
+    {
+      "detail": "collector='sing-box service.api' version='1.14.5' api=True",
+      "name": "real_collector_present",
+      "ok": true
+    },
+    {
+      "detail": "alive_samples=13 of 13",
+      "name": "service_alive_in_every_sample",
+      "ok": true
+    },
+    {
+      "detail": "batch_count last=1480.0",
+      "name": "collector_consumed_events",
+      "ok": true
+    },
+    {
+      "detail": "successful real proxy requests=734 (min 3)",
+      "name": "real_proxy_churn",
+      "ok": true
+    },
+    {
+      "detail": "snapshot_200=253 timeline_200=253",
+      "name": "http_readers_active",
+      "ok": true
+    },
+    {
+      "detail": "sse_frames=121 connects=2",
+      "name": "sse_stream_active",
+      "ok": true
+    },
+    {
+      "detail": "timeline_samples delta=23 (min 1); db bytes 110592 -> 118784",
+      "name": "history_writes",
+      "ok": true
+    },
+    {
+      "detail": "GET /api/v1/diagnostics/timeline reported history.enabled",
+      "name": "history_enabled",
+      "ok": true
+    },
+    {
+      "detail": "valid=2 sequence_delta=0 max_age=0.945 invalid=0 monitor_stale=None",
+      "name": "export_writer_active",
+      "ok": true
+    },
+    {
+      "detail": "management_503=13 (the soak starts with an empty --management-socket)",
+      "name": "management_plane_documented_503",
+      "ok": true
+    },
+    {
+      "detail": "enabled=True running=True cycles_delta=4",
+      "name": "incident_pipeline_running",
+      "ok": true
+    },
+    {
+      "detail": "http windows=0",
+      "name": "http_windows_recorded",
+      "ok": true
+    },
+    {
+      "detail": "stale samples after warmup=0",
+      "name": "collector_never_stale_after_warmup",
+      "ok": true
+    },
+    {
+      "detail": "unexpected={}",
+      "name": "zero_unclassified_errors",
+      "ok": true
+    },
+    {
+      "detail": "worker_errors=0",
+      "name": "loader_workers_clean",
+      "ok": true
+    },
+    {
+      "detail": "um-monitor-service exit code=0 after SIGTERM",
+      "name": "service_clean_shutdown",
+      "ok": true
+    },
+    {
+      "detail": "sing-box server alive at drain=True",
+      "name": "real_stack_still_alive_at_end",
+      "ok": true
+    }
+  ],
+  "blockers": [
+    "goroutine count is not exposed by um-monitor-service: main.go mounts no net/http/pprof handler and no status route returns runtime.NumGoroutine(); /proc only exposes OS threads. Measured proxy: /proc/<pid>/status Threads. Required Go change: a loopback-only diagnostics field (e.g. GET /api/v1/diagnostics/runtime returning {\"goroutines\": N}) or a pprof/debug endpoint. Until then this lane records goroutines=null rather than a fabricated value."
+  ],
+  "collector": {
+    "api_reachable": true,
+    "api_url": "http://127.0.0.1:50195",
+    "consumed_events": {
+      "abandoned_on_reset": 0,
+      "active_connections": 1,
+      "batch_count": 13,
+      "connection_rows": 7,
+      "devices": 2,
+      "duplicate_events": 0,
+      "generated_at": "2026-12-06T17:07:21.801319+00:00",
+      "identity_conflicts": 0,
+      "last_error": null,
+      "last_success_at": "2026-12-06T17:07:21.417631+00:00",
+      "present": true,
+      "recently_closed": 6,
+      "skipped_events": 0,
+      "source": "http",
+      "stale": false
+    },
+    "kind": "sing-box service.api",
+    "sha256": "c90cb751197910feabc43026491e451b8ed1800ef7d493d1e31cd32a0b6a4383",
+    "transport": "/daemon.StartedService/SubscribeConnections (gRPC-Web)",
+    "version": "1.14.5"
+  },
+  "environment": {
+    "cpu_count": 4,
+    "curl": "curl 8.5.0 (x86_64-pc-linux-gnu) libcurl/8.5.0 OpenSSL/3.0.13 zlib/1.3 brotli/1.1.0 zstd/1.5.5 libidn2/2.3.7 libpsl/0.21.2 (+libidn2/2.3.7) libssh/0.10.6/openssl/zlib nghttp2/1.59.0 librtmp/2.3 OpenLDAP/2.6.10",
+    "fd_soft_limit": 65536,
+    "go": "go version go1.27.4 linux/amd64",
+    "kernel": "Linux 7.0.0-1018-aws #19~24.04.1-Ubuntu SMP PREEMPT Thu Nov 12 17:17:32 UTC 2026",
+    "lane": "soak",
+    "machine": "x86_64",
+    "monitor_v2_present": true,
+    "platform": "linux",
+    "python": "3.13.18",
+    "python_executable": "python3",
+    "repo_head": "f899128cee3bb04afaeb1a938d2c998c4201d858"
+  },
+  "error_classification": {
+    "expected": [
+      {
+        "bound": "by design: the soak starts the service with an empty --management-socket, so every privileged read is the documented 503",
+        "class": "management_plane_unmounted",
+        "count": 13
+      }
+    ],
+    "ok": true,
+    "unclassified_total": 0,
+    "unexpected": {}
+  },
+  "experiment": "UM-G2-B Checkpoint D ACTIVE data-plane soak",
+  "failures": [],
+  "findings": [],
+  "lane": "soak",
+  "log_scan": {
+    "counts": {
+      "client_warning": 0,
+      "export_publish_failed": 0,
+      "panic": 0,
+      "server_error": 0,
+      "service_error": 0
+    },
+    "logs": [
+      "logs/um-monitor-service.log",
+      "logs/singbox-tls-target.log",
+      "logs/singbox-server.log",
+      "logs/singbox-client-reality.log",
+      "logs/singbox-client-hysteria2.log"
+    ]
+  },
+  "measured_minutes": 2.0,
+  "measurements": {
+    "aggregates": {
+      "active_connections": {
+        "count": 13,
+        "first": 1.0,
+        "last": 0.0,
+        "max": 1.0,
+        "median": 1.0,
+        "min": 0.0
+      },
+      "batch_count": {
+        "count": 13,
+        "first": 137.0,
+        "last": 1480.0,
+        "max": 1480.0,
+        "median": 859.0,
+        "min": 137.0
+      },
+      "cpu_delta_seconds": {
+        "count": 12,
+        "first": 0.13,
+        "last": 0.04,
+        "max": 0.29,
+        "median": 0.2,
+        "min": 0.04
+      },
+      "cpu_stime_seconds": {
+        "count": 13,
+        "first": 0.04,
+        "last": 0.51,
+        "max": 0.51,
+        "median": 0.27,
+        "min": 0.04
+      },
+      "cpu_total_seconds": {
+        "count": 13,
+        "first": 0.3,
+        "last": 2.62,
+        "max": 2.62,
+        "median": 1.42,
+        "min": 0.3
+      },
+      "cpu_utime_seconds": {
+        "count": 13,
+        "first": 0.26,
+        "last": 2.11,
+        "max": 2.11,
+        "median": 1.15,
+        "min": 0.26
+      },
+      "fds": {
+        "count": 13,
+        "first": 12.0,
+        "last": 11.0,
+        "max": 12.0,
+        "median": 12.0,
+        "min": 11.0
+      },
+      "recently_closed": {
+        "count": 13,
+        "first": 67.0,
+        "last": 734.0,
+        "max": 734.0,
+        "median": 425.0,
+        "min": 67.0
+      },
+      "rss_bytes": {
+        "count": 13,
+        "first": 22581248.0,
+        "last": 28450816.0,
+        "max": 62771200.0,
+        "median": 25186304.0,
+        "min": 22581248.0
+      },
+      "rss_peak_bytes": {
+        "count": 13,
+        "first": 54132736.0,
+        "last": 63082496.0,
+        "max": 63082496.0,
+        "median": 54132736.0,
+        "min": 54132736.0
+      },
+      "samples": [
+        {
+          "attempt": 1,
+          "children": {
+            "singbox_client_hysteria2_alive": true,
+            "singbox_client_reality_alive": true,
+            "singbox_server_alive": true
+          },
+          "db": {
+            "export": {
+              "age_seconds": 0.945,
+              "bytes": 377,
+              "epoch": 1796576840.9451103,
+              "generated_at": 1796576840,
+              "inbounds": [],
+              "monitor_stale": true,
+              "present": true,
+              "sequence": 0,
+              "source_epoch": "5cfd4e72902d679b128e684b48df1a20",
+              "valid": true
+            },
+            "history": {
+              "bytes": 110592,
+              "journal_bytes": 0,
+              "path_present": true,
+              "read_error": null,
+              "rows": {
+                "device_protocol_states": 2,
+                "incident_windows": 0,
+                "journal_events": 0,
+                "journal_runs": 0,
+                "network_probe_samples": 0,
+                "operator_markers": 0,
+                "timeline_samples": 3
+              },
+              "wal_bytes": 0
+            }
+          },
+          "elapsed_seconds": 10.0,
+          "epoch": 1796576851.9472914,
+          "events": {
+            "connections_closed_generator": 67,
+            "connections_failed_generator": 0,
+            "connections_ok_generator": 67,
+            "connections_opened_generator": 68,
+            "delta": {
+              "db_read_errors": 0,
+              "export_checks": 0,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 0,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 20,
+              "incidents_requests": 20,
+              "load_attempts": 58,
+              "load_bytes": 1822720,
+              "load_fail": 0,
+              "load_ok": 58,
+              "login_fail": 0,
+              "login_ok": 0,
+              "logout_ok": 0,
+              "management_503": 1,
+              "management_requests": 1,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 21,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 21,
+              "snapshot_requests": 21,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 0,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 10,
+              "sse_reconnects": 0,
+              "timeline_200": 21,
+              "timeline_requests": 21,
+              "worker_errors": 0
+            },
+            "service_active_connections": 1,
+            "service_batch_count": 137,
+            "service_recently_closed": 67,
+            "snapshots_served": 23,
+            "sse_frames": 11,
+            "total": {
+              "db_read_errors": 0,
+              "export_checks": 1,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 1,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 22,
+              "incidents_requests": 22,
+              "load_attempts": 68,
+              "load_bytes": 2080768,
+              "load_fail": 0,
+              "load_ok": 67,
+              "login_fail": 0,
+              "login_ok": 5,
+              "logout_ok": 1,
+              "management_503": 1,
+              "management_requests": 1,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 23,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 23,
+              "snapshot_requests": 23,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 1,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 11,
+              "sse_reconnects": 0,
+              "timeline_200": 23,
+              "timeline_requests": 23,
+              "worker_errors": 0
+            }
+          },
+          "health_file": {
+            "age_seconds": 0.127,
+            "collector_stale": false,
+            "consumer_alive": true,
+            "present": true,
+            "published_at": "2026-12-06T17:07:31.824779+00:00",
+            "schema_version": 1,
+            "snapshot_version": 12
+          },
+          "process": {
+            "alive": true,
+            "cpu_delta_seconds": null,
+            "cpu_stime_seconds": 0.04,
+            "cpu_total_seconds": 0.3,
+            "cpu_utime_seconds": 0.26,
+            "epoch": 1796576851.947294,
+            "fds": 12,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 105827,
+              "read_bytes": 0,
+              "wchar": 1359826,
+              "write_bytes": 593920
+            },
+            "pid": 4392,
+            "process": "um-monitor-service",
+            "rss_bytes": 22581248,
+            "rss_peak_bytes": 54132736,
+            "state": "S",
+            "threads": 10,
+            "vsize_bytes": 2063106048
+          },
+          "runtime": "um-monitor-service",
+          "sample": 0,
+          "service": {
+            "management": {
+              "expected_503_unmounted": true,
+              "latency_ms": 0.381,
+              "status": 503
+            },
+            "session": {
+              "latency_ms": 0.837,
+              "status": 200
+            },
+            "snapshot": {
+              "fields": {
+                "abandoned_on_reset": 0,
+                "active_connections": 1,
+                "batch_count": 137,
+                "connection_rows": 68,
+                "devices": 2,
+                "duplicate_events": 0,
+                "generated_at": "2026-12-06T17:07:31.824124+00:00",
+                "identity_conflicts": 0,
+                "last_error": null,
+                "last_success_at": "2026-12-06T17:07:31.608543+00:00",
+                "present": true,
+                "recently_closed": 67,
+                "skipped_events": 0,
+                "stale": false
+              },
+              "latency_ms": 0.928,
+              "route_encoding": "dashboard-document",
+              "status": 200
+            },
+            "timeline": {
+              "fields": {
+                "history": {
+                  "degraded": false,
+                  "enabled": true,
+                  "failure_count": 0,
+                  "last_error_code": null,
+                  "last_success_at": "2026-12-06T17:07:30.824033+00:00",
+                  "run_id": "cc800013f02fb22c0e9e46b0ee5a991b"
+                },
+                "incident_runtime": {
+                  "cycles_completed": 0,
+                  "enabled": true,
+                  "last_error_code": null,
+                  "last_evaluated_end_epoch": null,
+                  "open_incident": false,
+                  "phase": "warmup",
+                  "running": true,
+                  "runtime_failures": 0
+                },
+                "present": true,
+                "probes": {
+                  "cadence_seconds": 60,
+                  "cycles_completed": 0,
+                  "cycles_rejected": 0,
+                  "enabled": false,
+                  "last_cycle_epoch": null,
+                  "last_store_epoch": null,
+                  "running": false,
+                  "runtime_failures": 0,
+                  "startup_error": "target_file_not_configured",
+                  "target_source": "dark"
+                },
+                "samples_returned": 3,
+                "truncated": false
+              },
+              "latency_ms": 0.731,
+              "status": 200
+            }
+          },
+          "stack_process": {
+            "alive": true,
+            "cpu_delta_seconds": null,
+            "cpu_stime_seconds": 0.04,
+            "cpu_total_seconds": 0.18,
+            "cpu_utime_seconds": 0.14,
+            "epoch": 1796576851.947561,
+            "fds": 15,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 2535952,
+              "read_bytes": 0,
+              "wchar": 1990515,
+              "write_bytes": 4096
+            },
+            "pid": 4356,
+            "process": "singbox-server",
+            "rss_bytes": 69210112,
+            "rss_peak_bytes": 69210112,
+            "state": "S",
+            "threads": 9,
+            "vsize_bytes": 2046676992
+          },
+          "utc": "2026-12-06T17:07:31.947291+00:00"
+        },
+        {
+          "attempt": 1,
+          "children": {
+            "singbox_client_hysteria2_alive": true,
+            "singbox_client_reality_alive": true,
+            "singbox_server_alive": true
+          },
+          "db": {
+            "export": {
+              "age_seconds": 0.945,
+              "bytes": 377,
+              "epoch": 1796576840.9451103,
+              "generated_at": 1796576840,
+              "inbounds": [],
+              "monitor_stale": true,
+              "present": true,
+              "sequence": 0,
+              "source_epoch": "5cfd4e72902d679b128e684b48df1a20",
+              "valid": true
+            },
+            "history": {
+              "bytes": 110592,
+              "journal_bytes": 0,
+              "path_present": true,
+              "read_error": null,
+              "rows": {
+                "device_protocol_states": 4,
+                "incident_windows": 0,
+                "journal_events": 0,
+                "journal_runs": 0,
+                "network_probe_samples": 0,
+                "operator_markers": 0,
+                "timeline_samples": 5
+              },
+              "wal_bytes": 0
+            }
+          },
+          "elapsed_seconds": 20.0,
+          "epoch": 1796576861.94736,
+          "events": {
+            "connections_closed_generator": 129,
+            "connections_failed_generator": 0,
+            "connections_ok_generator": 129,
+            "connections_opened_generator": 130,
+            "delta": {
+              "db_read_errors": 0,
+              "export_checks": 1,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 1,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 20,
+              "incidents_requests": 20,
+              "load_attempts": 62,
+              "load_bytes": 2318336,
+              "load_fail": 0,
+              "load_ok": 62,
+              "login_fail": 0,
+              "login_ok": 0,
+              "logout_ok": 0,
+              "management_503": 1,
+              "management_requests": 1,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 21,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 21,
+              "snapshot_requests": 21,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 0,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 10,
+              "sse_reconnects": 0,
+              "timeline_200": 21,
+              "timeline_requests": 21,
+              "worker_errors": 0
+            },
+            "service_active_connections": 1,
+            "service_batch_count": 266,
+            "service_recently_closed": 129,
+            "snapshots_served": 44,
+            "sse_frames": 21,
+            "total": {
+              "db_read_errors": 0,
+              "export_checks": 2,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 2,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 42,
+              "incidents_requests": 42,
+              "load_attempts": 130,
+              "load_bytes": 4399104,
+              "load_fail": 0,
+              "load_ok": 129,
+              "login_fail": 0,
+              "login_ok": 5,
+              "logout_ok": 1,
+              "management_503": 2,
+              "management_requests": 2,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 44,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 44,
+              "snapshot_requests": 44,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 1,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 21,
+              "sse_reconnects": 0,
+              "timeline_200": 44,
+              "timeline_requests": 44,
+              "worker_errors": 0
+            }
+          },
+          "health_file": {
+            "age_seconds": 0.102,
+            "collector_stale": false,
+            "consumer_alive": true,
+            "present": true,
+            "published_at": "2026-12-06T17:07:41.851105+00:00",
+            "schema_version": 1,
+            "snapshot_version": 22
+          },
+          "process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.13,
+            "cpu_stime_seconds": 0.07,
+            "cpu_total_seconds": 0.43,
+            "cpu_utime_seconds": 0.36,
+            "epoch": 1796576861.947363,
+            "fds": 12,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 174541,
+              "read_bytes": 0,
+              "wchar": 3632372,
+              "write_bytes": 856064
+            },
+            "pid": 4392,
+            "process": "um-monitor-service",
+            "rss_bytes": 23154688,
+            "rss_peak_bytes": 54132736,
+            "state": "S",
+            "threads": 10,
+            "vsize_bytes": 2063106048
+          },
+          "runtime": "um-monitor-service",
+          "sample": 1,
+          "service": {
+            "management": {
+              "expected_503_unmounted": true,
+              "latency_ms": 0.436,
+              "status": 503
+            },
+            "session": {
+              "latency_ms": 0.735,
+              "status": 200
+            },
+            "snapshot": {
+              "fields": {
+                "abandoned_on_reset": 0,
+                "active_connections": 1,
+                "batch_count": 266,
+                "connection_rows": 130,
+                "devices": 2,
+                "duplicate_events": 0,
+                "generated_at": "2026-12-06T17:07:41.849459+00:00",
+                "identity_conflicts": 0,
+                "last_error": null,
+                "last_success_at": "2026-12-06T17:07:41.793111+00:00",
+                "present": true,
+                "recently_closed": 129,
+                "skipped_events": 0,
+                "stale": false
+              },
+              "latency_ms": 1.724,
+              "route_encoding": "dashboard-document",
+              "status": 200
+            },
+            "timeline": {
+              "fields": {
+                "history": {
+                  "degraded": false,
+                  "enabled": true,
+                  "failure_count": 0,
+                  "last_error_code": null,
+                  "last_success_at": "2026-12-06T17:07:40.848816+00:00",
+                  "run_id": "cc800013f02fb22c0e9e46b0ee5a991b"
+                },
+                "incident_runtime": {
+                  "cycles_completed": 0,
+                  "enabled": true,
+                  "last_error_code": null,
+                  "last_evaluated_end_epoch": null,
+                  "open_incident": false,
+                  "phase": "warmup",
+                  "running": true,
+                  "runtime_failures": 0
+                },
+                "present": true,
+                "probes": {
+                  "cadence_seconds": 60,
+                  "cycles_completed": 0,
+                  "cycles_rejected": 0,
+                  "enabled": false,
+                  "last_cycle_epoch": null,
+                  "last_store_epoch": null,
+                  "running": false,
+                  "runtime_failures": 0,
+                  "startup_error": "target_file_not_configured",
+                  "target_source": "dark"
+                },
+                "samples_returned": 5,
+                "truncated": false
+              },
+              "latency_ms": 0.914,
+              "status": 200
+            }
+          },
+          "stack_process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.11,
+            "cpu_stime_seconds": 0.07,
+            "cpu_total_seconds": 0.29,
+            "cpu_utime_seconds": 0.22,
+            "epoch": 1796576861.947598,
+            "fds": 15,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 4931700,
+              "read_bytes": 0,
+              "wchar": 3860943,
+              "write_bytes": 4096
+            },
+            "pid": 4356,
+            "process": "singbox-server",
+            "rss_bytes": 70651904,
+            "rss_peak_bytes": 70651904,
+            "state": "S",
+            "threads": 9,
+            "vsize_bytes": 2046676992
+          },
+          "utc": "2026-12-06T17:07:41.947360+00:00"
+        },
+        {
+          "attempt": 1,
+          "children": {
+            "singbox_client_hysteria2_alive": true,
+            "singbox_client_reality_alive": true,
+            "singbox_server_alive": true
+          },
+          "db": {
+            "export": {
+              "age_seconds": 0.945,
+              "bytes": 377,
+              "epoch": 1796576840.9451103,
+              "generated_at": 1796576840,
+              "inbounds": [],
+              "monitor_stale": true,
+              "present": true,
+              "sequence": 0,
+              "source_epoch": "5cfd4e72902d679b128e684b48df1a20",
+              "valid": true
+            },
+            "history": {
+              "bytes": 110592,
+              "journal_bytes": 0,
+              "path_present": true,
+              "read_error": null,
+              "rows": {
+                "device_protocol_states": 6,
+                "incident_windows": 0,
+                "journal_events": 0,
+                "journal_runs": 0,
+                "network_probe_samples": 0,
+                "operator_markers": 0,
+                "timeline_samples": 7
+              },
+              "wal_bytes": 0
+            }
+          },
+          "elapsed_seconds": 30.0,
+          "epoch": 1796576871.947318,
+          "events": {
+            "connections_closed_generator": 188,
+            "connections_failed_generator": 0,
+            "connections_ok_generator": 188,
+            "connections_opened_generator": 189,
+            "delta": {
+              "db_read_errors": 0,
+              "export_checks": 0,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 0,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 20,
+              "incidents_requests": 20,
+              "load_attempts": 59,
+              "load_bytes": 1839104,
+              "load_fail": 0,
+              "load_ok": 59,
+              "login_fail": 0,
+              "login_ok": 1,
+              "logout_ok": 1,
+              "management_503": 1,
+              "management_requests": 1,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 21,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 21,
+              "snapshot_requests": 21,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 0,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 10,
+              "sse_reconnects": 0,
+              "timeline_200": 21,
+              "timeline_requests": 21,
+              "worker_errors": 0
+            },
+            "service_active_connections": 1,
+            "service_batch_count": 386,
+            "service_recently_closed": 188,
+            "snapshots_served": 65,
+            "sse_frames": 31,
+            "total": {
+              "db_read_errors": 0,
+              "export_checks": 2,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 2,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 62,
+              "incidents_requests": 62,
+              "load_attempts": 189,
+              "load_bytes": 6238208,
+              "load_fail": 0,
+              "load_ok": 188,
+              "login_fail": 0,
+              "login_ok": 6,
+              "logout_ok": 2,
+              "management_503": 3,
+              "management_requests": 3,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 65,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 65,
+              "snapshot_requests": 65,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 1,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 31,
+              "sse_reconnects": 0,
+              "timeline_200": 65,
+              "timeline_requests": 65,
+              "worker_errors": 0
+            }
+          },
+          "health_file": {
+            "age_seconds": 0.066,
+            "collector_stale": false,
+            "consumer_alive": true,
+            "present": true,
+            "published_at": "2026-12-06T17:07:51.886135+00:00",
+            "schema_version": 1,
+            "snapshot_version": 32
+          },
+          "process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.2,
+            "cpu_stime_seconds": 0.11,
+            "cpu_total_seconds": 0.63,
+            "cpu_utime_seconds": 0.52,
+            "epoch": 1796576871.947319,
+            "fds": 12,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 242695,
+              "read_bytes": 0,
+              "wchar": 6976050,
+              "write_bytes": 1118208
+            },
+            "pid": 4392,
+            "process": "um-monitor-service",
+            "rss_bytes": 41811968,
+            "rss_peak_bytes": 54132736,
+            "state": "S",
+            "threads": 10,
+            "vsize_bytes": 2063106048
+          },
+          "runtime": "um-monitor-service",
+          "sample": 2,
+          "service": {
+            "management": {
+              "expected_503_unmounted": true,
+              "latency_ms": 0.395,
+              "status": 503
+            },
+            "session": {
+              "latency_ms": 0.497,
+              "status": 200
+            },
+            "snapshot": {
+              "fields": {
+                "abandoned_on_reset": 0,
+                "active_connections": 1,
+                "batch_count": 386,
+                "connection_rows": 189,
+                "devices": 2,
+                "duplicate_events": 0,
+                "generated_at": "2026-12-06T17:07:51.884454+00:00",
+                "identity_conflicts": 0,
+                "last_error": null,
+                "last_success_at": "2026-12-06T17:07:51.826275+00:00",
+                "present": true,
+                "recently_closed": 188,
+                "skipped_events": 0,
+                "stale": false
+              },
+              "latency_ms": 1.362,
+              "route_encoding": "dashboard-document",
+              "status": 200
+            },
+            "timeline": {
+              "fields": {
+                "history": {
+                  "degraded": false,
+                  "enabled": true,
+                  "failure_count": 0,
+                  "last_error_code": null,
+                  "last_success_at": "2026-12-06T17:07:50.883713+00:00",
+                  "run_id": "cc800013f02fb22c0e9e46b0ee5a991b"
+                },
+                "incident_runtime": {
+                  "cycles_completed": 1,
+                  "enabled": true,
+                  "last_error_code": null,
+                  "last_evaluated_end_epoch": null,
+                  "open_incident": false,
+                  "phase": "warmup",
+                  "running": true,
+                  "runtime_failures": 0
+                },
+                "present": true,
+                "probes": {
+                  "cadence_seconds": 60,
+                  "cycles_completed": 0,
+                  "cycles_rejected": 0,
+                  "enabled": false,
+                  "last_cycle_epoch": null,
+                  "last_store_epoch": null,
+                  "running": false,
+                  "runtime_failures": 0,
+                  "startup_error": "target_file_not_configured",
+                  "target_source": "dark"
+                },
+                "samples_returned": 7,
+                "truncated": false
+              },
+              "latency_ms": 0.856,
+              "status": 200
+            }
+          },
+          "stack_process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.11,
+            "cpu_stime_seconds": 0.1,
+            "cpu_total_seconds": 0.4,
+            "cpu_utime_seconds": 0.3,
+            "epoch": 1796576871.947504,
+            "fds": 15,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 7109396,
+              "read_bytes": 0,
+              "wchar": 5565845,
+              "write_bytes": 4096
+            },
+            "pid": 4356,
+            "process": "singbox-server",
+            "rss_bytes": 71397376,
+            "rss_peak_bytes": 71397376,
+            "state": "S",
+            "threads": 9,
+            "vsize_bytes": 2046676992
+          },
+          "utc": "2026-12-06T17:07:51.947318+00:00"
+        },
+        {
+          "attempt": 1,
+          "children": {
+            "singbox_client_hysteria2_alive": true,
+            "singbox_client_reality_alive": true,
+            "singbox_server_alive": true
+          },
+          "db": {
+            "export": {
+              "age_seconds": 0.945,
+              "bytes": 377,
+              "epoch": 1796576840.9451103,
+              "generated_at": 1796576840,
+              "inbounds": [],
+              "monitor_stale": true,
+              "present": true,
+              "sequence": 0,
+              "source_epoch": "5cfd4e72902d679b128e684b48df1a20",
+              "valid": true
+            },
+            "history": {
+              "bytes": 110592,
+              "journal_bytes": 0,
+              "path_present": true,
+              "read_error": null,
+              "rows": {
+                "device_protocol_states": 8,
+                "incident_windows": 0,
+                "journal_events": 0,
+                "journal_runs": 0,
+                "network_probe_samples": 0,
+                "operator_markers": 0,
+                "timeline_samples": 9
+              },
+              "wal_bytes": 0
+            }
+          },
+          "elapsed_seconds": 40.0,
+          "epoch": 1796576881.9472718,
+          "events": {
+            "connections_closed_generator": 249,
+            "connections_failed_generator": 0,
+            "connections_ok_generator": 249,
+            "connections_opened_generator": 250,
+            "delta": {
+              "db_read_errors": 0,
+              "export_checks": 0,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 0,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 20,
+              "incidents_requests": 20,
+              "load_attempts": 61,
+              "load_bytes": 2301952,
+              "load_fail": 0,
+              "load_ok": 61,
+              "login_fail": 0,
+              "login_ok": 0,
+              "logout_ok": 0,
+              "management_503": 1,
+              "management_requests": 1,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 21,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 21,
+              "snapshot_requests": 21,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 0,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 10,
+              "sse_reconnects": 0,
+              "timeline_200": 19,
+              "timeline_requests": 19,
+              "worker_errors": 0
+            },
+            "service_active_connections": 1,
+            "service_batch_count": 506,
+            "service_recently_closed": 249,
+            "snapshots_served": 86,
+            "sse_frames": 41,
+            "total": {
+              "db_read_errors": 0,
+              "export_checks": 2,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 2,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 82,
+              "incidents_requests": 82,
+              "load_attempts": 250,
+              "load_bytes": 8540160,
+              "load_fail": 0,
+              "load_ok": 249,
+              "login_fail": 0,
+              "login_ok": 6,
+              "logout_ok": 2,
+              "management_503": 4,
+              "management_requests": 4,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 86,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 86,
+              "snapshot_requests": 86,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 1,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 41,
+              "sse_reconnects": 0,
+              "timeline_200": 84,
+              "timeline_requests": 84,
+              "worker_errors": 0
+            }
+          },
+          "health_file": {
+            "age_seconds": 0.029,
+            "collector_stale": false,
+            "consumer_alive": true,
+            "present": true,
+            "published_at": "2026-12-06T17:08:01.924047+00:00",
+            "schema_version": 1,
+            "snapshot_version": 42
+          },
+          "process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.17,
+            "cpu_stime_seconds": 0.15,
+            "cpu_total_seconds": 0.8,
+            "cpu_utime_seconds": 0.65,
+            "epoch": 1796576881.9472733,
+            "fds": 12,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 310356,
+              "read_bytes": 0,
+              "wchar": 11110615,
+              "write_bytes": 1363968
+            },
+            "pid": 4392,
+            "process": "um-monitor-service",
+            "rss_bytes": 24260608,
+            "rss_peak_bytes": 54132736,
+            "state": "S",
+            "threads": 10,
+            "vsize_bytes": 2063106048
+          },
+          "runtime": "um-monitor-service",
+          "sample": 3,
+          "service": {
+            "management": {
+              "expected_503_unmounted": true,
+              "latency_ms": 0.408,
+              "status": 503
+            },
+            "session": {
+              "latency_ms": 0.943,
+              "status": 200
+            },
+            "snapshot": {
+              "fields": {
+                "abandoned_on_reset": 0,
+                "active_connections": 1,
+                "batch_count": 506,
+                "connection_rows": 201,
+                "devices": 2,
+                "duplicate_events": 0,
+                "generated_at": "2026-12-06T17:08:01.921638+00:00",
+                "identity_conflicts": 0,
+                "last_error": null,
+                "last_success_at": "2026-12-06T17:08:01.674527+00:00",
+                "present": true,
+                "recently_closed": 249,
+                "skipped_events": 0,
+                "stale": false
+              },
+              "latency_ms": 1.455,
+              "route_encoding": "dashboard-document",
+              "status": 200
+            },
+            "timeline": {
+              "fields": {
+                "history": {
+                  "degraded": false,
+                  "enabled": true,
+                  "failure_count": 0,
+                  "last_error_code": null,
+                  "last_success_at": "2026-12-06T17:08:00.920625+00:00",
+                  "run_id": "cc800013f02fb22c0e9e46b0ee5a991b"
+                },
+                "incident_runtime": {
+                  "cycles_completed": 1,
+                  "enabled": true,
+                  "last_error_code": null,
+                  "last_evaluated_end_epoch": null,
+                  "open_incident": false,
+                  "phase": "warmup",
+                  "running": true,
+                  "runtime_failures": 0
+                },
+                "present": true,
+                "probes": {
+                  "cadence_seconds": 60,
+                  "cycles_completed": 0,
+                  "cycles_rejected": 0,
+                  "enabled": false,
+                  "last_cycle_epoch": null,
+                  "last_store_epoch": null,
+                  "running": false,
+                  "runtime_failures": 0,
+                  "startup_error": "target_file_not_configured",
+                  "target_source": "dark"
+                },
+                "samples_returned": 9,
+                "truncated": false
+              },
+              "latency_ms": 1.081,
+              "status": 200
+            }
+          },
+          "stack_process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.11,
+            "cpu_stime_seconds": 0.13,
+            "cpu_total_seconds": 0.51,
+            "cpu_utime_seconds": 0.38,
+            "epoch": 1796576881.9475293,
+            "fds": 15,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 9489689,
+              "read_bytes": 0,
+              "wchar": 7437632,
+              "write_bytes": 4096
+            },
+            "pid": 4356,
+            "process": "singbox-server",
+            "rss_bytes": 71761920,
+            "rss_peak_bytes": 71761920,
+            "state": "S",
+            "threads": 9,
+            "vsize_bytes": 2046676992
+          },
+          "utc": "2026-12-06T17:08:01.947272+00:00"
+        },
+        {
+          "attempt": 1,
+          "children": {
+            "singbox_client_hysteria2_alive": true,
+            "singbox_client_reality_alive": true,
+            "singbox_server_alive": true
+          },
+          "db": {
+            "export": {
+              "age_seconds": 0.945,
+              "bytes": 377,
+              "epoch": 1796576840.9451103,
+              "generated_at": 1796576840,
+              "inbounds": [],
+              "monitor_stale": true,
+              "present": true,
+              "sequence": 0,
+              "source_epoch": "5cfd4e72902d679b128e684b48df1a20",
+              "valid": true
+            },
+            "history": {
+              "bytes": 110592,
+              "journal_bytes": 0,
+              "path_present": true,
+              "read_error": null,
+              "rows": {
+                "device_protocol_states": 8,
+                "incident_windows": 0,
+                "journal_events": 0,
+                "journal_runs": 0,
+                "network_probe_samples": 0,
+                "operator_markers": 0,
+                "timeline_samples": 11
+              },
+              "wal_bytes": 0
+            }
+          },
+          "elapsed_seconds": 50.0,
+          "epoch": 1796576891.947407,
+          "events": {
+            "connections_closed_generator": 310,
+            "connections_failed_generator": 0,
+            "connections_ok_generator": 310,
+            "connections_opened_generator": 311,
+            "delta": {
+              "db_read_errors": 0,
+              "export_checks": 0,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 0,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 20,
+              "incidents_requests": 20,
+              "load_attempts": 61,
+              "load_bytes": 1871872,
+              "load_fail": 0,
+              "load_ok": 61,
+              "login_fail": 0,
+              "login_ok": 0,
+              "logout_ok": 0,
+              "management_503": 1,
+              "management_requests": 1,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 21,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 21,
+              "snapshot_requests": 21,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 0,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 9,
+              "sse_reconnects": 0,
+              "timeline_200": 21,
+              "timeline_requests": 21,
+              "worker_errors": 0
+            },
+            "service_active_connections": 1,
+            "service_batch_count": 618,
+            "service_recently_closed": 304,
+            "snapshots_served": 107,
+            "sse_frames": 50,
+            "total": {
+              "db_read_errors": 0,
+              "export_checks": 2,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 2,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 102,
+              "incidents_requests": 102,
+              "load_attempts": 311,
+              "load_bytes": 10412032,
+              "load_fail": 0,
+              "load_ok": 310,
+              "login_fail": 0,
+              "login_ok": 6,
+              "logout_ok": 2,
+              "management_503": 5,
+              "management_requests": 5,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 107,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 107,
+              "snapshot_requests": 107,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 1,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 50,
+              "sse_reconnects": 0,
+              "timeline_200": 105,
+              "timeline_requests": 105,
+              "worker_errors": 0
+            }
+          },
+          "health_file": {
+            "age_seconds": 0.994,
+            "collector_stale": false,
+            "consumer_alive": true,
+            "present": true,
+            "published_at": "2026-12-06T17:08:10.960299+00:00",
+            "schema_version": 1,
+            "snapshot_version": 51
+          },
+          "process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.18,
+            "cpu_stime_seconds": 0.17,
+            "cpu_total_seconds": 0.98,
+            "cpu_utime_seconds": 0.81,
+            "epoch": 1796576891.9474082,
+            "fds": 12,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 378622,
+              "read_bytes": 0,
+              "wchar": 15351775,
+              "write_bytes": 1536000
+            },
+            "pid": 4392,
+            "process": "um-monitor-service",
+            "rss_bytes": 24834048,
+            "rss_peak_bytes": 54132736,
+            "state": "S",
+            "threads": 10,
+            "vsize_bytes": 2063106048
+          },
+          "runtime": "um-monitor-service",
+          "sample": 4,
+          "service": {
+            "management": {
+              "expected_503_unmounted": true,
+              "latency_ms": 0.446,
+              "status": 503
+            },
+            "session": {
+              "latency_ms": 0.825,
+              "status": 200
+            },
+            "snapshot": {
+              "fields": {
+                "abandoned_on_reset": 0,
+                "active_connections": 1,
+                "batch_count": 618,
+                "connection_rows": 201,
+                "devices": 2,
+                "duplicate_events": 0,
+                "generated_at": "2026-12-06T17:08:10.957893+00:00",
+                "identity_conflicts": 0,
+                "last_error": null,
+                "last_success_at": "2026-12-06T17:08:10.850632+00:00",
+                "present": true,
+                "recently_closed": 304,
+                "skipped_events": 0,
+                "stale": false
+              },
+              "latency_ms": 2.376,
+              "route_encoding": "dashboard-document",
+              "status": 200
+            },
+            "timeline": {
+              "fields": {
+                "history": {
+                  "degraded": false,
+                  "enabled": true,
+                  "failure_count": 0,
+                  "last_error_code": null,
+                  "last_success_at": "2026-12-06T17:08:10.961666+00:00",
+                  "run_id": "cc800013f02fb22c0e9e46b0ee5a991b"
+                },
+                "incident_runtime": {
+                  "cycles_completed": 1,
+                  "enabled": true,
+                  "last_error_code": null,
+                  "last_evaluated_end_epoch": null,
+                  "open_incident": false,
+                  "phase": "warmup",
+                  "running": true,
+                  "runtime_failures": 0
+                },
+                "present": true,
+                "probes": {
+                  "cadence_seconds": 60,
+                  "cycles_completed": 0,
+                  "cycles_rejected": 0,
+                  "enabled": false,
+                  "last_cycle_epoch": null,
+                  "last_store_epoch": null,
+                  "running": false,
+                  "runtime_failures": 0,
+                  "startup_error": "target_file_not_configured",
+                  "target_source": "dark"
+                },
+                "samples_returned": 10,
+                "truncated": true
+              },
+              "latency_ms": 1.013,
+              "status": 200
+            }
+          },
+          "stack_process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.1,
+            "cpu_stime_seconds": 0.15,
+            "cpu_total_seconds": 0.61,
+            "cpu_utime_seconds": 0.46,
+            "epoch": 1796576891.9476542,
+            "fds": 15,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 11723423,
+              "read_bytes": 0,
+              "wchar": 9196990,
+              "write_bytes": 4096
+            },
+            "pid": 4356,
+            "process": "singbox-server",
+            "rss_bytes": 71897088,
+            "rss_peak_bytes": 71897088,
+            "state": "S",
+            "threads": 9,
+            "vsize_bytes": 2046676992
+          },
+          "utc": "2026-12-06T17:08:11.947407+00:00"
+        },
+        {
+          "attempt": 1,
+          "children": {
+            "singbox_client_hysteria2_alive": true,
+            "singbox_client_reality_alive": true,
+            "singbox_server_alive": true
+          },
+          "db": {
+            "export": {
+              "age_seconds": 0.945,
+              "bytes": 377,
+              "epoch": 1796576840.9451103,
+              "generated_at": 1796576840,
+              "inbounds": [],
+              "monitor_stale": true,
+              "present": true,
+              "sequence": 0,
+              "source_epoch": "5cfd4e72902d679b128e684b48df1a20",
+              "valid": true
+            },
+            "history": {
+              "bytes": 110592,
+              "journal_bytes": 0,
+              "path_present": true,
+              "read_error": null,
+              "rows": {
+                "device_protocol_states": 10,
+                "incident_windows": 0,
+                "journal_events": 0,
+                "journal_runs": 0,
+                "network_probe_samples": 0,
+                "operator_markers": 0,
+                "timeline_samples": 13
+              },
+              "wal_bytes": 0
+            }
+          },
+          "elapsed_seconds": 60.0,
+          "epoch": 1796576901.9473157,
+          "events": {
+            "connections_closed_generator": 370,
+            "connections_failed_generator": 0,
+            "connections_ok_generator": 370,
+            "connections_opened_generator": 371,
+            "delta": {
+              "db_read_errors": 0,
+              "export_checks": 0,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 0,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 20,
+              "incidents_requests": 20,
+              "load_attempts": 60,
+              "load_bytes": 2273280,
+              "load_fail": 0,
+              "load_ok": 60,
+              "login_fail": 0,
+              "login_ok": 1,
+              "logout_ok": 1,
+              "management_503": 1,
+              "management_requests": 1,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 21,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 21,
+              "snapshot_requests": 21,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 0,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 10,
+              "sse_reconnects": 0,
+              "timeline_200": 21,
+              "timeline_requests": 21,
+              "worker_errors": 0
+            },
+            "service_active_connections": 1,
+            "service_batch_count": 735,
+            "service_recently_closed": 364,
+            "snapshots_served": 128,
+            "sse_frames": 60,
+            "total": {
+              "db_read_errors": 0,
+              "export_checks": 2,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 2,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 122,
+              "incidents_requests": 122,
+              "load_attempts": 371,
+              "load_bytes": 12685312,
+              "load_fail": 0,
+              "load_ok": 370,
+              "login_fail": 0,
+              "login_ok": 7,
+              "logout_ok": 3,
+              "management_503": 6,
+              "management_requests": 6,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 128,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 128,
+              "snapshot_requests": 128,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 1,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 60,
+              "sse_reconnects": 0,
+              "timeline_200": 126,
+              "timeline_requests": 126,
+              "worker_errors": 0
+            }
+          },
+          "health_file": {
+            "age_seconds": 0.949,
+            "collector_stale": false,
+            "consumer_alive": true,
+            "present": true,
+            "published_at": "2026-12-06T17:08:21.003645+00:00",
+            "schema_version": 1,
+            "snapshot_version": 61
+          },
+          "process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.24,
+            "cpu_stime_seconds": 0.22,
+            "cpu_total_seconds": 1.22,
+            "cpu_utime_seconds": 1.0,
+            "epoch": 1796576901.9473164,
+            "fds": 12,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 447141,
+              "read_bytes": 0,
+              "wchar": 20047479,
+              "write_bytes": 1798144
+            },
+            "pid": 4392,
+            "process": "um-monitor-service",
+            "rss_bytes": 42659840,
+            "rss_peak_bytes": 54132736,
+            "state": "S",
+            "threads": 10,
+            "vsize_bytes": 2063106048
+          },
+          "runtime": "um-monitor-service",
+          "sample": 5,
+          "service": {
+            "management": {
+              "expected_503_unmounted": true,
+              "latency_ms": 0.41,
+              "status": 503
+            },
+            "session": {
+              "latency_ms": 0.692,
+              "status": 200
+            },
+            "snapshot": {
+              "fields": {
+                "abandoned_on_reset": 0,
+                "active_connections": 1,
+                "batch_count": 735,
+                "connection_rows": 201,
+                "devices": 2,
+                "duplicate_events": 0,
+                "generated_at": "2026-12-06T17:08:21.001012+00:00",
+                "identity_conflicts": 0,
+                "last_error": null,
+                "last_success_at": "2026-12-06T17:08:20.800563+00:00",
+                "present": true,
+                "recently_closed": 364,
+                "skipped_events": 0,
+                "stale": false
+              },
+              "latency_ms": 1.818,
+              "route_encoding": "dashboard-document",
+              "status": 200
+            },
+            "timeline": {
+              "fields": {
+                "history": {
+                  "degraded": false,
+                  "enabled": true,
+                  "failure_count": 0,
+                  "last_error_code": null,
+                  "last_success_at": "2026-12-06T17:08:21.004964+00:00",
+                  "run_id": "cc800013f02fb22c0e9e46b0ee5a991b"
+                },
+                "incident_runtime": {
+                  "cycles_completed": 2,
+                  "enabled": true,
+                  "last_error_code": null,
+                  "last_evaluated_end_epoch": null,
+                  "open_incident": false,
+                  "phase": "warmup",
+                  "running": true,
+                  "runtime_failures": 0
+                },
+                "present": true,
+                "probes": {
+                  "cadence_seconds": 60,
+                  "cycles_completed": 0,
+                  "cycles_rejected": 0,
+                  "enabled": false,
+                  "last_cycle_epoch": null,
+                  "last_store_epoch": null,
+                  "running": false,
+                  "runtime_failures": 0,
+                  "startup_error": "target_file_not_configured",
+                  "target_source": "dark"
+                },
+                "samples_returned": 10,
+                "truncated": true
+              },
+              "latency_ms": 0.94,
+              "status": 200
+            }
+          },
+          "stack_process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.11,
+            "cpu_stime_seconds": 0.18,
+            "cpu_total_seconds": 0.72,
+            "cpu_utime_seconds": 0.54,
+            "epoch": 1796576901.9475017,
+            "fds": 15,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 14064935,
+              "read_bytes": 0,
+              "wchar": 11024553,
+              "write_bytes": 4096
+            },
+            "pid": 4356,
+            "process": "singbox-server",
+            "rss_bytes": 72175616,
+            "rss_peak_bytes": 72175616,
+            "state": "S",
+            "threads": 9,
+            "vsize_bytes": 2046676992
+          },
+          "utc": "2026-12-06T17:08:21.947316+00:00"
+        },
+        {
+          "attempt": 1,
+          "children": {
+            "singbox_client_hysteria2_alive": true,
+            "singbox_client_reality_alive": true,
+            "singbox_server_alive": true
+          },
+          "db": {
+            "export": {
+              "age_seconds": 0.945,
+              "bytes": 377,
+              "epoch": 1796576840.9451103,
+              "generated_at": 1796576840,
+              "inbounds": [],
+              "monitor_stale": true,
+              "present": true,
+              "sequence": 0,
+              "source_epoch": "5cfd4e72902d679b128e684b48df1a20",
+              "valid": true
+            },
+            "history": {
+              "bytes": 110592,
+              "journal_bytes": 0,
+              "path_present": true,
+              "read_error": null,
+              "rows": {
+                "device_protocol_states": 13,
+                "incident_windows": 0,
+                "journal_events": 0,
+                "journal_runs": 0,
+                "network_probe_samples": 0,
+                "operator_markers": 0,
+                "timeline_samples": 15
+              },
+              "wal_bytes": 0
+            }
+          },
+          "elapsed_seconds": 70.0,
+          "epoch": 1796576911.9473925,
+          "events": {
+            "connections_closed_generator": 431,
+            "connections_failed_generator": 0,
+            "connections_ok_generator": 431,
+            "connections_opened_generator": 432,
+            "delta": {
+              "db_read_errors": 0,
+              "export_checks": 0,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 0,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 18,
+              "incidents_requests": 18,
+              "load_attempts": 61,
+              "load_bytes": 1933312,
+              "load_fail": 0,
+              "load_ok": 61,
+              "login_fail": 0,
+              "login_ok": 0,
+              "logout_ok": 0,
+              "management_503": 1,
+              "management_requests": 1,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 21,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 21,
+              "snapshot_requests": 21,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 0,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 10,
+              "sse_reconnects": 0,
+              "timeline_200": 21,
+              "timeline_requests": 21,
+              "worker_errors": 0
+            },
+            "service_active_connections": 1,
+            "service_batch_count": 859,
+            "service_recently_closed": 425,
+            "snapshots_served": 149,
+            "sse_frames": 70,
+            "total": {
+              "db_read_errors": 0,
+              "export_checks": 2,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 2,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 140,
+              "incidents_requests": 140,
+              "load_attempts": 432,
+              "load_bytes": 14618624,
+              "load_fail": 0,
+              "load_ok": 431,
+              "login_fail": 0,
+              "login_ok": 7,
+              "logout_ok": 3,
+              "management_503": 7,
+              "management_requests": 7,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 149,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 149,
+              "snapshot_requests": 149,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 1,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 70,
+              "sse_reconnects": 0,
+              "timeline_200": 147,
+              "timeline_requests": 147,
+              "worker_errors": 0
+            }
+          },
+          "health_file": {
+            "age_seconds": 0.908,
+            "collector_stale": false,
+            "consumer_alive": true,
+            "present": true,
+            "published_at": "2026-12-06T17:08:31.046946+00:00",
+            "schema_version": 1,
+            "snapshot_version": 71
+          },
+          "process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.2,
+            "cpu_stime_seconds": 0.27,
+            "cpu_total_seconds": 1.42,
+            "cpu_utime_seconds": 1.15,
+            "epoch": 1796576911.947394,
+            "fds": 12,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 514869,
+              "read_bytes": 0,
+              "wchar": 25027958,
+              "write_bytes": 2084864
+            },
+            "pid": 4392,
+            "process": "um-monitor-service",
+            "rss_bytes": 25124864,
+            "rss_peak_bytes": 54132736,
+            "state": "S",
+            "threads": 10,
+            "vsize_bytes": 2063630336
+          },
+          "runtime": "um-monitor-service",
+          "sample": 6,
+          "service": {
+            "management": {
+              "expected_503_unmounted": true,
+              "latency_ms": 0.501,
+              "status": 503
+            },
+            "session": {
+              "latency_ms": 1.091,
+              "status": 200
+            },
+            "snapshot": {
+              "fields": {
+                "abandoned_on_reset": 0,
+                "active_connections": 1,
+                "batch_count": 859,
+                "connection_rows": 201,
+                "devices": 2,
+                "duplicate_events": 0,
+                "generated_at": "2026-12-06T17:08:31.044888+00:00",
+                "identity_conflicts": 0,
+                "last_error": null,
+                "last_success_at": "2026-12-06T17:08:30.855124+00:00",
+                "present": true,
+                "recently_closed": 425,
+                "skipped_events": 0,
+                "stale": false
+              },
+              "latency_ms": 1.732,
+              "route_encoding": "dashboard-document",
+              "status": 200
+            },
+            "timeline": {
+              "fields": {
+                "history": {
+                  "degraded": false,
+                  "enabled": true,
+                  "failure_count": 0,
+                  "last_error_code": null,
+                  "last_success_at": "2026-12-06T17:08:31.049957+00:00",
+                  "run_id": "cc800013f02fb22c0e9e46b0ee5a991b"
+                },
+                "incident_runtime": {
+                  "cycles_completed": 2,
+                  "enabled": true,
+                  "last_error_code": null,
+                  "last_evaluated_end_epoch": null,
+                  "open_incident": false,
+                  "phase": "warmup",
+                  "running": true,
+                  "runtime_failures": 0
+                },
+                "present": true,
+                "probes": {
+                  "cadence_seconds": 60,
+                  "cycles_completed": 0,
+                  "cycles_rejected": 0,
+                  "enabled": false,
+                  "last_cycle_epoch": null,
+                  "last_store_epoch": null,
+                  "running": false,
+                  "runtime_failures": 0,
+                  "startup_error": "target_file_not_configured",
+                  "target_source": "dark"
+                },
+                "samples_returned": 10,
+                "truncated": true
+              },
+              "latency_ms": 1.67,
+              "status": 200
+            }
+          },
+          "stack_process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.11,
+            "cpu_stime_seconds": 0.21,
+            "cpu_total_seconds": 0.83,
+            "cpu_utime_seconds": 0.62,
+            "epoch": 1796576911.9476826,
+            "fds": 15,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 16346575,
+              "read_bytes": 0,
+              "wchar": 12772618,
+              "write_bytes": 4096
+            },
+            "pid": 4356,
+            "process": "singbox-server",
+            "rss_bytes": 72400896,
+            "rss_peak_bytes": 72400896,
+            "state": "S",
+            "threads": 9,
+            "vsize_bytes": 2046676992
+          },
+          "utc": "2026-12-06T17:08:31.947392+00:00"
+        },
+        {
+          "attempt": 1,
+          "children": {
+            "singbox_client_hysteria2_alive": true,
+            "singbox_client_reality_alive": true,
+            "singbox_server_alive": true
+          },
+          "db": {
+            "export": {
+              "age_seconds": 0.945,
+              "bytes": 377,
+              "epoch": 1796576840.9451103,
+              "generated_at": 1796576840,
+              "inbounds": [],
+              "monitor_stale": true,
+              "present": true,
+              "sequence": 0,
+              "source_epoch": "5cfd4e72902d679b128e684b48df1a20",
+              "valid": true
+            },
+            "history": {
+              "bytes": 110592,
+              "journal_bytes": 0,
+              "path_present": true,
+              "read_error": null,
+              "rows": {
+                "device_protocol_states": 13,
+                "incident_windows": 0,
+                "journal_events": 0,
+                "journal_runs": 0,
+                "network_probe_samples": 0,
+                "operator_markers": 0,
+                "timeline_samples": 17
+              },
+              "wal_bytes": 0
+            }
+          },
+          "elapsed_seconds": 80.0,
+          "epoch": 1796576921.9472702,
+          "events": {
+            "connections_closed_generator": 490,
+            "connections_failed_generator": 0,
+            "connections_ok_generator": 490,
+            "connections_opened_generator": 491,
+            "delta": {
+              "db_read_errors": 0,
+              "export_checks": 0,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 0,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 20,
+              "incidents_requests": 20,
+              "load_attempts": 59,
+              "load_bytes": 2207744,
+              "load_fail": 0,
+              "load_ok": 59,
+              "login_fail": 0,
+              "login_ok": 0,
+              "logout_ok": 0,
+              "management_503": 1,
+              "management_requests": 1,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 21,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 21,
+              "snapshot_requests": 21,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 0,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 10,
+              "sse_reconnects": 0,
+              "timeline_200": 21,
+              "timeline_requests": 21,
+              "worker_errors": 0
+            },
+            "service_active_connections": 1,
+            "service_batch_count": 982,
+            "service_recently_closed": 487,
+            "snapshots_served": 170,
+            "sse_frames": 80,
+            "total": {
+              "db_read_errors": 0,
+              "export_checks": 2,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 2,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 160,
+              "incidents_requests": 160,
+              "load_attempts": 491,
+              "load_bytes": 16826368,
+              "load_fail": 0,
+              "load_ok": 490,
+              "login_fail": 0,
+              "login_ok": 7,
+              "logout_ok": 3,
+              "management_503": 8,
+              "management_requests": 8,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 170,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 170,
+              "snapshot_requests": 170,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 1,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 80,
+              "sse_reconnects": 0,
+              "timeline_200": 168,
+              "timeline_requests": 168,
+              "worker_errors": 0
+            }
+          },
+          "health_file": {
+            "age_seconds": 0.863,
+            "collector_stale": false,
+            "consumer_alive": true,
+            "present": true,
+            "published_at": "2026-12-06T17:08:41.092276+00:00",
+            "schema_version": 1,
+            "snapshot_version": 81
+          },
+          "process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.21,
+            "cpu_stime_seconds": 0.3,
+            "cpu_total_seconds": 1.63,
+            "cpu_utime_seconds": 1.33,
+            "epoch": 1796576921.9472716,
+            "fds": 12,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 582131,
+              "read_bytes": 0,
+              "wchar": 30176559,
+              "write_bytes": 2265088
+            },
+            "pid": 4392,
+            "process": "um-monitor-service",
+            "rss_bytes": 25186304,
+            "rss_peak_bytes": 54132736,
+            "state": "S",
+            "threads": 10,
+            "vsize_bytes": 2063630336
+          },
+          "runtime": "um-monitor-service",
+          "sample": 7,
+          "service": {
+            "management": {
+              "expected_503_unmounted": true,
+              "latency_ms": 0.4,
+              "status": 503
+            },
+            "session": {
+              "latency_ms": 0.83,
+              "status": 200
+            },
+            "snapshot": {
+              "fields": {
+                "abandoned_on_reset": 0,
+                "active_connections": 1,
+                "batch_count": 982,
+                "connection_rows": 201,
+                "devices": 2,
+                "duplicate_events": 0,
+                "generated_at": "2026-12-06T17:08:41.089336+00:00",
+                "identity_conflicts": 0,
+                "last_error": null,
+                "last_success_at": "2026-12-06T17:08:40.997941+00:00",
+                "present": true,
+                "recently_closed": 487,
+                "skipped_events": 0,
+                "stale": false
+              },
+              "latency_ms": 2.064,
+              "route_encoding": "dashboard-document",
+              "status": 200
+            },
+            "timeline": {
+              "fields": {
+                "history": {
+                  "degraded": false,
+                  "enabled": true,
+                  "failure_count": 0,
+                  "last_error_code": null,
+                  "last_success_at": "2026-12-06T17:08:41.093727+00:00",
+                  "run_id": "cc800013f02fb22c0e9e46b0ee5a991b"
+                },
+                "incident_runtime": {
+                  "cycles_completed": 2,
+                  "enabled": true,
+                  "last_error_code": null,
+                  "last_evaluated_end_epoch": null,
+                  "open_incident": false,
+                  "phase": "warmup",
+                  "running": true,
+                  "runtime_failures": 0
+                },
+                "present": true,
+                "probes": {
+                  "cadence_seconds": 60,
+                  "cycles_completed": 0,
+                  "cycles_rejected": 0,
+                  "enabled": false,
+                  "last_cycle_epoch": null,
+                  "last_store_epoch": null,
+                  "running": false,
+                  "runtime_failures": 0,
+                  "startup_error": "target_file_not_configured",
+                  "target_source": "dark"
+                },
+                "samples_returned": 10,
+                "truncated": true
+              },
+              "latency_ms": 1.06,
+              "status": 200
+            }
+          },
+          "stack_process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.11,
+            "cpu_stime_seconds": 0.25,
+            "cpu_total_seconds": 0.94,
+            "cpu_utime_seconds": 0.69,
+            "epoch": 1796576921.947546,
+            "fds": 15,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 18622232,
+              "read_bytes": 0,
+              "wchar": 14597354,
+              "write_bytes": 4096
+            },
+            "pid": 4356,
+            "process": "singbox-server",
+            "rss_bytes": 72196096,
+            "rss_peak_bytes": 72196096,
+            "state": "S",
+            "threads": 9,
+            "vsize_bytes": 2046676992
+          },
+          "utc": "2026-12-06T17:08:41.947270+00:00"
+        },
+        {
+          "attempt": 1,
+          "children": {
+            "singbox_client_hysteria2_alive": true,
+            "singbox_client_reality_alive": true,
+            "singbox_server_alive": true
+          },
+          "db": {
+            "export": {
+              "age_seconds": 0.945,
+              "bytes": 377,
+              "epoch": 1796576840.9451103,
+              "generated_at": 1796576840,
+              "inbounds": [],
+              "monitor_stale": true,
+              "present": true,
+              "sequence": 0,
+              "source_epoch": "5cfd4e72902d679b128e684b48df1a20",
+              "valid": true
+            },
+            "history": {
+              "bytes": 110592,
+              "journal_bytes": 0,
+              "path_present": true,
+              "read_error": null,
+              "rows": {
+                "device_protocol_states": 13,
+                "incident_windows": 0,
+                "journal_events": 0,
+                "journal_runs": 0,
+                "network_probe_samples": 0,
+                "operator_markers": 0,
+                "timeline_samples": 19
+              },
+              "wal_bytes": 0
+            }
+          },
+          "elapsed_seconds": 90.0,
+          "epoch": 1796576931.9473352,
+          "events": {
+            "connections_closed_generator": 552,
+            "connections_failed_generator": 0,
+            "connections_ok_generator": 552,
+            "connections_opened_generator": 552,
+            "delta": {
+              "db_read_errors": 0,
+              "export_checks": 0,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 0,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 20,
+              "incidents_requests": 20,
+              "load_attempts": 61,
+              "load_bytes": 2195456,
+              "load_fail": 0,
+              "load_ok": 62,
+              "login_fail": 0,
+              "login_ok": 1,
+              "logout_ok": 1,
+              "management_503": 1,
+              "management_requests": 1,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 21,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 19,
+              "snapshot_requests": 19,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 0,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 10,
+              "sse_reconnects": 0,
+              "timeline_200": 21,
+              "timeline_requests": 21,
+              "worker_errors": 0
+            },
+            "service_active_connections": 1,
+            "service_batch_count": 1098,
+            "service_recently_closed": 545,
+            "snapshots_served": 189,
+            "sse_frames": 90,
+            "total": {
+              "db_read_errors": 0,
+              "export_checks": 2,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 2,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 180,
+              "incidents_requests": 180,
+              "load_attempts": 552,
+              "load_bytes": 19021824,
+              "load_fail": 0,
+              "load_ok": 552,
+              "login_fail": 0,
+              "login_ok": 8,
+              "logout_ok": 4,
+              "management_503": 9,
+              "management_requests": 9,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 191,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 189,
+              "snapshot_requests": 189,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 1,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 90,
+              "sse_reconnects": 0,
+              "timeline_200": 189,
+              "timeline_requests": 189,
+              "worker_errors": 0
+            }
+          },
+          "health_file": {
+            "age_seconds": 0.817,
+            "collector_stale": false,
+            "consumer_alive": true,
+            "present": true,
+            "published_at": "2026-12-06T17:08:51.137350+00:00",
+            "schema_version": 1,
+            "snapshot_version": 91
+          },
+          "process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.24,
+            "cpu_stime_seconds": 0.35,
+            "cpu_total_seconds": 1.87,
+            "cpu_utime_seconds": 1.52,
+            "epoch": 1796576931.9473364,
+            "fds": 12,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 651010,
+              "read_bytes": 0,
+              "wchar": 35248443,
+              "write_bytes": 2445312
+            },
+            "pid": 4392,
+            "process": "um-monitor-service",
+            "rss_bytes": 42487808,
+            "rss_peak_bytes": 54132736,
+            "state": "S",
+            "threads": 10,
+            "vsize_bytes": 2063630336
+          },
+          "runtime": "um-monitor-service",
+          "sample": 8,
+          "service": {
+            "management": {
+              "expected_503_unmounted": true,
+              "latency_ms": 0.486,
+              "status": 503
+            },
+            "session": {
+              "latency_ms": 0.872,
+              "status": 200
+            },
+            "snapshot": {
+              "fields": {
+                "abandoned_on_reset": 0,
+                "active_connections": 1,
+                "batch_count": 1098,
+                "connection_rows": 201,
+                "devices": 2,
+                "duplicate_events": 0,
+                "generated_at": "2026-12-06T17:08:51.135384+00:00",
+                "identity_conflicts": 0,
+                "last_error": null,
+                "last_success_at": "2026-12-06T17:08:50.800322+00:00",
+                "present": true,
+                "recently_closed": 545,
+                "skipped_events": 0,
+                "stale": false
+              },
+              "latency_ms": 1.967,
+              "route_encoding": "dashboard-document",
+              "status": 200
+            },
+            "timeline": {
+              "fields": {
+                "history": {
+                  "degraded": false,
+                  "enabled": true,
+                  "failure_count": 0,
+                  "last_error_code": null,
+                  "last_success_at": "2026-12-06T17:08:51.138757+00:00",
+                  "run_id": "cc800013f02fb22c0e9e46b0ee5a991b"
+                },
+                "incident_runtime": {
+                  "cycles_completed": 3,
+                  "enabled": true,
+                  "last_error_code": null,
+                  "last_evaluated_end_epoch": null,
+                  "open_incident": false,
+                  "phase": "warmup",
+                  "running": true,
+                  "runtime_failures": 0
+                },
+                "present": true,
+                "probes": {
+                  "cadence_seconds": 60,
+                  "cycles_completed": 0,
+                  "cycles_rejected": 0,
+                  "enabled": false,
+                  "last_cycle_epoch": null,
+                  "last_store_epoch": null,
+                  "running": false,
+                  "runtime_failures": 0,
+                  "startup_error": "target_file_not_configured",
+                  "target_source": "dark"
+                },
+                "samples_returned": 10,
+                "truncated": true
+              },
+              "latency_ms": 1.19,
+              "status": 200
+            }
+          },
+          "stack_process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.12,
+            "cpu_stime_seconds": 0.28,
+            "cpu_total_seconds": 1.06,
+            "cpu_utime_seconds": 0.78,
+            "epoch": 1796576931.9476106,
+            "fds": 13,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 20891869,
+              "read_bytes": 0,
+              "wchar": 16332932,
+              "write_bytes": 4096
+            },
+            "pid": 4356,
+            "process": "singbox-server",
+            "rss_bytes": 72216576,
+            "rss_peak_bytes": 72216576,
+            "state": "S",
+            "threads": 9,
+            "vsize_bytes": 2046676992
+          },
+          "utc": "2026-12-06T17:08:51.947335+00:00"
+        },
+        {
+          "attempt": 1,
+          "children": {
+            "singbox_client_hysteria2_alive": true,
+            "singbox_client_reality_alive": true,
+            "singbox_server_alive": true
+          },
+          "db": {
+            "export": {
+              "age_seconds": 0.945,
+              "bytes": 377,
+              "epoch": 1796576840.9451103,
+              "generated_at": 1796576840,
+              "inbounds": [],
+              "monitor_stale": true,
+              "present": true,
+              "sequence": 0,
+              "source_epoch": "5cfd4e72902d679b128e684b48df1a20",
+              "valid": true
+            },
+            "history": {
+              "bytes": 110592,
+              "journal_bytes": 0,
+              "path_present": true,
+              "read_error": null,
+              "rows": {
+                "device_protocol_states": 13,
+                "incident_windows": 0,
+                "journal_events": 0,
+                "journal_runs": 0,
+                "network_probe_samples": 0,
+                "operator_markers": 0,
+                "timeline_samples": 21
+              },
+              "wal_bytes": 0
+            }
+          },
+          "elapsed_seconds": 100.0,
+          "epoch": 1796576941.9473178,
+          "events": {
+            "connections_closed_generator": 613,
+            "connections_failed_generator": 0,
+            "connections_ok_generator": 613,
+            "connections_opened_generator": 614,
+            "delta": {
+              "db_read_errors": 0,
+              "export_checks": 0,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 0,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 20,
+              "incidents_requests": 20,
+              "load_attempts": 62,
+              "load_bytes": 1970176,
+              "load_fail": 0,
+              "load_ok": 61,
+              "login_fail": 0,
+              "login_ok": 0,
+              "logout_ok": 0,
+              "management_503": 1,
+              "management_requests": 1,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 21,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 21,
+              "snapshot_requests": 21,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 0,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 10,
+              "sse_reconnects": 0,
+              "timeline_200": 21,
+              "timeline_requests": 21,
+              "worker_errors": 0
+            },
+            "service_active_connections": 1,
+            "service_batch_count": 1225,
+            "service_recently_closed": 607,
+            "snapshots_served": 210,
+            "sse_frames": 100,
+            "total": {
+              "db_read_errors": 0,
+              "export_checks": 2,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 2,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 200,
+              "incidents_requests": 200,
+              "load_attempts": 614,
+              "load_bytes": 20992000,
+              "load_fail": 0,
+              "load_ok": 613,
+              "login_fail": 0,
+              "login_ok": 8,
+              "logout_ok": 4,
+              "management_503": 10,
+              "management_requests": 10,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 212,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 210,
+              "snapshot_requests": 210,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 1,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 100,
+              "sse_reconnects": 0,
+              "timeline_200": 210,
+              "timeline_requests": 210,
+              "worker_errors": 0
+            }
+          },
+          "health_file": {
+            "age_seconds": 0.774,
+            "collector_stale": false,
+            "consumer_alive": true,
+            "present": true,
+            "published_at": "2026-12-06T17:09:01.178914+00:00",
+            "schema_version": 1,
+            "snapshot_version": 101
+          },
+          "process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.2,
+            "cpu_stime_seconds": 0.4,
+            "cpu_total_seconds": 2.07,
+            "cpu_utime_seconds": 1.67,
+            "epoch": 1796576941.9473193,
+            "fds": 12,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 719553,
+              "read_bytes": 0,
+              "wchar": 40873039,
+              "write_bytes": 2625536
+            },
+            "pid": 4392,
+            "process": "um-monitor-service",
+            "rss_bytes": 25038848,
+            "rss_peak_bytes": 54132736,
+            "state": "S",
+            "threads": 10,
+            "vsize_bytes": 2063630336
+          },
+          "runtime": "um-monitor-service",
+          "sample": 9,
+          "service": {
+            "management": {
+              "expected_503_unmounted": true,
+              "latency_ms": 0.364,
+              "status": 503
+            },
+            "session": {
+              "latency_ms": 0.876,
+              "status": 200
+            },
+            "snapshot": {
+              "fields": {
+                "abandoned_on_reset": 0,
+                "active_connections": 1,
+                "batch_count": 1225,
+                "connection_rows": 201,
+                "devices": 2,
+                "duplicate_events": 0,
+                "generated_at": "2026-12-06T17:09:01.176024+00:00",
+                "identity_conflicts": 0,
+                "last_error": null,
+                "last_success_at": "2026-12-06T17:09:00.834167+00:00",
+                "present": true,
+                "recently_closed": 607,
+                "skipped_events": 0,
+                "stale": false
+              },
+              "latency_ms": 1.706,
+              "route_encoding": "dashboard-document",
+              "status": 200
+            },
+            "timeline": {
+              "fields": {
+                "history": {
+                  "degraded": false,
+                  "enabled": true,
+                  "failure_count": 0,
+                  "last_error_code": null,
+                  "last_success_at": "2026-12-06T17:09:01.180277+00:00",
+                  "run_id": "cc800013f02fb22c0e9e46b0ee5a991b"
+                },
+                "incident_runtime": {
+                  "cycles_completed": 3,
+                  "enabled": true,
+                  "last_error_code": null,
+                  "last_evaluated_end_epoch": null,
+                  "open_incident": false,
+                  "phase": "warmup",
+                  "running": true,
+                  "runtime_failures": 0
+                },
+                "present": true,
+                "probes": {
+                  "cadence_seconds": 60,
+                  "cycles_completed": 0,
+                  "cycles_rejected": 0,
+                  "enabled": false,
+                  "last_cycle_epoch": null,
+                  "last_store_epoch": null,
+                  "running": false,
+                  "runtime_failures": 0,
+                  "startup_error": "target_file_not_configured",
+                  "target_source": "dark"
+                },
+                "samples_returned": 10,
+                "truncated": true
+              },
+              "latency_ms": 0.97,
+              "status": 200
+            }
+          },
+          "stack_process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.1,
+            "cpu_stime_seconds": 0.3,
+            "cpu_total_seconds": 1.16,
+            "cpu_utime_seconds": 0.86,
+            "epoch": 1796576941.9475887,
+            "fds": 15,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 23229137,
+              "read_bytes": 0,
+              "wchar": 18203079,
+              "write_bytes": 4096
+            },
+            "pid": 4356,
+            "process": "singbox-server",
+            "rss_bytes": 72232960,
+            "rss_peak_bytes": 72232960,
+            "state": "S",
+            "threads": 9,
+            "vsize_bytes": 2046676992
+          },
+          "utc": "2026-12-06T17:09:01.947318+00:00"
+        },
+        {
+          "attempt": 1,
+          "children": {
+            "singbox_client_hysteria2_alive": true,
+            "singbox_client_reality_alive": true,
+            "singbox_server_alive": true
+          },
+          "db": {
+            "export": {
+              "age_seconds": 0.945,
+              "bytes": 377,
+              "epoch": 1796576840.9451103,
+              "generated_at": 1796576840,
+              "inbounds": [],
+              "monitor_stale": true,
+              "present": true,
+              "sequence": 0,
+              "source_epoch": "5cfd4e72902d679b128e684b48df1a20",
+              "valid": true
+            },
+            "history": {
+              "bytes": 118784,
+              "journal_bytes": 0,
+              "path_present": true,
+              "read_error": null,
+              "rows": {
+                "device_protocol_states": 13,
+                "incident_windows": 0,
+                "journal_events": 0,
+                "journal_runs": 0,
+                "network_probe_samples": 0,
+                "operator_markers": 0,
+                "timeline_samples": 23
+              },
+              "wal_bytes": 0
+            }
+          },
+          "elapsed_seconds": 110.0,
+          "epoch": 1796576951.9472644,
+          "events": {
+            "connections_closed_generator": 673,
+            "connections_failed_generator": 0,
+            "connections_ok_generator": 673,
+            "connections_opened_generator": 674,
+            "delta": {
+              "db_read_errors": 0,
+              "export_checks": 0,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 0,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 20,
+              "incidents_requests": 20,
+              "load_attempts": 60,
+              "load_bytes": 2174976,
+              "load_fail": 0,
+              "load_ok": 60,
+              "login_fail": 0,
+              "login_ok": 0,
+              "logout_ok": 0,
+              "management_503": 1,
+              "management_requests": 1,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 21,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 21,
+              "snapshot_requests": 21,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 0,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 10,
+              "sse_reconnects": 0,
+              "timeline_200": 21,
+              "timeline_requests": 21,
+              "worker_errors": 0
+            },
+            "service_active_connections": 1,
+            "service_batch_count": 1350,
+            "service_recently_closed": 668,
+            "snapshots_served": 231,
+            "sse_frames": 110,
+            "total": {
+              "db_read_errors": 0,
+              "export_checks": 2,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 2,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 220,
+              "incidents_requests": 220,
+              "load_attempts": 674,
+              "load_bytes": 23166976,
+              "load_fail": 0,
+              "load_ok": 673,
+              "login_fail": 0,
+              "login_ok": 8,
+              "logout_ok": 4,
+              "management_503": 11,
+              "management_requests": 11,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 233,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 231,
+              "snapshot_requests": 231,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 1,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 110,
+              "sse_reconnects": 0,
+              "timeline_200": 231,
+              "timeline_requests": 231,
+              "worker_errors": 0
+            }
+          },
+          "health_file": {
+            "age_seconds": 0.731,
+            "collector_stale": false,
+            "consumer_alive": true,
+            "present": true,
+            "published_at": "2026-12-06T17:09:11.222323+00:00",
+            "schema_version": 1,
+            "snapshot_version": 111
+          },
+          "process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.22,
+            "cpu_stime_seconds": 0.45,
+            "cpu_total_seconds": 2.29,
+            "cpu_utime_seconds": 1.84,
+            "epoch": 1796576951.9472656,
+            "fds": 12,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 787469,
+              "read_bytes": 0,
+              "wchar": 46764559,
+              "write_bytes": 2822144
+            },
+            "pid": 4392,
+            "process": "um-monitor-service",
+            "rss_bytes": 25444352,
+            "rss_peak_bytes": 54132736,
+            "state": "S",
+            "threads": 10,
+            "vsize_bytes": 2063691776
+          },
+          "runtime": "um-monitor-service",
+          "sample": 10,
+          "service": {
+            "management": {
+              "expected_503_unmounted": true,
+              "latency_ms": 0.419,
+              "status": 503
+            },
+            "session": {
+              "latency_ms": 0.736,
+              "status": 200
+            },
+            "snapshot": {
+              "fields": {
+                "abandoned_on_reset": 0,
+                "active_connections": 1,
+                "batch_count": 1350,
+                "connection_rows": 201,
+                "devices": 2,
+                "duplicate_events": 0,
+                "generated_at": "2026-12-06T17:09:11.219476+00:00",
+                "identity_conflicts": 0,
+                "last_error": null,
+                "last_success_at": "2026-12-06T17:09:11.029768+00:00",
+                "present": true,
+                "recently_closed": 668,
+                "skipped_events": 0,
+                "stale": false
+              },
+              "latency_ms": 2.212,
+              "route_encoding": "dashboard-document",
+              "status": 200
+            },
+            "timeline": {
+              "fields": {
+                "history": {
+                  "degraded": false,
+                  "enabled": true,
+                  "failure_count": 0,
+                  "last_error_code": null,
+                  "last_success_at": "2026-12-06T17:09:11.223745+00:00",
+                  "run_id": "cc800013f02fb22c0e9e46b0ee5a991b"
+                },
+                "incident_runtime": {
+                  "cycles_completed": 3,
+                  "enabled": true,
+                  "last_error_code": null,
+                  "last_evaluated_end_epoch": null,
+                  "open_incident": false,
+                  "phase": "warmup",
+                  "running": true,
+                  "runtime_failures": 0
+                },
+                "present": true,
+                "probes": {
+                  "cadence_seconds": 60,
+                  "cycles_completed": 0,
+                  "cycles_rejected": 0,
+                  "enabled": false,
+                  "last_cycle_epoch": null,
+                  "last_store_epoch": null,
+                  "running": false,
+                  "runtime_failures": 0,
+                  "startup_error": "target_file_not_configured",
+                  "target_source": "dark"
+                },
+                "samples_returned": 10,
+                "truncated": true
+              },
+              "latency_ms": 1.006,
+              "status": 200
+            }
+          },
+          "stack_process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.11,
+            "cpu_stime_seconds": 0.33,
+            "cpu_total_seconds": 1.27,
+            "cpu_utime_seconds": 0.94,
+            "epoch": 1796576951.9474306,
+            "fds": 15,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 25472487,
+              "read_bytes": 0,
+              "wchar": 19925521,
+              "write_bytes": 4096
+            },
+            "pid": 4356,
+            "process": "singbox-server",
+            "rss_bytes": 72265728,
+            "rss_peak_bytes": 72265728,
+            "state": "S",
+            "threads": 9,
+            "vsize_bytes": 2046676992
+          },
+          "utc": "2026-12-06T17:09:11.947264+00:00"
+        },
+        {
+          "attempt": 1,
+          "children": {
+            "singbox_client_hysteria2_alive": true,
+            "singbox_client_reality_alive": true,
+            "singbox_server_alive": true
+          },
+          "db": {
+            "export": {
+              "age_seconds": 0.945,
+              "bytes": 377,
+              "epoch": 1796576840.9451103,
+              "generated_at": 1796576840,
+              "inbounds": [],
+              "monitor_stale": true,
+              "present": true,
+              "sequence": 0,
+              "source_epoch": "5cfd4e72902d679b128e684b48df1a20",
+              "valid": true
+            },
+            "history": {
+              "bytes": 118784,
+              "journal_bytes": 0,
+              "path_present": true,
+              "read_error": null,
+              "rows": {
+                "device_protocol_states": 13,
+                "incident_windows": 0,
+                "journal_events": 0,
+                "journal_runs": 0,
+                "network_probe_samples": 0,
+                "operator_markers": 0,
+                "timeline_samples": 25
+              },
+              "wal_bytes": 0
+            }
+          },
+          "elapsed_seconds": 120.0,
+          "epoch": 1796576961.9473581,
+          "events": {
+            "connections_closed_generator": 733,
+            "connections_failed_generator": 0,
+            "connections_ok_generator": 733,
+            "connections_opened_generator": 734,
+            "delta": {
+              "db_read_errors": 0,
+              "export_checks": 0,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 0,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 20,
+              "incidents_requests": 20,
+              "load_attempts": 60,
+              "load_bytes": 1966080,
+              "load_fail": 0,
+              "load_ok": 60,
+              "login_fail": 0,
+              "login_ok": 2,
+              "logout_ok": 1,
+              "management_503": 1,
+              "management_requests": 1,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 19,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 21,
+              "snapshot_requests": 21,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 1,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 10,
+              "sse_reconnects": 1,
+              "timeline_200": 21,
+              "timeline_requests": 21,
+              "worker_errors": 0
+            },
+            "service_active_connections": 1,
+            "service_batch_count": 1473,
+            "service_recently_closed": 730,
+            "snapshots_served": 252,
+            "sse_frames": 120,
+            "total": {
+              "db_read_errors": 0,
+              "export_checks": 2,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 2,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 240,
+              "incidents_requests": 240,
+              "load_attempts": 734,
+              "load_bytes": 25133056,
+              "load_fail": 0,
+              "load_ok": 733,
+              "login_fail": 0,
+              "login_ok": 10,
+              "logout_ok": 5,
+              "management_503": 12,
+              "management_requests": 12,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 252,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 252,
+              "snapshot_requests": 252,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 2,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 120,
+              "sse_reconnects": 1,
+              "timeline_200": 252,
+              "timeline_requests": 252,
+              "worker_errors": 0
+            }
+          },
+          "health_file": {
+            "age_seconds": 0.689,
+            "collector_stale": false,
+            "consumer_alive": true,
+            "present": true,
+            "published_at": "2026-12-06T17:09:21.265107+00:00",
+            "schema_version": 1,
+            "snapshot_version": 121
+          },
+          "process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.29,
+            "cpu_stime_seconds": 0.5,
+            "cpu_total_seconds": 2.58,
+            "cpu_utime_seconds": 2.08,
+            "epoch": 1796576961.9473596,
+            "fds": 12,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 856109,
+              "read_bytes": 0,
+              "wchar": 52891560,
+              "write_bytes": 3002368
+            },
+            "pid": 4392,
+            "process": "um-monitor-service",
+            "rss_bytes": 62771200,
+            "rss_peak_bytes": 62771200,
+            "state": "S",
+            "threads": 10,
+            "vsize_bytes": 2130874368
+          },
+          "runtime": "um-monitor-service",
+          "sample": 11,
+          "service": {
+            "management": {
+              "expected_503_unmounted": true,
+              "latency_ms": 0.437,
+              "status": 503
+            },
+            "session": {
+              "latency_ms": 0.99,
+              "status": 200
+            },
+            "snapshot": {
+              "fields": {
+                "abandoned_on_reset": 0,
+                "active_connections": 1,
+                "batch_count": 1473,
+                "connection_rows": 201,
+                "devices": 2,
+                "duplicate_events": 0,
+                "generated_at": "2026-12-06T17:09:21.262372+00:00",
+                "identity_conflicts": 0,
+                "last_error": null,
+                "last_success_at": "2026-12-06T17:09:21.233130+00:00",
+                "present": true,
+                "recently_closed": 730,
+                "skipped_events": 0,
+                "stale": false
+              },
+              "latency_ms": 1.993,
+              "route_encoding": "dashboard-document",
+              "status": 200
+            },
+            "timeline": {
+              "fields": {
+                "history": {
+                  "degraded": false,
+                  "enabled": true,
+                  "failure_count": 0,
+                  "last_error_code": null,
+                  "last_success_at": "2026-12-06T17:09:21.266490+00:00",
+                  "run_id": "cc800013f02fb22c0e9e46b0ee5a991b"
+                },
+                "incident_runtime": {
+                  "cycles_completed": 4,
+                  "enabled": true,
+                  "last_error_code": null,
+                  "last_evaluated_end_epoch": null,
+                  "open_incident": false,
+                  "phase": "warmup",
+                  "running": true,
+                  "runtime_failures": 0
+                },
+                "present": true,
+                "probes": {
+                  "cadence_seconds": 60,
+                  "cycles_completed": 0,
+                  "cycles_rejected": 0,
+                  "enabled": false,
+                  "last_cycle_epoch": null,
+                  "last_store_epoch": null,
+                  "running": false,
+                  "runtime_failures": 0,
+                  "startup_error": "target_file_not_configured",
+                  "target_source": "dark"
+                },
+                "samples_returned": 10,
+                "truncated": true
+              },
+              "latency_ms": 1.029,
+              "status": 200
+            }
+          },
+          "stack_process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.12,
+            "cpu_stime_seconds": 0.36,
+            "cpu_total_seconds": 1.39,
+            "cpu_utime_seconds": 1.03,
+            "epoch": 1796576961.9476295,
+            "fds": 15,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 27786515,
+              "read_bytes": 0,
+              "wchar": 21776024,
+              "write_bytes": 4096
+            },
+            "pid": 4356,
+            "process": "singbox-server",
+            "rss_bytes": 72331264,
+            "rss_peak_bytes": 72331264,
+            "state": "S",
+            "threads": 9,
+            "vsize_bytes": 2046676992
+          },
+          "utc": "2026-12-06T17:09:21.947358+00:00"
+        },
+        {
+          "attempt": 1,
+          "children": {
+            "singbox_client_hysteria2_alive": true,
+            "singbox_client_reality_alive": true,
+            "singbox_server_alive": true
+          },
+          "db": {
+            "export": {},
+            "history": {
+              "bytes": 118784,
+              "journal_bytes": 0,
+              "path_present": true,
+              "read_error": null,
+              "rows": {
+                "device_protocol_states": 15,
+                "incident_windows": 0,
+                "journal_events": 0,
+                "journal_runs": 0,
+                "network_probe_samples": 0,
+                "operator_markers": 0,
+                "timeline_samples": 26
+              },
+              "wal_bytes": 0
+            }
+          },
+          "elapsed_seconds": 127.206,
+          "epoch": 1796576969.153452,
+          "events": {
+            "connections_closed_generator": 734,
+            "connections_failed_generator": 0,
+            "connections_ok_generator": 734,
+            "connections_opened_generator": 734,
+            "delta": {
+              "db_read_errors": 0,
+              "export_checks": 0,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 0,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 0,
+              "incidents_requests": 0,
+              "load_attempts": 0,
+              "load_bytes": 262144,
+              "load_fail": 0,
+              "load_ok": 1,
+              "login_fail": 0,
+              "login_ok": 0,
+              "logout_ok": 0,
+              "management_503": 1,
+              "management_requests": 1,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 1,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 1,
+              "snapshot_requests": 1,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 0,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 1,
+              "sse_reconnects": 0,
+              "timeline_200": 1,
+              "timeline_requests": 1,
+              "worker_errors": 0
+            },
+            "service_active_connections": 0,
+            "service_batch_count": 1480,
+            "service_recently_closed": 734,
+            "snapshots_served": 253,
+            "sse_frames": 121,
+            "total": {
+              "db_read_errors": 0,
+              "export_checks": 2,
+              "export_invalid": 0,
+              "export_sequence_regressions": 0,
+              "export_valid": 2,
+              "export_write_errors": 0,
+              "http_unexpected": 0,
+              "incidents_200": 240,
+              "incidents_requests": 240,
+              "load_attempts": 734,
+              "load_bytes": 25395200,
+              "load_fail": 0,
+              "load_ok": 734,
+              "login_fail": 0,
+              "login_ok": 10,
+              "logout_ok": 5,
+              "management_503": 13,
+              "management_requests": 13,
+              "sample_errors": 0,
+              "service_restarts": 0,
+              "service_stale_samples": 0,
+              "session_requests": 253,
+              "singbox_client_restarts": 0,
+              "singbox_server_restarts": 0,
+              "snapshot_200": 253,
+              "snapshot_requests": 253,
+              "snapshot_sse_fallbacks": 0,
+              "sse_connects": 2,
+              "sse_empty_windows": 0,
+              "sse_errors": 0,
+              "sse_frames": 121,
+              "sse_reconnects": 1,
+              "timeline_200": 253,
+              "timeline_requests": 253,
+              "worker_errors": 0
+            }
+          },
+          "health_file": {
+            "age_seconds": 0.866,
+            "collector_stale": false,
+            "consumer_alive": true,
+            "present": true,
+            "published_at": "2026-12-06T17:09:28.293686+00:00",
+            "schema_version": 1,
+            "snapshot_version": 128
+          },
+          "process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.04,
+            "cpu_stime_seconds": 0.51,
+            "cpu_total_seconds": 2.62,
+            "cpu_utime_seconds": 2.11,
+            "epoch": 1796576969.153453,
+            "fds": 11,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 857455,
+              "read_bytes": 0,
+              "wchar": 53372526,
+              "write_bytes": 3174400
+            },
+            "pid": 4392,
+            "process": "um-monitor-service",
+            "rss_bytes": 28450816,
+            "rss_peak_bytes": 63082496,
+            "state": "S",
+            "threads": 10,
+            "vsize_bytes": 2130874368
+          },
+          "runtime": "um-monitor-service",
+          "sample": 12,
+          "service": {
+            "management": {
+              "expected_503_unmounted": true,
+              "latency_ms": 0.439,
+              "status": 503
+            },
+            "session": {
+              "latency_ms": 0.836,
+              "status": 200
+            },
+            "snapshot": {
+              "fields": {
+                "abandoned_on_reset": 0,
+                "active_connections": 0,
+                "batch_count": 1480,
+                "connection_rows": 200,
+                "devices": 2,
+                "duplicate_events": 0,
+                "generated_at": "2026-12-06T17:09:28.290591+00:00",
+                "identity_conflicts": 0,
+                "last_error": null,
+                "last_success_at": "2026-12-06T17:09:24.452343+00:00",
+                "present": true,
+                "recently_closed": 734,
+                "skipped_events": 0,
+                "stale": false
+              },
+              "latency_ms": 1.935,
+              "route_encoding": "dashboard-document",
+              "status": 200
+            },
+            "timeline": {
+              "fields": {
+                "history": {
+                  "degraded": false,
+                  "enabled": true,
+                  "failure_count": 0,
+                  "last_error_code": null,
+                  "last_success_at": "2026-12-06T17:09:26.286148+00:00",
+                  "run_id": "cc800013f02fb22c0e9e46b0ee5a991b"
+                },
+                "incident_runtime": {
+                  "cycles_completed": 4,
+                  "enabled": true,
+                  "last_error_code": null,
+                  "last_evaluated_end_epoch": null,
+                  "open_incident": false,
+                  "phase": "warmup",
+                  "running": true,
+                  "runtime_failures": 0
+                },
+                "present": true,
+                "probes": {
+                  "cadence_seconds": 60,
+                  "cycles_completed": 0,
+                  "cycles_rejected": 0,
+                  "enabled": false,
+                  "last_cycle_epoch": null,
+                  "last_store_epoch": null,
+                  "running": false,
+                  "runtime_failures": 0,
+                  "startup_error": "target_file_not_configured",
+                  "target_source": "dark"
+                },
+                "samples_returned": 10,
+                "truncated": true
+              },
+              "latency_ms": 1.084,
+              "status": 200
+            }
+          },
+          "stack_process": {
+            "alive": true,
+            "cpu_delta_seconds": 0.0,
+            "cpu_stime_seconds": 0.36,
+            "cpu_total_seconds": 1.39,
+            "cpu_utime_seconds": 1.03,
+            "epoch": 1796576969.1537147,
+            "fds": 13,
+            "goroutine_source": "unavailable (no Go status endpoint; /proc exposes OS threads only)",
+            "goroutines": null,
+            "io": {
+              "rchar": 27878344,
+              "read_bytes": 0,
+              "wchar": 21868277,
+              "write_bytes": 4096
+            },
+            "pid": 4356,
+            "process": "singbox-server",
+            "rss_bytes": 72331264,
+            "rss_peak_bytes": 72331264,
+            "state": "S",
+            "threads": 9,
+            "vsize_bytes": 2046676992
+          },
+          "utc": "2026-12-06T17:09:29.153452+00:00"
+        }
+      ],
+      "service_alive_samples": 13,
+      "singbox_server_cpu_total_seconds": {
+        "count": 13,
+        "first": 0.18,
+        "last": 1.39,
+        "max": 1.39,
+        "median": 0.83,
+        "min": 0.18
+      },
+      "singbox_server_rss_bytes": {
+        "count": 13,
+        "first": 69210112.0,
+        "last": 72331264.0,
+        "max": 72400896.0,
+        "median": 72196096.0,
+        "min": 69210112.0
+      },
+      "threads": {
+        "count": 13,
+        "first": 10.0,
+        "last": 10.0,
+        "max": 10.0,
+        "median": 10.0,
+        "min": 10.0
+      }
+    },
+    "counters": {
+      "db_read_errors": 0,
+      "export_checks": 2,
+      "export_invalid": 0,
+      "export_sequence_regressions": 0,
+      "export_valid": 2,
+      "export_write_errors": 0,
+      "http_unexpected": 0,
+      "incidents_200": 240,
+      "incidents_requests": 240,
+      "load_attempts": 734,
+      "load_bytes": 25395200,
+      "load_fail": 0,
+      "load_ok": 734,
+      "login_fail": 0,
+      "login_ok": 10,
+      "logout_ok": 5,
+      "management_503": 13,
+      "management_requests": 13,
+      "sample_errors": 0,
+      "service_restarts": 0,
+      "service_stale_samples": 0,
+      "session_requests": 253,
+      "singbox_client_restarts": 0,
+      "singbox_server_restarts": 0,
+      "snapshot_200": 253,
+      "snapshot_requests": 253,
+      "snapshot_sse_fallbacks": 0,
+      "sse_connects": 2,
+      "sse_empty_windows": 0,
+      "sse_errors": 0,
+      "sse_frames": 121,
+      "sse_reconnects": 1,
+      "timeline_200": 253,
+      "timeline_requests": 253,
+      "worker_errors": 0
+    },
+    "db": {
+      "bytes_first": 110592,
+      "bytes_last": 118784,
+      "db_path": "history.sqlite3",
+      "journal_bytes_last": 0,
+      "rows": {
+        "device_protocol_states": {
+          "delta": 13,
+          "first": 2,
+          "last": 15
+        },
+        "incident_windows": {
+          "delta": 0,
+          "first": 0,
+          "last": 0
+        },
+        "journal_events": {
+          "delta": 0,
+          "first": 0,
+          "last": 0
+        },
+        "journal_runs": {
+          "delta": 0,
+          "first": 0,
+          "last": 0
+        },
+        "network_probe_samples": {
+          "delta": 0,
+          "first": 0,
+          "last": 0
+        },
+        "operator_markers": {
+          "delta": 0,
+          "first": 0,
+          "last": 0
+        },
+        "timeline_samples": {
+          "delta": 23,
+          "first": 3,
+          "last": 26
+        }
+      },
+      "wal_bytes_last": 0
+    },
+    "db_copies": {
+      "database": {
+        "bytes": 118784,
+        "copy": "db/history.sqlite3",
+        "present": true,
+        "sha256": "ee590edebbc72965ae93308152677ef311ca5c859bc3b564e282f1aa7d76d327",
+        "source": "history.sqlite3"
+      },
+      "journal": {
+        "present": false,
+        "source": "history.sqlite3-journal"
+      },
+      "wal": {
+        "present": false,
+        "source": "history.sqlite3-wal"
+      }
+    },
+    "export": {
+      "checks": 2,
+      "inbounds": [],
+      "invalid": 0,
+      "last_monitor_stale": null,
+      "max_age_seconds": 0.945,
+      "sequence_delta": 0,
+      "sequence_first": 0,
+      "sequence_last": 0,
+      "valid": 2
+    },
+    "export_copy": {
+      "bytes": 878,
+      "copy": "export/traffic.json",
+      "present": true,
+      "sha256": "695591802f1aca2ddb70cf9e0ab6dde1c82a8ade4c6feb4910653b51901e6309",
+      "source": "traffic.json"
+    },
+    "health_file": {
+      "bytes": 149,
+      "copy": "service-health.json",
+      "present": true,
+      "sha256": "bc922c3d1a4e7135e6ec6046334f635365efc659927ecaeb09e73d8e9b88fec2",
+      "source": "health-go-soak.json"
+    },
+    "http": {},
+    "http_routes": 0,
+    "http_windows": 13,
+    "incidents": {
+      "cycles_delta": 4,
+      "cycles_first": 0,
+      "cycles_last": 4,
+      "enabled": true,
+      "phase": "warmup",
+      "running": true,
+      "runtime_failures": 0
+    },
+    "process_samples": 13,
+    "snapshot_route_encodings": [
+      "dashboard-document"
+    ]
+  },
+  "required_minutes": 2.0,
+  "run_id": "80ff4064ec9d4528acdadac2e07a11cd",
+  "scope": "FORMAL Go service + REAL sing-box service.api collector + REAL Reality/Hysteria2 loopback traffic + history writes + restricted export + incident pipeline + concurrent HTTP/SSE readers. Loopback only; synthetic credentials.",
+  "service": {
+    "binary_sha256": "5b160cef6ab05d7cf63f92c533d0e26755bcaa5cdb439b5edf71840bf6af65bb",
+    "data_dir": "scratch data dir",
+    "exit_code": 0,
+    "history_db_path_kind": "data-dir root (Go layout; the Python runtime uses data-dir/diagnostics - see blockers)",
+    "source": "provided (--service-bin)"
+  },
+  "singbox": {
+    "path": "/home/runner/work/_temp/g2b-active-soak-work/singbox/extracted/sing-box-1.14.5-linux-amd64/sing-box",
+    "pinned_sha256_archive": "ca57e405be6b7dc79a0efa91823a0cc4d81138cbe4a9aacbfd749c65e6fca3b2",
+    "pinned_version": "1.14.5",
+    "sha256": "c90cb751197910feabc43026491e451b8ed1800ef7d493d1e31cd32a0b6a4383",
+    "source": "pinned release download (SHA-256 verified)",
+    "version": "1.14.5"
+  },
+  "smoke": true,
+  "verdict": "SMOKE PASS"
+}

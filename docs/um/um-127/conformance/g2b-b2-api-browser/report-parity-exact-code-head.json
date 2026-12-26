@@ -1,0 +1,3268 @@
+{
+  "checks": [
+    {
+      "check": "oracle dispatch extraction succeeded",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "oracle advertises GET, POST",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "parity probe inventory is non-empty",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "sbox-cm daemon socket authority",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "formal service is listening on loopback",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/clients",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/clients",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/clients/add",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/clients/add",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-closure GET /api/v1/clients/bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/clients/bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/clients/convergence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-closure POST /api/v1/clients/convergence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/clients/delete",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/clients/delete",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-closure GET /api/v1/clients/export",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/clients/export",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-closure GET /api/v1/clients/probes/enroll",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/clients/probes/enroll",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-closure GET /api/v1/clients/probes/list",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/clients/probes/list",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-closure GET /api/v1/clients/probes/resume",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/clients/probes/resume",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-closure GET /api/v1/clients/probes/revoke",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/clients/probes/revoke",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-closure GET /api/v1/clients/quality-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/clients/quality-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-closure GET /api/v1/clients/windows",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/clients/windows",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-closure GET /api/v1/clients/windows-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/clients/windows-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/diagnostics/timeline",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-closure POST /api/v1/diagnostics/timeline",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-closure POST /api/v1/evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/incidents",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-closure POST /api/v1/incidents",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/incidents/1",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-closure POST /api/v1/incidents/1",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/incidents/1/host-evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-closure POST /api/v1/incidents/1/host-evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/incidents/1/remote-probes",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-closure POST /api/v1/incidents/1/remote-probes",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-closure GET /api/v1/incidents/rearm",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/incidents/rearm",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/login",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/login",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/logout",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/logout",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/management/activate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/management/activate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/management/deactivate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/management/deactivate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/management/status",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/management/status",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/markers",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/markers",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/no-such-route",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/no-such-route",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/password",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/password",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/recovery",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/recovery",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/recovery/rotate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/recovery/rotate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/remote-probes/ingest",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/remote-probes/ingest",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/session",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/session",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-closure GET /api/v1/session/activity",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/session/activity",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/snapshot",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/snapshot",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/step-up",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/step-up",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/stream",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/stream",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/whitelist",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/whitelist",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /api/v1/whitelist/remove",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /api/v1/whitelist/remove",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /favicon.svg",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /favicon.svg",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /host-evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /host-evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /recovery",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /recovery",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /remote-probes",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /remote-probes",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /static/app.js",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /static/app.js",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set GET /static/style.css",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "route-set POST /static/style.css",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "no-session-gate GET /",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/clients",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/clients/convergence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/diagnostics/timeline",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/incidents",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/incidents/1",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/incidents/1/host-evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/incidents/1/remote-probes",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/management/status",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/markers",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "no-session-gate GET /api/v1/session",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/snapshot",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/stream",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate GET /api/v1/whitelist",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "no-session-gate GET /favicon.svg",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "no-session-gate GET /recovery",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "no-session-gate GET /static/app.js",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "no-session-gate GET /static/style.css",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/clients/add",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/clients/add",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/clients/add",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-pass POST /api/v1/clients/add",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/clients/bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/clients/bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/clients/bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-pass POST /api/v1/clients/bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/clients/bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/clients/delete",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/clients/delete",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/clients/delete",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-pass POST /api/v1/clients/delete",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/clients/delete",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/clients/export",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/clients/export",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/clients/export",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-pass POST /api/v1/clients/export",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/clients/export",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/clients/probes/enroll",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/clients/probes/enroll",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/clients/probes/enroll",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-pass POST /api/v1/clients/probes/enroll",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/clients/probes/enroll",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/clients/probes/list",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/clients/probes/list",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/clients/probes/list",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-pass POST /api/v1/clients/probes/list",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/clients/probes/resume",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/clients/probes/resume",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/clients/probes/resume",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-pass POST /api/v1/clients/probes/resume",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/clients/probes/resume",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/clients/probes/revoke",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/clients/probes/revoke",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/clients/probes/revoke",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-pass POST /api/v1/clients/probes/revoke",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/clients/probes/revoke",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/clients/quality-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/clients/quality-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/clients/quality-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-pass POST /api/v1/clients/quality-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/clients/quality-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/clients/windows",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/clients/windows",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/clients/windows",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-pass POST /api/v1/clients/windows",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/clients/windows",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/clients/windows-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/clients/windows-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/clients/windows-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-pass POST /api/v1/clients/windows-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/clients/windows-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/incidents/rearm",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/incidents/rearm",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/incidents/rearm",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-pass POST /api/v1/incidents/rearm",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/incidents/rearm",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/login",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/logout",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/logout",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/logout",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/management/activate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/management/activate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/management/activate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-pass POST /api/v1/management/activate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/management/activate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/management/deactivate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/management/deactivate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/management/deactivate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-pass POST /api/v1/management/deactivate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/management/deactivate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/markers",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/markers",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/markers",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-pass POST /api/v1/markers",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "step-up-gate POST /api/v1/markers",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/password",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/password",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/password",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-pass POST /api/v1/password",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/recovery/rotate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/recovery/rotate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/recovery/rotate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-pass POST /api/v1/recovery/rotate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/session/activity",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/session/activity",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/session/activity",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-pass POST /api/v1/session/activity",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/step-up",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/step-up",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/step-up",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-pass POST /api/v1/step-up",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/whitelist",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/whitelist",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/whitelist",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-pass POST /api/v1/whitelist",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "session-gate POST /api/v1/whitelist/remove",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "cross-origin POST /api/v1/whitelist/remove",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-gate POST /api/v1/whitelist/remove",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "csrf-pass POST /api/v1/whitelist/remove",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/clients",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/clients/add",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/clients/bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/clients/convergence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/clients/delete",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/clients/export",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/clients/probes/enroll",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/clients/probes/list",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/clients/probes/resume",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/clients/probes/revoke",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/clients/quality-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/clients/windows",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/clients/windows-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/diagnostics/timeline",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/incidents",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/incidents/1",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/incidents/1/host-evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/incidents/1/remote-probes",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/incidents/rearm",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/login",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/logout",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/management/activate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/management/deactivate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/management/status",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/markers",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/no-such-route",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/password",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/recovery",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/recovery/rotate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/remote-probes/ingest",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/session",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/session/activity",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/snapshot",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/step-up",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/stream",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/whitelist",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /api/v1/whitelist/remove",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /favicon.svg",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /host-evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /recovery",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /remote-probes",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /static/app.js",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PUT /static/style.css",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/clients",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/clients/add",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/clients/bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/clients/convergence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/clients/delete",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/clients/export",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/clients/probes/enroll",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/clients/probes/list",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/clients/probes/resume",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/clients/probes/revoke",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/clients/quality-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/clients/windows",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/clients/windows-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/diagnostics/timeline",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/incidents",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/incidents/1",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/incidents/1/host-evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/incidents/1/remote-probes",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/incidents/rearm",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/login",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/logout",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/management/activate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/management/deactivate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/management/status",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/markers",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/no-such-route",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/password",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/recovery",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/recovery/rotate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/remote-probes/ingest",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/session",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/session/activity",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/snapshot",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/step-up",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/stream",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/whitelist",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /api/v1/whitelist/remove",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /favicon.svg",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /host-evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /recovery",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /remote-probes",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /static/app.js",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall DELETE /static/style.css",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/clients",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/clients/add",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/clients/bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/clients/convergence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/clients/delete",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/clients/export",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/clients/probes/enroll",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/clients/probes/list",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/clients/probes/resume",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/clients/probes/revoke",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/clients/quality-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/clients/windows",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/clients/windows-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/diagnostics/timeline",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/incidents",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/incidents/1",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/incidents/1/host-evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/incidents/1/remote-probes",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/incidents/rearm",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/login",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/logout",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/management/activate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/management/deactivate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/management/status",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/markers",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/no-such-route",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/password",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/recovery",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/recovery/rotate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/remote-probes/ingest",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/session",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/session/activity",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/snapshot",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/step-up",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/stream",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/whitelist",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /api/v1/whitelist/remove",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /favicon.svg",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /host-evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /recovery",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /remote-probes",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /static/app.js",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall PATCH /static/style.css",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/clients",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/clients/add",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/clients/bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/clients/convergence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/clients/delete",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/clients/export",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/clients/probes/enroll",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/clients/probes/list",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/clients/probes/resume",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/clients/probes/revoke",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/clients/quality-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/clients/windows",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/clients/windows-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/diagnostics/timeline",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/incidents",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/incidents/1",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/incidents/1/host-evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/incidents/1/remote-probes",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/incidents/rearm",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/login",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/logout",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/management/activate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/management/deactivate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/management/status",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/markers",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/no-such-route",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/password",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/recovery",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/recovery/rotate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/remote-probes/ingest",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/session",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/session/activity",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/snapshot",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/step-up",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/stream",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/whitelist",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /api/v1/whitelist/remove",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /favicon.svg",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /host-evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /recovery",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /remote-probes",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /static/app.js",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall OPTIONS /static/style.css",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/clients",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/clients/add",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/clients/bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/clients/convergence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/clients/delete",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/clients/export",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/clients/probes/enroll",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/clients/probes/list",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/clients/probes/resume",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/clients/probes/revoke",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/clients/quality-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/clients/windows",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/clients/windows-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/diagnostics/timeline",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/incidents",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/incidents/1",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/incidents/1/host-evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/incidents/1/remote-probes",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/incidents/rearm",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/login",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/logout",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/management/activate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/management/deactivate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/management/status",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/markers",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/no-such-route",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/password",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/recovery",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/recovery/rotate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/remote-probes/ingest",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/session",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/session/activity",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/snapshot",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/step-up",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/stream",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/whitelist",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /api/v1/whitelist/remove",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /favicon.svg",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /host-evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /recovery",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /remote-probes",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /static/app.js",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall TRACE /static/style.css",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/clients",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/clients/add",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/clients/bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/clients/convergence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/clients/delete",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/clients/export",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/clients/probes/enroll",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/clients/probes/list",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/clients/probes/resume",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/clients/probes/revoke",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/clients/quality-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/clients/windows",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/clients/windows-bundle",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/diagnostics/timeline",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/incidents",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/incidents/1",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/incidents/1/host-evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/incidents/1/remote-probes",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/incidents/rearm",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/login",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/logout",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/management/activate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/management/deactivate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/management/status",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/markers",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/no-such-route",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/password",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/recovery",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/recovery/rotate",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/remote-probes/ingest",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/session",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/session/activity",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/snapshot",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/step-up",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/stream",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/whitelist",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /api/v1/whitelist/remove",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /favicon.svg",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /host-evidence",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /recovery",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /remote-probes",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /static/app.js",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "method-wall CONNECT /static/style.css",
+      "detail": "",
+      "stage": "parity-surface",
+      "status": "PASS"
+    },
+    {
+      "check": "error-text GET /api/v1/evidence",
+      "detail": "",
+      "stage": "parity-error-text",
+      "status": "PASS"
+    },
+    {
+      "check": "error-text GET /api/v1/evidence?section=samples",
+      "detail": "",
+      "stage": "parity-error-text",
+      "status": "PASS"
+    },
+    {
+      "check": "error-text GET /api/v1/evidence?section=samples&incident_id=999999",
+      "detail": "",
+      "stage": "parity-error-text",
+      "status": "PASS"
+    },
+    {
+      "check": "error-text GET /api/v1/evidence?section=samples&marker_id=999999",
+      "detail": "",
+      "stage": "parity-error-text",
+      "status": "PASS"
+    },
+    {
+      "check": "error-text GET /api/v1/incidents?state=bogus",
+      "detail": "",
+      "stage": "parity-error-text",
+      "status": "PASS"
+    },
+    {
+      "check": "error-text GET /api/v1/incidents?limit=0",
+      "detail": "",
+      "stage": "parity-error-text",
+      "status": "PASS"
+    },
+    {
+      "check": "error-text GET /api/v1/markers?limit=0",
+      "detail": "",
+      "stage": "parity-error-text",
+      "status": "PASS"
+    },
+    {
+      "check": "error-text GET /api/v1/incidents/999999",
+      "detail": "",
+      "stage": "parity-error-text",
+      "status": "PASS"
+    },
+    {
+      "check": "error-text GET /api/v1/incidents/xyz",
+      "detail": "",
+      "stage": "parity-error-text",
+      "status": "PASS"
+    },
+    {
+      "check": "session-anonymous 200",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "session-anonymous authenticated=false",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "session-anonymous password_configured=true",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "session-anonymous monitor_running=true",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "snapshot 200 (degraded read is still a real read)",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "snapshot carries snapshot_version",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "snapshot carries web_status",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "login grants an authenticated session",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "login grants session-wide step-up",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "session exposes csrf_token",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "session probe reports the monitor version",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "stream answers retry: 3000",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "stream emits an event: snapshot frame",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "snapshot requires a session",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "management/status 200",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "management/status data is a closed projection",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "management/activate 200",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "management/activate reports active",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "clients list 200",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "clients list contains the lab client and legacy",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "clients/convergence 200",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "clients/convergence is all-or-nothing fresh",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "diagnostics/timeline 200",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "timeline key set is the closed projection",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "incidents list 200",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "incidents envelope is closed",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "markers write 200",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "markers write returns a positive marker_id",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "markers list 200",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "markers list contains the row just written",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "marker label projection is the closed map",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "evidence 200 for the written marker",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "evidence subject is the marker",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "evidence window is server-derived (+/-900s)",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "clients/export 200",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "clients/export is a YAML attachment",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "p6 probe.list 200",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "p6 probe.list returns the closed device list",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "p6 probe.list leaks no secret field",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "session/activity 200",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "session/activity reports a remaining idle budget",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "explicit step-up 200",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "explicit step-up reports its window",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "DARK ingest answers the oracle 404",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "logout 200",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "logged-out session probe is anonymous",
+      "detail": "",
+      "stage": "real-operations",
+      "status": "PASS"
+    },
+    {
+      "check": "parity matrix saved",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "service exits 0 on SIGTERM",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "sbox-cm daemon stopped",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    }
+  ],
+  "head": "f899128cee3bb04afaeb1a938d2c998c4201d858",
+  "head_env": "f899128cee3bb04afaeb1a938d2c998c4201d858",
+  "mode": "api-parity",
+  "ok": true,
+  "seconds": 3.379,
+  "started_at": 1796577066.6308038
+}

@@ -1,0 +1,214 @@
+{
+  "checks": [
+    {
+      "check": "history migration ladder directory created",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "python builds schema v1",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "service opens python schema v1 (history enabled)",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "service exits 0 after opening v1",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "Go migrated the v1 file to v5 on disk",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "python re-adopts v1 database after Go migration",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "python builds schema v2",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "service opens python schema v2 (history enabled)",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "service exits 0 after opening v2",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "Go migrated the v2 file to v5 on disk",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "python re-adopts v2 database after Go migration",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "python builds schema v3",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "service opens python schema v3 (history enabled)",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "service exits 0 after opening v3",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "Go migrated the v3 file to v5 on disk",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "python re-adopts v3 database after Go migration",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "python builds schema v4",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "service opens python schema v4 (history enabled)",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "service exits 0 after opening v4",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "Go migrated the v4 file to v5 on disk",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "python re-adopts v4 database after Go migration",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "python builds schema v5",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "service opens python schema v5 (history enabled)",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "service exits 0 after opening v5",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "Go migrated the v5 file to v5 on disk",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "python re-adopts v5 database after Go migration",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "service writes the rotated auth.json",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "service writes the mutated access.json",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "service exits 0 after the credential round trip",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "python verifies the Go-written password",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "python refuses the superseded password",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "python reads the Go-written whitelist entry",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "auth.json was rewritten by the service",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    },
+    {
+      "check": "access.json was rewritten by the service",
+      "detail": "",
+      "stage": "",
+      "status": "PASS"
+    }
+  ],
+  "head": "2be6fabd2137e39509ece21cb40cb7319b83eb76",
+  "head_env": "2be6fabd2137e39509ece21cb40cb7319b83eb76",
+  "mode": "persistence",
+  "ok": true,
+  "seconds": 1.36,
+  "started_at": 1796575826.736423
+}

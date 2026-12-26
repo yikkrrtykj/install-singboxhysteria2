@@ -1,0 +1,10 @@
+{
+  "auth_before": "097851494abf8ce81a10338964db9794ae1df66795e6302de3460e0523d2e661",
+  "auth_after": "02c00cabf953dd0c161844168a9faac1978ca7dccb9cdd17d38e705ea5c49282",
+  "access_before": "73ac7d79ccaa231e0652fcc99fb95ac1de484adde22e38a3a35a6c13ca155766",
+  "access_after": "8a1cef8388036a4ab93596218ffe010dd8fa868c75b1fd8b99bdd11b24f16f64",
+  "whitelist_entries": [
+    "127.0.0.1/32",
+    "198.51.100.0/24"
+  ]
+}

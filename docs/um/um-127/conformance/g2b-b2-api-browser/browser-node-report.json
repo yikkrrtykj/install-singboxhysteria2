@@ -1,0 +1,185 @@
+{
+  "url": "http://127.0.0.1:19191",
+  "console_errors": [],
+  "known_console_findings": [
+    {
+      "text": "Applying inline style violates the following Content Security Policy directive 'default-src 'self''. Either the 'unsafe-inline' keyword, a hash ('sha256-oJJaKPCjNH03t5E0AX2r5Wz1sontZpvKyfyFqStOGFo='), or a nonce ('nonce-...') is required to enable inline execution. Note that hashes do not apply to event handlers, style attributes and javascript: navigations unless the 'unsafe-hashes' keyword is present. Note also that 'style-src' was not explicitly set, so 'default-src' is used as a fallback. The action has been blocked.",
+      "location": {
+        "url": "http://127.0.0.1:19191/",
+        "line": 111,
+        "column": 0,
+        "lineNumber": 111,
+        "columnNumber": 0
+      }
+    }
+  ],
+  "page_errors": [],
+  "requests": [
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:19191/",
+      "resource_type": "document"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:19191/static/style.css",
+      "resource_type": "stylesheet"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:19191/static/app.js",
+      "resource_type": "script"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:19191/api/v1/session",
+      "resource_type": "fetch"
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:19191/api/v1/login",
+      "resource_type": "fetch"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:19191/api/v1/session",
+      "resource_type": "fetch"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:19191/api/v1/snapshot",
+      "resource_type": "fetch"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:19191/api/v1/stream",
+      "resource_type": "eventsource"
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:19191/api/v1/session/activity",
+      "resource_type": "fetch"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:19191/api/v1/whitelist",
+      "resource_type": "fetch"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:19191/api/v1/management/status",
+      "resource_type": "fetch"
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:19191/api/v1/clients",
+      "resource_type": "fetch"
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:19191/api/v1/clients/export",
+      "resource_type": "fetch"
+    }
+  ],
+  "request_urls": [
+    "http://127.0.0.1:19191/",
+    "http://127.0.0.1:19191/static/style.css",
+    "http://127.0.0.1:19191/static/app.js",
+    "http://127.0.0.1:19191/api/v1/session",
+    "http://127.0.0.1:19191/api/v1/login",
+    "http://127.0.0.1:19191/api/v1/session",
+    "http://127.0.0.1:19191/api/v1/snapshot",
+    "http://127.0.0.1:19191/api/v1/stream",
+    "http://127.0.0.1:19191/api/v1/session/activity",
+    "http://127.0.0.1:19191/api/v1/whitelist",
+    "http://127.0.0.1:19191/api/v1/management/status",
+    "http://127.0.0.1:19191/api/v1/clients",
+    "http://127.0.0.1:19191/api/v1/clients/export"
+  ],
+  "request_failures": [],
+  "login": {
+    "overlay_hidden": true,
+    "password_field_cleared": true
+  },
+  "dashboard": {
+    "app_visible": true,
+    "view_title": "概览",
+    "nav_items": 5,
+    "stat_cards": 6,
+    "chip_monitor": "监控 · 正常",
+    "chip_monitor_state": "ok",
+    "settings_writable": true,
+    "after_download_visible": true
+  },
+  "download": {
+    "saved": true,
+    "suggested_filename": "event-pc-mihomo.yaml",
+    "path": "/home/runner/work/_temp/g2b-browser/downloads/event-pc-mihomo.yaml",
+    "bytes": 1765,
+    "sha256": "27057ec93fbed52305d74fd0dd6aad065cf614f36812b3eb8839be1b2af144c8",
+    "has_yaml": true,
+    "has_client_credential": true
+  },
+  "screenshots": [
+    "browser-login.png",
+    "browser-dashboard.png",
+    "browser-settings.png"
+  ],
+  "assertions": [
+    {
+      "name": "GET / answered 200",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "login overlay dismissed",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "login password field cleared",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "dashboard shell visible",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "overview title rendered",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "navigation rendered",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "overview stat cards rendered",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "monitor chip resolved from a snapshot",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "download saved with a non-empty body",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "download looks like the mihomo YAML render",
+      "status": "PASS",
+      "detail": ""
+    },
+    {
+      "name": "settings view still rendered after download",
+      "status": "PASS",
+      "detail": ""
+    }
+  ]
+}
